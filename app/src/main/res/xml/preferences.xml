@@ -169,6 +169,11 @@
             app:summary="zenz が知らない固有名詞などを、azooKey の辞書から候補に足す"
             app:defaultValue="true" />
         <SwitchPreferenceCompat
+            app:key="live_conversion"
+            app:title="ライブ変換"
+            app:summary="入力中に自動で漢字かな交じり文にする。スペースで候補、Enterで確定"
+            app:defaultValue="true" />
+        <SwitchPreferenceCompat
             app:key="prediction"
             app:title="予測変換"
             app:summary="打ちかけの語の続き（例：きょうはいいてん → 今日はいい天気）を候補の先頭に2つまで出す"

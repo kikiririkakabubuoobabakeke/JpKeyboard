@@ -54,6 +54,13 @@ class JpInputMethodService : InputMethodService() {
     private var currentCandidates: List<String> = emptyList()
     /** いま出している予測変換（候補の前に出す） */
     private var currentPredictions: List<String> = emptyList()
+    /** ライブ変換で表示している surface。null ならかなのまま */
+    private var liveSurface: String? = null
+    /** liveSurface が対応している読み */
+    private var liveReading: String = ""
+    /** ライブ変換の候補と、スペースで選んでいる位置 */
+    private var liveCandidates: List<String> = emptyList()
+    private var liveIndex: Int = 0
     private var lastShiftAt = 0L
     /** 英単語の予測に使う単語の一覧。読み込みは別のスレッドで行い、終わるまでは null */
     @Volatile private var englishWords: EnglishWords? = null
@@ -90,11 +97,11 @@ class JpInputMethodService : InputMethodService() {
 
     override fun onCreateInputView(): View {
         val bar = CandidateBar(
-            this, onCandidate = ::commitConversion, onSuggestion = ::commitSuggestion, onCharForm = ::commitCharForm,
+            this, onCandidate = ::selectCandidate, onSuggestion = ::commitSuggestion, onCharForm = ::commitCharForm,
             onToolbar = ::onToolbar, onExpand = { setExpanded(!expanded) },
         )
         val kb = KeyboardView(this, ::onKey)
-        val panel = CandidatePanel(this, onCandidate = ::commitConversion).apply { visibility = View.GONE }
+        val panel = CandidatePanel(this, onCandidate = ::selectCandidate).apply { visibility = View.GONE }
         val symbols = SymbolPanel(
             this,
             onSymbol = ::commitSymbol,
@@ -225,7 +232,11 @@ class JpInputMethodService : InputMethodService() {
             updateEnglishSuggestions()
             return
         }
-        val length = composer.display.length
+        val length = if (prefs.liveConversion && liveSurface != null && activeRange() == null) {
+            liveDisplay().length
+        } else {
+            composer.display.length
+        }
         var start = candidatesStart
         if (start < 0 && composingStart >= 0 && newSelStart >= composingStart && newSelEnd <= composingStart + length) {
             // 入力中の文字の中をタップしただけで入力中の状態を解く入力欄がある。同じ場所を入力中に戻す
@@ -244,13 +255,46 @@ class JpInputMethodService : InputMethodService() {
         composingStart = start
         // 入力中の文字の途中にカーソルが来たら、先頭からそこまでを変換する範囲にする。
         // 自分で書き換えた直後の知らせと、書き換える前の長さのままの古い知らせは使わない
-        if (SystemClock.uptimeMillis() >= ownSelectionUntil && end - start == length) setRange(newSelEnd - start)
+        // ライブ表示中は、漢字の位置をかなの位置に対応付けられないので範囲選択に使わない
+        val liveShown = prefs.liveConversion && liveSurface != null && activeRange() == null
+        if (!liveShown && SystemClock.uptimeMillis() >= ownSelectionUntil && end - start == length) {
+            setRange(newSelEnd - start)
+        }
     }
 
     private fun clearComposer() {
         composer.clear()
         rangeEnd = null
         composingStart = -1
+        clearLive()
+    }
+
+    private fun clearLive() {
+        liveSurface = null
+        liveReading = ""
+        liveCandidates = emptyList()
+        liveIndex = 0
+    }
+
+    /** ライブ変換で、いま入力欄に出す文字列 */
+    private fun liveDisplay(): String {
+        if (!prefs.liveConversion || activeRange() != null) return composer.display
+        val surface = liveSurface ?: return composer.display
+        val kana = composer.kana
+        if (!kana.startsWith(liveReading)) return composer.display
+        return surface + kana.substring(liveReading.length) + composer.pendingText
+    }
+
+    private fun applyLiveResult(reading: String, candidates: List<String>) {
+        if (!prefs.liveConversion || activeRange() != null || candidates.isEmpty()) {
+            clearLive()
+            return
+        }
+        val previous = liveCandidates.getOrNull(liveIndex)
+        liveReading = reading
+        liveCandidates = candidates
+        liveIndex = previous?.let { candidates.indexOf(it) }?.takeIf { it >= 0 } ?: 0
+        liveSurface = candidates[liveIndex]
     }
 
     /** いま変換する範囲の文字数。範囲を決めていなければ null */
@@ -321,10 +365,13 @@ class JpInputMethodService : InputMethodService() {
                 val range = activeRange()
                 if (range != null) {
                     // 範囲を決めているときは、範囲の最後の文字を消す
+                    clearLive()
                     composer.deleteCharAt(range - 1)
                     rangeEnd = (range - 1).takeIf { it > 0 }
                     refreshComposing(resetCandidates = true)
                 } else if (!composer.isEmpty) {
+                    // 削除の直後はひらがなを見せる。次の変換結果でまたライブ表示に戻る
+                    clearLive()
                     composer.backspace()
                     refreshComposing()
                 } else {
@@ -344,8 +391,9 @@ class JpInputMethodService : InputMethodService() {
                 lastShiftAt = now
             }
             KeyAction.Space -> {
-                // 入力中なら先頭の候補で確定する（範囲を決めていればその部分だけ）
+                // ライブ変換中はスペースで次の候補。確定は Enter。
                 when {
+                    !composer.isEmpty && prefs.liveConversion && activeRange() == null -> nextLiveCandidate()
                     !composer.isEmpty -> commitConversion(candidateBar?.first ?: targetReading())
                     kb.mode == KeyboardView.Mode.KANA && prefs.fullWidthSpace -> commitText("\u3000")
                     else -> commitText(" ")
@@ -379,11 +427,11 @@ class JpInputMethodService : InputMethodService() {
                 )
             }
             KeyAction.Enter -> {
-                // 入力中の Enter は読みのまま確定（範囲を決めていればその部分だけ）
-                if (!composer.isEmpty) commitConversion(targetReading()) else performEnter()
+                // 入力中の Enter は、いま表示している文字で確定する
+                if (!composer.isEmpty) commitConversion(flushText()) else performEnter()
             }
             KeyAction.ToggleMode -> {
-                if (!composer.isEmpty) commitText(composer.reading)
+                if (!composer.isEmpty) commitText(flushText())
                 kb.mode = if (kb.mode == KeyboardView.Mode.KANA) KeyboardView.Mode.ALPHA else KeyboardView.Mode.KANA
                 kb.capsLock = false
                 kb.shifted = false
@@ -519,8 +567,38 @@ class JpInputMethodService : InputMethodService() {
 
     /** 入力中の文字をすべて確定するときの文字列。範囲を決めていれば、範囲の先頭の候補と残りの読みをつなぐ */
     private fun flushText(): String {
-        val range = activeRange() ?: return candidateBar?.first ?: composer.reading
+        val range = activeRange()
+        if (range == null) {
+            if (prefs.liveConversion && liveSurface != null) return liveDisplay()
+            return candidateBar?.first ?: composer.reading
+        }
         return (candidateBar?.first ?: composer.readingPrefix(range)) + composer.reading.drop(range)
+    }
+
+    /** スペースで次の候補へ。候補が少なければ変換一覧を開いて候補を増やす */
+    private fun nextLiveCandidate() {
+        if (liveCandidates.size <= 1) {
+            setExpanded(true)
+            return
+        }
+        liveIndex = (liveIndex + 1) % liveCandidates.size
+        liveSurface = liveCandidates[liveIndex]
+        candidateBar?.setSelected(liveIndex)
+        updateComposingText()
+    }
+
+    /** 候補バー・変換一覧から候補を選んだとき。ライブ変換中は確定せず、表示だけ置き換える */
+    private fun selectCandidate(text: String) {
+        if (prefs.liveConversion && activeRange() == null && !composer.isEmpty) {
+            if (text !in liveCandidates) liveCandidates = liveCandidates + text
+            liveIndex = liveCandidates.indexOf(text).coerceAtLeast(0)
+            liveReading = composer.kana
+            liveSurface = text
+            candidateBar?.setSelected(liveIndex)
+            updateComposingText()
+        } else {
+            commitConversion(text)
+        }
     }
 
     /**
@@ -535,6 +613,7 @@ class JpInputMethodService : InputMethodService() {
         }
         composer.dropPrefix(range)
         rangeEnd = null
+        clearLive()
         ic.beginBatchEdit()
         ic.commitText(text, 1)
         ic.setComposingText(composer.display, 1)
@@ -558,8 +637,10 @@ class JpInputMethodService : InputMethodService() {
     private fun refreshComposing(updateEditor: Boolean = true, resetCandidates: Boolean = false) {
         if (updateEditor) updateComposingText()
         val composing = !composer.isEmpty
+        keyboard?.converting = composing
         candidateBar?.setComposing(composing)
         if (!composing) {
+            clearLive()
             engine.cancel()
             showCandidates(emptyList(), reranked = false)
             setExpanded(false)
@@ -568,8 +649,10 @@ class JpInputMethodService : InputMethodService() {
         val reading = targetReading()
         // パスワード欄など、または推論の準備ができていないときは、読みそのままと文字種ボタンで入力を続ける
         if (field?.isSecret == true || !engine.isReady) {
+            clearLive()
             engine.cancel()
             showCandidates(listOf(reading), reranked = false)
+            updateComposingText()
             return
         }
         // ローマ字の途中（「かk」など）は変換しない。前の候補を出したままにして、候補がちらつかないようにする
@@ -589,6 +672,8 @@ class JpInputMethodService : InputMethodService() {
      * 変換候補は前の打鍵のもの（「りょう」の変換）のまま、予測だけを先頭に足す
      */
     private fun requestPendingPrediction() {
+        // ライブ変換では、打ちかけのローマ字は surface の後ろにそのまま出す
+        if (prefs.liveConversion) return
         if (!prefs.prediction || field?.isSecret == true || !engine.isReady) return
         val options = composer.pendingOptions()
         val kana = composer.readingPrefix(composer.kanaLength)
@@ -608,7 +693,7 @@ class JpInputMethodService : InputMethodService() {
         val range = activeRange()
         ownSelectionUntil = SystemClock.uptimeMillis() + OWN_SELECTION_MS
         if (range == null) {
-            ic.setComposingText(composer.display, 1)
+            ic.setComposingText(liveDisplay(), 1)
             return
         }
         val text = SpannableString(composer.display)
@@ -628,7 +713,11 @@ class JpInputMethodService : InputMethodService() {
         // 範囲を決めて変換しているときは、後ろにまだ読みが続いているので予測は出さない
         engine.request(targetReading(), left, right, branches, predict = activeRange() == null) { result ->
             if (composer.isEmpty || result.reading != targetReading()) return@request
-            showCandidates(withReading(result.candidates, result.reading), result.reranked, result.predictions)
+            val candidates = withReading(result.candidates, result.reading)
+            applyLiveResult(result.reading, candidates)
+            showCandidates(candidates, result.reranked, selected = liveIndex)
+            // ライブ変換では、確定前の表示も候補の1位に合わせる
+            updateComposingText()
         }
     }
 
@@ -641,7 +730,11 @@ class JpInputMethodService : InputMethodService() {
     private fun conversionContext(): Pair<String, String> {
         if (!tracker.isContextEnabled) return "" to ""
         val ic = currentInputConnection ?: return tracker.context to ""
-        val composing = composer.display
+        val composing = if (prefs.liveConversion && liveSurface != null && activeRange() == null) {
+            liveDisplay()
+        } else {
+            composer.display
+        }
         // 範囲を決めているときは、カーソルが入力中の文字の途中にある。カーソルの後ろに残っている入力中の文字は、
         // まだ変換していないかななので文脈には使わない（試したところ、足すとかなのままの候補が上がることがあった）
         val rest = activeRange()?.let { composing.drop(it) }.orEmpty()
@@ -659,10 +752,19 @@ class JpInputMethodService : InputMethodService() {
         return left.takeLast(InputContextTracker.DEFAULT_MAX_CHARS) to after
     }
 
-    private fun showCandidates(list: List<String>, reranked: Boolean, predictions: List<String> = emptyList()) {
+    private fun showCandidates(
+        list: List<String>,
+        reranked: Boolean,
+        predictions: List<String> = emptyList(),
+        selected: Int = 0,
+    ) {
         currentCandidates = list
         currentPredictions = predictions
-        if (reranked) candidateBar?.setReranked(list, predictions) else candidateBar?.setCandidates(list)
+        if (reranked) {
+            candidateBar?.setReranked(list, predictions, selected)
+        } else {
+            candidateBar?.setCandidates(list, selected = selected)
+        }
         updatePanel()
     }
 

@@ -120,6 +120,9 @@ class Prefs(context: Context) {
     /** 英字入力で、打ちかけの英単語の続きを候補バーに出すか */
     val englishPrediction: Boolean get() = sp.getBoolean(ENGLISH_PREDICTION, true)
 
+    /** 入力中の読みをその場で漢字かな交じり文にする */
+    val liveConversion: Boolean get() = sp.getBoolean(LIVE_CONVERSION, true)
+
     /** 予測変換（打ちかけの読みの続きを予想した候補）を出すか */
     val prediction: Boolean get() = sp.getBoolean(PREDICTION, true)
 
@@ -190,6 +193,7 @@ class Prefs(context: Context) {
         const val USE_DICTIONARY = "use_dictionary"
         const val USER_WORDS = "user_words"
         const val TYPO_CORRECTION = "typo_correction"
+        const val LIVE_CONVERSION = "live_conversion"
         const val PREDICTION = "prediction"
         const val ENGLISH_PREDICTION = "english_prediction"
         const val PREDICT_MODEL = "predict_model"

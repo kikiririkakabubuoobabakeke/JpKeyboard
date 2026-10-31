@@ -34,6 +34,10 @@ class KeyboardView(
     /** Shift の2回押しで大文字を固定 */
     var capsLock: Boolean = false
         set(value) { field = value; invalidate() }
+
+    /** 入力中（変換中）なら、空白キーの表示を「変換」にする */
+    var converting: Boolean = false
+        set(value) { field = value; invalidate() }
     var enterLabel: String = "改行"
         set(value) { field = value; invalidate() }
 
@@ -241,7 +245,11 @@ class KeyboardView(
         is KeyAction.Symbol -> a.text
         KeyAction.Backspace -> "⌫"
         KeyAction.Shift -> if (capsLock) "⇪" else "⇧"
-        KeyAction.Space -> if (mode == Mode.KANA) "空白" else "space"
+        KeyAction.Space -> when {
+            converting -> "変換"
+            mode == Mode.KANA -> "空白"
+            else -> "space"
+        }
         KeyAction.Enter -> enterLabel
         KeyAction.ToggleMode -> if (mode == Mode.KANA) "あ→A" else "A→あ"
         is KeyAction.Arrow -> when (a.dir) {

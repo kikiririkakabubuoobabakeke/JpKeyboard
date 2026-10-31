@@ -26,6 +26,19 @@ class Composer {
     /** 表示用：変換済みのかな＋未確定のローマ字。 */
     val display: String get() = chunks.joinToString("") { it.kana } + pending
 
+    /** 確定したかなだけ（ローマ字の途中は含まない）。ライブ変換の読みに使う */
+    val kana: String get() = chunks.joinToString("") { it.kana }
+
+    /** 未確定のローマ字。ライブ変換の表示で末尾に足す */
+    val pendingText: String get() = pending.toString()
+
+    /** 先頭から kanaChars 文字ぶんのかなを除いた、残りのかな＋ローマ字 */
+    fun displayAfterKana(kanaChars: Int): String {
+        val kanaText = kana
+        val tail = if (kanaChars in 0..kanaText.length) kanaText.substring(kanaChars) else kanaText
+        return tail + pending
+    }
+
     /** 確定時の読み：末尾の「n」は「ん」として扱う。 */
     val reading: String
         get() = chunks.joinToString("") { it.kana } + finalizePending(pending.toString())
@@ -122,7 +135,7 @@ class Composer {
             if (pending.isEmpty()) restoreTentative()
             return
         }
-        val last = chunks.removeLastOrNull() ?: return
+        val last = if (chunks.isEmpty()) return else chunks.removeAt(chunks.lastIndex)
         if (last.kana.length > 1) {
             val rest = last.kana.dropLast(1)
             // 「きゃ」→「き」のように一部だけ残る場合、元のローマ字はわからないのでかなを入れておく
@@ -140,7 +153,7 @@ class Composer {
         while (true) {
             val last = chunks.lastOrNull() ?: break
             if (!last.tentative || (lettersOnly && last.kana != last.romaji)) break
-            back.insert(0, chunks.removeLast().romaji)
+            back.insert(0, chunks.removeAt(chunks.lastIndex).romaji)
         }
         if (back.isEmpty()) return
         pending.append(back)

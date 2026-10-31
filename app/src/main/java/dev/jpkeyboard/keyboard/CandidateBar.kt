@@ -82,7 +82,12 @@ class CandidateBar(
      * 出している中身。予測変換（predictions）は変換候補（candidates）の前に色を変えて並べる。
      * english なら、入力中でないときの英単語の予測（押すと onSuggestion）
      */
-    private data class Shown(val predictions: List<String>, val candidates: List<String>, val english: Boolean = false)
+    private data class Shown(
+        val predictions: List<String>,
+        val candidates: List<String>,
+        val english: Boolean = false,
+        val selected: Int = 0,
+    )
 
     private var composing = false
     /** 英単語の予測。入力中でないときに、ツールバーの代わりに出す */
@@ -125,20 +130,28 @@ class CandidateBar(
     }
 
     /** 新しい候補（打鍵ごとの下書き）。すぐに出す */
-    fun setCandidates(candidates: List<String>, english: Boolean = false) {
+    fun setCandidates(candidates: List<String>, english: Boolean = false, selected: Int = 0) {
         removeCallbacks(applyPending)
         pendingRerank = null
-        show(Shown(emptyList(), candidates, english))
+        show(Shown(emptyList(), candidates, english, selected))
     }
 
     /**
      * 並べ直した候補。押そうとした候補が動かないよう、指が触れている間と、表示から [holdMs] の間は入れ替えない。
      */
-    fun setReranked(candidates: List<String>, predictions: List<String> = emptyList()) {
-        val next = Shown(predictions, candidates)
+    fun setReranked(candidates: List<String>, predictions: List<String> = emptyList(), selected: Int = 0) {
+        val next = Shown(predictions, candidates, selected = selected)
         if (next == shown) return
         pendingRerank = next
         applyRerank(next)
+    }
+
+    /** スペースで候補を切り替えたとき、選択中の候補を強調する */
+    fun setSelected(index: Int) {
+        if (shown.candidates.isEmpty()) return
+        val next = index.coerceIn(0, shown.candidates.lastIndex)
+        if (next == shown.selected) return
+        show(shown.copy(selected = next))
     }
 
     /**
@@ -220,7 +233,7 @@ class CandidateBar(
             if (next.english) {
                 list.addView(textCell(c, bold = false, func = false) { onSuggestion(c) })
             } else {
-                list.addView(textCell(c, bold = i == 0, func = false) { onCandidate(c) })
+                list.addView(textCell(c, bold = i == next.selected, func = false) { onCandidate(c) })
             }
         }
         scroll.scrollTo(0, 0)
