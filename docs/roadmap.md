@@ -53,6 +53,14 @@
 - `BackgroundColorSpan` の見え方は入力欄のアプリによって異なる（背景まで出るアプリと下線だけのアプリがある）
 - 空間（キーボードの高さ・候補バーの高さ）は設定できるが、ライブ変換専用のレイアウト最適化はまだない
 
+### 既知の不具合（いまは保留）
+
+- [ ] **変換結果が出る前に、入力中の文字が一瞬消えることがある**（たまに）
+  - 症状: 変換待ちの間に、入力欄の composing text が一瞬消えたように見える
+  - 頻度: たまに。再現条件は未特定
+  - 方針: いまは修正しない（ユーザー判断）。次にライブ変換を触るときに調査する
+  - 調査候補: `updateComposingText()` の `setComposingText`、`clearLive()`、`refreshComposing()`、`finishInput` / `startInput`、`Composer` の読みと表示の更新順。`JpKbd.Context` の `live request` / `live result` / `startInput` / `finishInput` の前後をログで確認する
+
 ---
 
 ## 2. 予測変換の撤去
