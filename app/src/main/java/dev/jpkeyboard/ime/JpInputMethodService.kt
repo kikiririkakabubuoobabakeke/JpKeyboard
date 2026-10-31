@@ -587,9 +587,18 @@ class JpInputMethodService : InputMethodService() {
         updateComposingText()
     }
 
-    /** 候補バー・変換一覧から候補を選んだとき。ライブ変換中は確定せず、表示だけ置き換える */
+    /**
+     * 候補バー・変換一覧から候補を選んだとき。
+     * スペースは「候補を送るだけ」、タップは「その候補で確定」にする。
+     * ただし変換結果が古い（末尾に未変換のかなやローマ字がある）ときは、確定せず表示だけ置き換える。
+     */
     private fun selectCandidate(text: String) {
-        if (prefs.liveConversion && activeRange() == null && !composer.isEmpty) {
+        val liveNow = prefs.liveConversion && activeRange() == null && !composer.isEmpty
+        if (liveNow && !composer.hasPending && composer.kana == liveReading) {
+            commitConversion(text)
+            return
+        }
+        if (liveNow) {
             if (text !in liveCandidates) liveCandidates = liveCandidates + text
             liveIndex = liveCandidates.indexOf(text).coerceAtLeast(0)
             liveReading = composer.kana
