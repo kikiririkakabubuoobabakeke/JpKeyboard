@@ -1,6 +1,7 @@
 # JpKeyboard（仮称）
 
 zenz だけで変換する日本語キーボード。仕様は「日本語入力キーボード プロジェクト仕様」。調査メモは [docs/research-sumire.md](docs/research-sumire.md)。
+実装済み・未実装の一覧と今後の予定は [docs/roadmap.md](docs/roadmap.md)。
 
 ## ビルド
 
