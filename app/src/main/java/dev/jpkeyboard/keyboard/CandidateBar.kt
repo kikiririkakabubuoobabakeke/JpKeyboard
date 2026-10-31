@@ -1,5 +1,6 @@
 package dev.jpkeyboard.keyboard
 
+import android.animation.ObjectAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
@@ -9,6 +10,8 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.View.MeasureSpec
+import android.view.animation.DecelerateInterpolator
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -38,6 +41,8 @@ class CandidateBar(
     private val textColor = context.getColor(R.color.key_text)
     private val dividerColor = context.getColor(R.color.candidate_divider)
     private val predictionColor = context.getColor(R.color.candidate_prediction)
+    /** 左端に残す余白。選択中の枠線が画面端に張り付かないようにする */
+    private val leftGutter = (8 * d).toInt()
 
     /** 設定された候補バーの高さ。文字の大きさをこれに合わせる */
     var barHeightPx: Int = (42 * d).toInt()
@@ -53,6 +58,7 @@ class CandidateBar(
     private val list = LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
+        setPadding(leftGutter, 0, 0, 0)
     }
     private val scroll = HorizontalScrollView(context).apply {
         isHorizontalScrollBarEnabled = false
@@ -95,6 +101,7 @@ class CandidateBar(
     private var shown = Shown(emptyList(), emptyList())
     /** 変換候補のセル。選択中の候補を左端までスクロールするのに使う */
     private val candidateViews = ArrayList<View>()
+    private var scrollAnimator: ObjectAnimator? = null
     private var shownAt = 0L
     private var touching = false
     private var pendingRerank: Shown? = null
@@ -153,10 +160,23 @@ class CandidateBar(
         if (shown.candidates.isEmpty()) return
         val next = index.coerceIn(0, shown.candidates.lastIndex)
         if (next == shown.selected) {
-            scrollToSelected()
+            scrollToSelected(animate = true)
             return
         }
-        show(shown.copy(selected = next))
+        shown = shown.copy(selected = next)
+        shownAt = SystemClock.uptimeMillis()
+        // 候補を作り直すと一瞬消えて横幅も変わるので、選択の枠だけを付け替える
+        updateSelectedCells()
+        scrollToSelected(animate = true)
+    }
+
+    /** 選択中の候補の枠だけを付け替える。並べ直しをしないので、スクロールが引っかからない */
+    private fun updateSelectedCells() {
+        candidateViews.forEachIndexed { i, view ->
+            (view as TextView).background = context.getDrawable(
+                if (i == shown.selected) R.drawable.candidate_selected_bg else R.drawable.candidate_ripple,
+            )
+        }
     }
 
     /**
@@ -241,7 +261,7 @@ class CandidateBar(
             } else {
                 textCell(
                     c,
-                    bold = i == next.selected,
+                    bold = false,
                     func = false,
                     selected = i == next.selected,
                 ) { onCandidate(c) }
@@ -249,24 +269,58 @@ class CandidateBar(
             list.addView(cell)
             candidateViews += cell
         }
-        scrollToSelected()
+        updateTrailingPadding()
+        // 候補が入れ替わったときは、動かさずに選択中の候補の位置へ合わせる
+        scrollToSelected(animate = false)
+    }
+
+    /**
+     * 末尾の候補でも左端まで寄せられるよう、候補列の右側に余白を足す。
+     * 候補ごとに幅が違っても、選択を変えるたびに余白を作り直さない（レイアウトのやり直しを減らす）。
+     */
+    private fun updateTrailingPadding() {
+        val viewport = scroll.width
+        if (viewport <= 0) return
+        val last = candidateViews.lastOrNull() ?: run {
+            list.setPadding(leftGutter, 0, 0, 0)
+            return
+        }
+        val width = if (last.width > 0) {
+            last.width
+        } else {
+            last.measure(
+                MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
+                MeasureSpec.makeMeasureSpec(barHeightPx, MeasureSpec.EXACTLY),
+            )
+            last.measuredWidth
+        }
+        list.setPadding(leftGutter, 0, (viewport - width).coerceAtLeast(0), 0)
     }
 
     /** 選択中の候補が左端に来るように、候補列を横にスライドさせる */
-    private fun scrollToSelected() {
+    private fun scrollToSelected(animate: Boolean = false) {
         val child = candidateViews.getOrNull(shown.selected) ?: run {
-            list.setPadding(0, 0, 0, 0)
+            scrollAnimator?.cancel()
+            list.setPadding(leftGutter, 0, 0, 0)
             scroll.scrollTo(0, 0)
             return
         }
         scroll.post {
             if (child.parent !== list) return@post
-            // 末尾の候補でも左端まで寄せられるよう、候補列の右側に余白を足す
-            val viewport = scroll.width
-            if (viewport > 0) {
-                list.setPadding(0, 0, (viewport - child.width).coerceAtLeast(0), 0)
+            // 連打で選択が進んだとき、古い位置へ動くアニメーションを挟まない
+            if (child !== candidateViews.getOrNull(shown.selected)) return@post
+            val target = (child.left - leftGutter).coerceAtLeast(0)
+            if (animate && scroll.scrollX != target) {
+                scrollAnimator?.cancel()
+                scrollAnimator = ObjectAnimator.ofInt(scroll, "scrollX", scroll.scrollX, target).apply {
+                    duration = 150L
+                    interpolator = DecelerateInterpolator()
+                    start()
+                }
+            } else {
+                scrollAnimator?.cancel()
+                scroll.scrollTo(target, 0)
             }
-            scroll.smoothScrollTo(child.left, 0)
         }
     }
 
@@ -304,7 +358,7 @@ class CandidateBar(
         this.text = text
         setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx())
         setTextColor(color)
-        if (bold || selected) typeface = Typeface.DEFAULT_BOLD
+        if (bold) typeface = Typeface.DEFAULT_BOLD
         gravity = Gravity.CENTER
         minWidth = (44 * d).toInt()
         val pad = (14 * d).toInt()
