@@ -34,12 +34,12 @@ object KeyboardLayout {
         chars("qwertyuiop"),
         chars("asdfghjkl-"),
         listOf(Key(KeyAction.Shift, 1.5f)) + chars("zxcvbnm") + Key(KeyAction.Backspace, 1.5f),
-        // 「、」「。」で空白キーを挟み、矢印キーは右手で押しやすいよう改行キーの左にまとめる
+        // 「、」「。」は左にまとめ、空白キーを中央に置く。矢印と改行は右手用に右へ
         listOf(
             Key(KeyAction.ToggleMode, 1.4f),
             Key(KeyAction.Text(','), 1f),
-            Key(KeyAction.Space, 3.2f),
             Key(KeyAction.Text('.'), 1f),
+            Key(KeyAction.Space, 3.2f),
             Key(KeyAction.Arrow(FlickDirection.LEFT), 1f),
             Key(KeyAction.Arrow(FlickDirection.RIGHT), 1f),
             Key(KeyAction.Enter, 1.4f),
