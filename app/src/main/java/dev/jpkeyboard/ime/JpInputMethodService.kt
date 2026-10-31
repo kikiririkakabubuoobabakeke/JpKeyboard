@@ -738,7 +738,11 @@ class JpInputMethodService : InputMethodService() {
         val (left, right) = conversionContext()
         val reading = conversionReading()
         // 範囲を決めて変換しているときは、後ろにまだ読みが続いているので予測は出さない
-        engine.request(reading, left, right, branches, predict = activeRange() == null) { result ->
+        engine.request(
+            reading, left, right, branches,
+            predict = activeRange() == null,
+            dictionaryFirst = prefs.liveConversion && activeRange() == null,
+        ) { result ->
             if (composer.isEmpty || result.reading != conversionReading()) return@request
             val candidates = withReading(result.candidates, result.reading)
             applyLiveResult(result.reading, candidates)

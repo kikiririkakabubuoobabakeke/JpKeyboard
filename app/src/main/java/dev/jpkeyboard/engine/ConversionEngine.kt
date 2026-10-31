@@ -149,6 +149,7 @@ class ConversionEngine(private val context: Context) {
         rightContext: String = "",
         branches: Int = BRANCHES,
         predict: Boolean = true,
+        dictionaryFirst: Boolean = false,
         onResult: (Result) -> Unit,
     ) {
         val id = cancel()
@@ -169,9 +170,8 @@ class ConversionEngine(private val context: Context) {
             }
 
             val t0 = SystemClock.elapsedRealtime()
-            val cands: List<String>
             val draftModel = cfg.drafter.model
-            if (draftModel != null) {
+            val modelCands: List<String> = if (draftModel != null) {
                 val gen = handles[draftModel] ?: return@execute
                 val scores = FloatArray(MAX_CANDIDATES)
                 val raw = NativeConverter.generate(
@@ -180,14 +180,21 @@ class ConversionEngine(private val context: Context) {
                 ) ?: return@execute
                 // 先頭よりはるかに確率の低い候補（崩れた文字列になりやすい）は出さない
                 val best = if (raw.isEmpty()) 0f else scores.take(raw.size).max()
-                cands = raw.filterIndexed { i, _ -> scores[i] >= best - DROP_MARGIN }
+                raw.filterIndexed { i, _ -> scores[i] >= best - DROP_MARGIN }
             } else {
-                // 辞書の下書き。崩れた候補は出さない
-                cands = dictListed(allFromDict, dictScores).ifEmpty { listOf(reading) }
+                emptyList()
+            }
+            val listedDict = if (allFromDict.isNotEmpty()) dictListed(allFromDict, dictScores) else emptyList()
+            // ライブ変換の最初の文節は、辞書のN-bestを候補の土台にする。モデル候補は補助。
+            val useDictFirst = dictionaryFirst && listedDict.isNotEmpty()
+            val cands: List<String> = when {
+                useDictFirst -> listedDict.take(DICTIONARY_FIRST_CANDIDATES)
+                modelCands.isNotEmpty() -> modelCands
+                else -> listedDict.ifEmpty { listOf(reading) }
             }
             val genMs = SystemClock.elapsedRealtime() - t0
             if (latest.get() != id) return@execute
-            Log.d(TAG, "draft ${cfg.drafter.name} ${genMs}ms len=${reading.length} ctx=${leftContext.length} right=${rightContext.length} branches=$branches n=${cands.size}")
+            Log.d(TAG, "draft ${cfg.drafter.name} ${genMs}ms len=${reading.length} ctx=${leftContext.length} right=${rightContext.length} branches=$branches n=${cands.size} dictFirst=$useDictFirst")
             deliver(id, Result(reading, cands, reranked = false), onResult)
 
             val wait = rerankDelayMs - (SystemClock.elapsedRealtime() - requestedAt)
@@ -215,8 +222,15 @@ class ConversionEngine(private val context: Context) {
                 val refinedScores = FloatArray(MAX_CANDIDATES)
                 // 確かめ直しに渡せる数には限りがあるので、辞書の候補は上位だけ、モデルの下書きの1位のすぐ後ろに入れる
                 // 辞書を使わない設定でも、登録した語があれば辞書の変換（登録した語が入る）は通す
-                val fromDict = if (systemDict || draftWithDict || userWords.isNotEmpty()) allFromDict.take(DICTIONARY_CANDIDATES) else emptyList()
-                val drafts = if (draftModel != null) {
+                val fromDict = if (systemDict || draftWithDict || userWords.isNotEmpty()) {
+                    allFromDict.take(if (useDictFirst) DICTIONARY_FIRST_CANDIDATES else DICTIONARY_CANDIDATES)
+                } else {
+                    emptyList()
+                }
+                val drafts = if (useDictFirst) {
+                    // 辞書のN-bestを先に、モデル候補は語彙の補助として後ろに足す
+                    (fromDict + modelCands.take(DICTIONARY_FIRST_MODEL)).distinct().toTypedArray()
+                } else if (draftModel != null) {
                     (cands.take(1) + fromDict + cands.drop(1)).distinct().toTypedArray()
                 } else {
                     fromDict.toTypedArray()
@@ -510,6 +524,10 @@ class ConversionEngine(private val context: Context) {
         const val GPU_LAYERS = 99
         /** 確かめ直しに足す、辞書だけで変換した候補の数 */
         private const val DICTIONARY_CANDIDATES = 3
+        /** ライブ変換の最初の文節で、辞書のN-bestから下書きに使う数 */
+        private const val DICTIONARY_FIRST_CANDIDATES = 12
+        /** 辞書優先のとき、補助として足すモデル候補の数 */
+        private const val DICTIONARY_FIRST_MODEL = 4
         /** 候補の後ろに並べる辞書の候補の数の上限と、辞書の1位から許す点数の差 */
         private const val DICTIONARY_LISTED = 24
         private const val DICTIONARY_LISTED_MARGIN = 8f
