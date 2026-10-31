@@ -203,7 +203,12 @@ class JpInputMethodService : InputMethodService() {
             }
             bar.setToolbarButtons(prefs.toolbarButtons)
         }
-        engine.rerankDelayMs = prefs.rerankDelayMs.toLong()
+        // ライブ変換は表示が1回遅れるので、確かめ直しを始めるまでの待ちを短くする
+        engine.rerankDelayMs = if (prefs.liveConversion) {
+            prefs.rerankDelayMs.coerceAtMost(50).toLong()
+        } else {
+            prefs.rerankDelayMs.toLong()
+        }
         engine.useDictionary = prefs.useDictionary
         engine.userWords = prefs.userWords
         engine.typoCorrection = prefs.typoCorrection
@@ -454,7 +459,14 @@ class JpInputMethodService : InputMethodService() {
             }
             KeyAction.ImePicker -> getSystemService(InputMethodManager::class.java).showInputMethodPicker()
             is KeyAction.Arrow -> {
-                // 入力中の左右は、変換する範囲の伸び縮みに使う。上下は先頭の候補で確定してから動かす
+                // ライブ変換中は、左右で候補を前後に選ぶ
+                if (!composer.isEmpty && prefs.liveConversion && activeRange() == null &&
+                    (action.dir == FlickDirection.LEFT || action.dir == FlickDirection.RIGHT)
+                ) {
+                    if (action.dir == FlickDirection.LEFT) previousLiveCandidate() else nextLiveCandidate()
+                    return
+                }
+                // ライブ変換でないときは、入力中の左右は変換する範囲の伸び縮み
                 if (!composer.isEmpty && (action.dir == FlickDirection.LEFT || action.dir == FlickDirection.RIGHT)) {
                     moveRange(if (action.dir == FlickDirection.LEFT) -1 else 1)
                     return
@@ -659,13 +671,30 @@ class JpInputMethodService : InputMethodService() {
             }
         }
         liveIndex = (liveIndex + 1) % liveCandidates.size
-        liveSurface = liveCandidates[liveIndex]
+        selectLiveIndex()
+    }
+
+    /** スペース/矢印で選んだ候補を、表示と候補バーの先頭に反映する */
+    private fun selectLiveIndex() {
+        liveSurface = liveCandidates.getOrNull(liveIndex)
         // 候補を選んだら、文全体の仮表示ではなく、選んだ文節＋残りのかなを見せる
         liveProvisional = null
         liveProvisionalReading = ""
         liveManualSelection = true
-        candidateBar?.setSelected(liveIndex)
+        showCandidates(liveCandidates, reranked = true, selected = liveIndex, selectedFirst = true)
         updateComposingText()
+    }
+
+    /** 左矢印：前の候補 */
+    private fun previousLiveCandidate() {
+        val prefix = conversionReading().length
+        if (liveReading.length > prefix) {
+            requestCandidates()
+            return
+        }
+        if (liveCandidates.size <= 1) return
+        liveIndex = (liveIndex - 1 + liveCandidates.size) % liveCandidates.size
+        selectLiveIndex()
     }
 
     /**
@@ -831,6 +860,7 @@ class JpInputMethodService : InputMethodService() {
     private fun requestCandidates() {
         if (composer.isEmpty || field?.isSecret == true || !engine.isReady) return
         if (composer.hasPending && activeRange() == null) return
+        val requestedAt = SystemClock.elapsedRealtime()
         val branches = if (expanded) ConversionEngine.BRANCHES_EXPANDED else ConversionEngine.BRANCHES
         val (left, right) = conversionContext()
         val reading = targetReading()
@@ -845,6 +875,7 @@ class JpInputMethodService : InputMethodService() {
             if (composer.isEmpty || result.reading != targetReading()) return@request
             // ライブ表示は、下書きではなく確かめ直した結果だけを使う（途中で2回書き換えない）
             if (live && !result.reranked && hasVerifier) return@request
+            Log.d(LOG_CONTEXT, "live result ${SystemClock.elapsedRealtime() - requestedAt}ms reranked=${result.reranked} full=${composer.kana.length} prefix=${prefixReading.length}")
             if (prefixCandidates.isNotEmpty()) applyLivePrefix(prefixReading, prefixCandidates)
             // 文全体の1位は、確定せず「仮表示」に使う
             if (live && !liveManualSelection && result.candidates.isNotEmpty()) {
@@ -856,7 +887,7 @@ class JpInputMethodService : InputMethodService() {
             } else {
                 withReading(result.candidates, result.reading)
             }
-            showCandidates(candidates, result.reranked, selected = liveIndex)
+            showCandidates(candidates, result.reranked, selected = liveIndex, selectedFirst = live && prefixCandidates.isNotEmpty())
             updateComposingText()
         }
     }
@@ -897,13 +928,21 @@ class JpInputMethodService : InputMethodService() {
         reranked: Boolean,
         predictions: List<String> = emptyList(),
         selected: Int = 0,
+        selectedFirst: Boolean = false,
     ) {
-        currentCandidates = list
+        val display = if (selectedFirst && list.isNotEmpty()) {
+            val index = selected.coerceIn(0, list.lastIndex)
+            listOf(list[index]) + list.filterIndexed { i, _ -> i != index }
+        } else {
+            list
+        }
+        val displayIndex = if (selectedFirst) 0 else selected
+        currentCandidates = display
         currentPredictions = predictions
         if (reranked) {
-            candidateBar?.setReranked(list, predictions, selected)
+            candidateBar?.setReranked(display, predictions, displayIndex)
         } else {
-            candidateBar?.setCandidates(list, selected = selected)
+            candidateBar?.setCandidates(display, selected = displayIndex)
         }
         updatePanel()
     }
