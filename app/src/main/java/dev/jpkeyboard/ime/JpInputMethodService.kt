@@ -807,10 +807,13 @@ class JpInputMethodService : InputMethodService() {
         val prefixReading = if (prefixEnd in 1 until composer.kanaLength) composer.readingPrefix(prefixEnd) else ""
         val prefixCandidates = if (prefixReading.isNotEmpty()) engine.dictionaryCandidates(prefixReading, 12) else emptyList()
         Log.d(LOG_CONTEXT, "live request full=${composer.kana.length} prefix=${prefixReading.length} candidates=${prefixCandidates.size}")
-        if (prefixCandidates.isNotEmpty()) applyLivePrefix(prefixReading, prefixCandidates)
+        val hasVerifier = prefs.engineConfig.verifier != null
         // 範囲を決めて変換しているときは、後ろにまだ読みが続いているので予測は出さない
         engine.request(reading, left, right, branches, predict = activeRange() == null) { result ->
             if (composer.isEmpty || result.reading != targetReading()) return@request
+            // ライブ表示は、下書きではなく確かめ直した結果だけを使う（途中で2回書き換えない）
+            if (live && !result.reranked && hasVerifier) return@request
+            if (prefixCandidates.isNotEmpty()) applyLivePrefix(prefixReading, prefixCandidates)
             // 文全体の1位は、確定せず「仮表示」に使う
             if (live && !liveManualSelection && result.candidates.isNotEmpty()) {
                 liveProvisional = result.candidates.first()
