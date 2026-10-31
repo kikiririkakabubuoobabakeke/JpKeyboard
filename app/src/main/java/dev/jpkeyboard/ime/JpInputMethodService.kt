@@ -58,6 +58,9 @@ class JpInputMethodService : InputMethodService() {
     private var liveSurface: String? = null
     /** liveSurface が対応している読み */
     private var liveReading: String = ""
+    /** 文全体の仮表示（1位候補）。確定は liveSurface/liveReading の文節だけ */
+    private var liveProvisional: String? = null
+    private var liveProvisionalReading: String = ""
     /** ライブ変換の候補と、スペースで選んでいる位置 */
     private var liveCandidates: List<String> = emptyList()
     private var liveIndex: Int = 0
@@ -274,28 +277,34 @@ class JpInputMethodService : InputMethodService() {
     private fun clearLive() {
         liveSurface = null
         liveReading = ""
+        liveProvisional = null
+        liveProvisionalReading = ""
         liveCandidates = emptyList()
         liveIndex = 0
         liveManualSelection = false
     }
 
-    /** ライブ変換で、いま入力欄に出す文字列 */
+    /** ライブ変換で、いま入力欄に出す文字列。文全体の仮表示があればそれを優先する */
     private fun liveDisplay(): String {
         if (!prefs.liveConversion || activeRange() != null) return composer.display
-        val surface = liveSurface ?: return composer.display
         val kana = composer.kana
+        val provisional = liveProvisional
+        if (provisional != null && kana.startsWith(liveProvisionalReading)) {
+            return provisional + kana.substring(liveProvisionalReading.length) + composer.pendingText
+        }
+        val surface = liveSurface ?: return composer.display
         if (!kana.startsWith(liveReading)) return composer.display
         return surface + kana.substring(liveReading.length) + composer.pendingText
     }
 
-    private fun applyLiveResult(reading: String, candidates: List<String>) {
+    /** 最初の文節の候補をセットする。文全体の仮表示とは別に持つ */
+    private fun applyLivePrefix(reading: String, candidates: List<String>) {
         if (!prefs.liveConversion || activeRange() != null || candidates.isEmpty()) {
             clearLive()
             return
         }
-        // ユーザーが選んだ候補だけは、確かめ直しで消えていなければ残す。
-        // そうでなければ、下書きから確かめ直しで1位が変わったときに表示と候補バーがずれるので、新しい1位に合わせる。
-        val previous = if (liveManualSelection) liveCandidates.getOrNull(liveIndex) else null
+        val sameReading = liveReading == reading
+        val previous = if (sameReading && liveManualSelection) liveCandidates.getOrNull(liveIndex) else null
         liveReading = reading
         liveCandidates = candidates
         val keptIndex = previous?.let { candidates.indexOf(it) } ?: -1
@@ -634,6 +643,9 @@ class JpInputMethodService : InputMethodService() {
         }
         liveIndex = (liveIndex + 1) % liveCandidates.size
         liveSurface = liveCandidates[liveIndex]
+        // 候補を選んだら、文全体の仮表示ではなく、選んだ文節＋残りのかなを見せる
+        liveProvisional = null
+        liveProvisionalReading = ""
         liveManualSelection = true
         candidateBar?.setSelected(liveIndex)
         updateComposingText()
@@ -789,19 +801,27 @@ class JpInputMethodService : InputMethodService() {
         if (composer.hasPending && activeRange() == null) return
         val branches = if (expanded) ConversionEngine.BRANCHES_EXPANDED else ConversionEngine.BRANCHES
         val (left, right) = conversionContext()
-        val reading = conversionReading()
-        Log.d(LOG_CONTEXT, "live request full=${composer.kana.length} prefix=${reading.length} pending=${composer.hasPending}")
+        val reading = targetReading()
+        val live = prefs.liveConversion && activeRange() == null
+        val prefixEnd = if (live) engine.firstClauseEnd(composer.kana) else 0
+        val prefixReading = if (prefixEnd in 1 until composer.kanaLength) composer.readingPrefix(prefixEnd) else ""
+        val prefixCandidates = if (prefixReading.isNotEmpty()) engine.dictionaryCandidates(prefixReading, 12) else emptyList()
+        Log.d(LOG_CONTEXT, "live request full=${composer.kana.length} prefix=${prefixReading.length} candidates=${prefixCandidates.size}")
+        if (prefixCandidates.isNotEmpty()) applyLivePrefix(prefixReading, prefixCandidates)
         // 範囲を決めて変換しているときは、後ろにまだ読みが続いているので予測は出さない
-        engine.request(
-            reading, left, right, branches,
-            predict = activeRange() == null,
-            dictionaryFirst = prefs.liveConversion && activeRange() == null,
-        ) { result ->
-            if (composer.isEmpty || result.reading != conversionReading()) return@request
-            val candidates = withReading(result.candidates, result.reading)
-            applyLiveResult(result.reading, candidates)
+        engine.request(reading, left, right, branches, predict = activeRange() == null) { result ->
+            if (composer.isEmpty || result.reading != targetReading()) return@request
+            // 文全体の1位は、確定せず「仮表示」に使う
+            if (live && !liveManualSelection && result.candidates.isNotEmpty()) {
+                liveProvisional = result.candidates.first()
+                liveProvisionalReading = result.reading
+            }
+            val candidates = if (prefixCandidates.isNotEmpty()) {
+                prefixCandidates
+            } else {
+                withReading(result.candidates, result.reading)
+            }
             showCandidates(candidates, result.reranked, selected = liveIndex)
-            // ライブ変換では、確定前の表示も候補の1位に合わせる
             updateComposingText()
         }
     }

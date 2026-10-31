@@ -485,6 +485,13 @@ class ConversionEngine(private val context: Context) {
         return if (dict != 0L) NativeConverter.dictFirstClauseEnd(dict, reading) else 0
     }
 
+    /** 辞書だけで変換した候補。ライブ変換の最初の文節の候補に使う */
+    fun dictionaryCandidates(reading: String, maxCandidates: Int): List<String> {
+        val dict = dictionary
+        if (dict == 0L || reading.isEmpty() || maxCandidates <= 0) return emptyList()
+        return NativeConverter.dictConvert(dict, reading, maxCandidates, null)?.toList().orEmpty()
+    }
+
     private fun applyUserWords(words: List<Pair<String, String>>) {
         val dict = dictionary
         if (dict == 0L) return
