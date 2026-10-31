@@ -193,7 +193,8 @@ class JpInputMethodService : InputMethodService() {
         kb.previewEnabled = prefs.keyPreview
         kb.spaceCursor = prefs.spaceCursor
         candidateBar?.let { bar ->
-            bar.holdMs = prefs.candidateHoldMs.toLong()
+            // ライブ変換は候補が文節単位で入れ替わるので、表示を保留せずすぐ差し替える
+            bar.holdMs = if (prefs.liveConversion) 0L else prefs.candidateHoldMs.toLong()
             bar.barHeightPx = dp(prefs.candidateHeightDp)
             bar.layoutParams?.let { lp ->
                 if (lp.height != bar.barHeightPx) {
@@ -305,7 +306,11 @@ class JpInputMethodService : InputMethodService() {
     /** 表示の中で、いま確定対象にしている最初の文節の長さ（文字数） */
     private fun liveFocusLength(display: String): Int {
         val surface = liveSurface ?: return 0
-        if (surface.isEmpty() || !display.startsWith(surface)) return 0
+        if (surface.isEmpty()) return 0
+        // 仮表示はモデルの出力なので、辞書候補と長音の表記などが微妙に違うことがある。
+        // 確定対象は読みの先頭文節なので、仮表示のときはその文字数ぶんを強調する
+        if (liveProvisional != null) return surface.length.coerceAtMost(display.length)
+        if (!display.startsWith(surface)) return 0
         return surface.length
     }
 
@@ -666,6 +671,8 @@ class JpInputMethodService : InputMethodService() {
                 liveReading = composer.kana
                 liveIndex = currentCandidates.indexOf(liveSurface).coerceAtLeast(0)
             } else {
+                // まだ文節候補がない。読みは候補バーに薄く出ているので、空の一覧は開かない
+                if (currentCandidates.isEmpty()) return
                 setExpanded(true)
                 return
             }
@@ -804,7 +811,13 @@ class JpInputMethodService : InputMethodService() {
             return
         }
         // 範囲を変えた直後に前の範囲の候補で確定してしまわないよう、新しい候補が出るまでは読みだけにする
-        if (resetCandidates) showCandidates(listOf(reading), reranked = false)
+        if (resetCandidates) {
+            if (prefs.liveConversion) {
+                showCandidates(emptyList(), reranked = false, hint = reading)
+            } else {
+                showCandidates(listOf(reading), reranked = false)
+            }
+        }
         requestCandidates()
     }
 
@@ -867,10 +880,17 @@ class JpInputMethodService : InputMethodService() {
         val (left, right) = conversionContext()
         val reading = targetReading()
         val live = prefs.liveConversion && activeRange() == null
-        val prefixEnd = if (live) engine.firstClauseEnd(composer.kana) else 0
-        val prefixReading = if (prefixEnd in 1 until composer.kanaLength) composer.readingPrefix(prefixEnd) else ""
+        // 文節の切れ目がまだ分からないときは、文全体の変換候補を出さず、読みのままにする。
+        // 文全体の候補（「ニューラルネットワークは」など）を一度出してから文節候補に切り替えると、
+        // 候補がくっついたり分かれたりして見えるため。
+        val clauseEnd = if (live) engine.firstClauseEnd(composer.kana) else 0
+        val prefixReading = if (clauseEnd in 1 until composer.kanaLength) composer.readingPrefix(clauseEnd) else ""
         val prefixCandidates = if (prefixReading.isNotEmpty()) engine.dictionaryCandidates(prefixReading, 12) else emptyList()
-        Log.d(LOG_CONTEXT, "live request full=${composer.kana.length} prefix=${prefixReading.length} candidates=${prefixCandidates.size}")
+        Log.d(LOG_CONTEXT, "live request full=${composer.kana.length} clause=$clauseEnd prefix=${prefixReading.length} candidates=${prefixCandidates.size}")
+        // まだ文節候補がないときは、結果を待たずに読みを薄く出しておく（ツールバーが一瞬出るのを防ぐ）
+        val keepLive = live && liveReading.isNotEmpty() &&
+            composer.kana.startsWith(liveReading) && liveCandidates.isNotEmpty()
+        if (live && !keepLive) showCandidates(emptyList(), reranked = false, hint = composer.kana)
         val hasVerifier = prefs.engineConfig.verifier != null
         // 範囲を決めて変換しているときは、後ろにまだ読みが続いているので予測は出さない
         engine.request(reading, left, right, branches, predict = activeRange() == null) { result ->
@@ -878,18 +898,32 @@ class JpInputMethodService : InputMethodService() {
             // ライブ表示は、下書きではなく確かめ直した結果だけを使う（途中で2回書き換えない）
             if (live && !result.reranked && hasVerifier) return@request
             Log.d(LOG_CONTEXT, "live result ${SystemClock.elapsedRealtime() - requestedAt}ms reranked=${result.reranked} full=${composer.kana.length} prefix=${prefixReading.length}")
-            if (prefixCandidates.isNotEmpty()) applyLivePrefix(prefixReading, prefixCandidates)
+            // すでに出している文節のほうが長いなら、短い候補に戻さない（打鍵のたびにちらつかないように）
+            val keepPrevious = live && liveReading.isNotEmpty() &&
+                composer.kana.startsWith(liveReading) &&
+                prefixReading.length <= liveReading.length &&
+                liveCandidates.isNotEmpty()
+            if (prefixCandidates.isNotEmpty() && !keepPrevious) applyLivePrefix(prefixReading, prefixCandidates)
             // 文全体の1位は、確定せず「仮表示」に使う
             if (live && !liveManualSelection && result.candidates.isNotEmpty()) {
                 liveProvisional = result.candidates.first()
                 liveProvisionalReading = result.reading
             }
-            val candidates = if (prefixCandidates.isNotEmpty()) {
-                prefixCandidates
-            } else {
-                withReading(result.candidates, result.reading)
+            val livePrefix = when {
+                keepPrevious -> liveCandidates
+                prefixCandidates.isNotEmpty() -> prefixCandidates
+                else -> emptyList()
             }
-            showCandidates(candidates, result.reranked, selected = liveIndex)
+            val candidates = when {
+                livePrefix.isNotEmpty() -> livePrefix
+                // ライブ中は、最初の文節が決まるまで候補にしない。
+                // 文全体を候補にすると、あとで文節に分かれたときに「くっついた→分割」に見える
+                live -> emptyList()
+                else -> withReading(result.candidates, result.reading)
+            }
+            // 候補がないときは、読みを薄い色で出して「いま何を打っているか」だけ示す
+            val hint = if (live && candidates.isEmpty()) composer.kana else null
+            showCandidates(candidates, result.reranked, selected = liveIndex, hint = hint)
             updateComposingText()
         }
     }
@@ -930,13 +964,14 @@ class JpInputMethodService : InputMethodService() {
         reranked: Boolean,
         predictions: List<String> = emptyList(),
         selected: Int = 0,
+        hint: String? = null,
     ) {
         currentCandidates = list
         currentPredictions = predictions
         if (reranked) {
-            candidateBar?.setReranked(list, predictions, selected)
+            candidateBar?.setReranked(list, predictions, selected, hint)
         } else {
-            candidateBar?.setCandidates(list, selected = selected)
+            candidateBar?.setCandidates(list, selected = selected, hint = hint)
         }
         updatePanel()
     }

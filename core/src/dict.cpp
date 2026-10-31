@@ -213,6 +213,14 @@ bool is_adverb_surface(std::string_view w) {
     return false;
 }
 
+// カタカナ語の複合語（「ニューラルネットワーク」）の途中で切らないための判定
+bool starts_with_katakana(std::string_view w) {
+    size_t pos = 0;
+    char32_t cp = 0;
+    if (!next_codepoint(w, pos, cp)) return false;
+    return cp >= 0x30A1 && cp <= 0x30F6;
+}
+
 int utf8_chars(std::string_view s) {
     int n = 0;
     for (unsigned char c : s) if ((c & 0xC0) != 0x80) ++n;
@@ -898,6 +906,9 @@ int jpconv_dict_first_clause_end(jpconv_dict *d, const char *reading) {
     const Candidate &c = candidates[0];
     for (size_t k = 0; k + 1 < c.ends.size(); ++k) {
         if (!is_clause_boundary(c.rcids[k], c.lcids[k + 1])) continue;
+        // 「ニューらる|ネット」のように、1文字の語尾のあとにカタカナ語が続く場合は
+        // まだ複合語の途中なので、最初の文節として切らない
+        if (utf8_chars(c.words[k]) == 1 && starts_with_katakana(c.words[k + 1])) continue;
         // 「〜はとても」の「とても」は次の述語側なので、助詞の後ろで切る
         if (k > 0 && is_adverb_surface(c.words[k]) && is_particle_surface(c.words[k - 1])) {
             return c.ends[k - 1];

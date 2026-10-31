@@ -95,6 +95,8 @@ class CandidateBar(
         val candidates: List<String>,
         val english: Boolean = false,
         val selected: Int = 0,
+        /** 文節候補がまだないときに出す読み。候補ではないので枠を付けない */
+        val hint: String? = null,
     )
 
     private var composing = false
@@ -141,17 +143,27 @@ class CandidateBar(
     }
 
     /** 新しい候補（打鍵ごとの下書き）。すぐに出す */
-    fun setCandidates(candidates: List<String>, english: Boolean = false, selected: Int = 0) {
+    fun setCandidates(
+        candidates: List<String>,
+        english: Boolean = false,
+        selected: Int = 0,
+        hint: String? = null,
+    ) {
         removeCallbacks(applyPending)
         pendingRerank = null
-        show(Shown(emptyList(), candidates, english, selected))
+        show(Shown(emptyList(), candidates, english, selected, hint))
     }
 
     /**
      * 並べ直した候補。押そうとした候補が動かないよう、指が触れている間と、表示から [holdMs] の間は入れ替えない。
      */
-    fun setReranked(candidates: List<String>, predictions: List<String> = emptyList(), selected: Int = 0) {
-        val next = Shown(predictions, candidates, selected = selected)
+    fun setReranked(
+        candidates: List<String>,
+        predictions: List<String> = emptyList(),
+        selected: Int = 0,
+        hint: String? = null,
+    ) {
+        val next = Shown(predictions, candidates, selected = selected, hint = hint)
         if (next == shown) return
         pendingRerank = next
         applyRerank(next)
@@ -201,7 +213,8 @@ class CandidateBar(
     }
 
     private fun updateVisibility() {
-        val list = composing || suggestions.isNotEmpty()
+        val hasCandidates = shown.candidates.isNotEmpty() || shown.predictions.isNotEmpty() || shown.hint != null
+        val list = if (composing) hasCandidates else suggestions.isNotEmpty()
         scroll.visibility = if (list) View.VISIBLE else View.GONE
         toolbar.visibility = if (list) View.GONE else View.VISIBLE
     }
@@ -279,6 +292,10 @@ class CandidateBar(
             list.addView(cell)
             candidateViews += cell
         }
+        if (next.candidates.isEmpty() && next.predictions.isEmpty() && next.hint != null) {
+            list.addView(hintCell(next.hint))
+        }
+        updateVisibility()
         updateTrailingPadding()
         // 候補が入れ替わったときは、動かさずに選択中の候補の位置へ合わせる
         scrollToSelected(animate = false)
@@ -382,6 +399,17 @@ class CandidateBar(
         val pad = if (func) (5 * d).toInt() else cellPad
         setPadding(pad, 0, pad, 0)
         setOnClickListener { onClick() }
+        layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT)
+    }
+
+    /** 文節候補がまだないときの読み。候補と区別するため、枠もタップも付けない */
+    private fun hintCell(text: String): View = TextView(context).apply {
+        this.text = text
+        setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx())
+        setTextColor(context.getColor(R.color.key_hint))
+        gravity = Gravity.CENTER
+        setPadding(cellPad, 0, cellPad, 0)
+        isSingleLine = true
         layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT)
     }
 
