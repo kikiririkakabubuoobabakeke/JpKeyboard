@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 文字種ボタン：候補と見分けがつくよう、角丸の地を付ける -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="@color/key_pressed">
+    <item>
+        <inset android:insetLeft="3dp" android:insetRight="3dp" android:insetTop="6dp" android:insetBottom="6dp">
+            <shape android:shape="rectangle">
+                <solid android:color="@color/func_key_bg" />
+                <corners android:radius="8dp" />
+            </shape>
+        </inset>
+    </item>
+</ripple>

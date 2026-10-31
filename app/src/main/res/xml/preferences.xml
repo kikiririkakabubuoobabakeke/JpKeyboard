@@ -1,0 +1,229 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- キーと初期値は settings/Prefs.kt と合わせる -->
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <PreferenceCategory
+        app:key="setup"
+        app:title="はじめに">
+        <Preference
+            app:key="setup_enable"
+            app:icon="@drawable/ic_keyboard"
+            app:title="キーボードを有効にする" />
+        <Preference
+            app:key="setup_select"
+            app:title="キーボードを切り替える" />
+    </PreferenceCategory>
+
+    <Preference
+        app:key="try_typing"
+        app:title="試し打ち"
+        app:summary="設定を変えたら、ここで打ち心地を確かめられます" />
+
+    <PreferenceCategory app:title="見た目と大きさ">
+        <SeekBarPreference
+            app:key="key_height_dp"
+            app:title="キーの高さ（縦向き・dp）"
+            app:min="36"
+            android:max="72"
+            app:defaultValue="52"
+            app:showSeekBarValue="true"
+            />
+        <SeekBarPreference
+            app:key="key_height_landscape_dp"
+            app:title="キーの高さ（横向き・dp）"
+            app:min="28"
+            android:max="60"
+            app:defaultValue="40"
+            app:showSeekBarValue="true"
+            />
+        <SeekBarPreference
+            app:key="key_text_scale"
+            app:title="キーの文字の大きさ（%）"
+            app:min="70"
+            android:max="140"
+            app:defaultValue="100"
+            app:seekBarIncrement="5"
+            app:showSeekBarValue="true"
+            />
+        <SeekBarPreference
+            app:key="candidate_height_dp"
+            app:title="候補バーの高さ（dp）"
+            app:min="32"
+            android:max="60"
+            app:defaultValue="42"
+            app:showSeekBarValue="true"
+            />
+        <SwitchPreferenceCompat
+            app:key="key_preview"
+            app:title="押したキーを吹き出しで表示"
+            app:defaultValue="true" />
+        <MultiSelectListPreference
+            app:key="toolbar_buttons"
+            app:title="ツールバーのボタン"
+            app:summary="入力していないときに候補バーに出すボタン"
+            app:entries="@array/toolbar_button_labels"
+            app:entryValues="@array/toolbar_button_values"
+            app:defaultValue="@array/toolbar_button_defaults" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="打鍵">
+        <SwitchPreferenceCompat
+            app:key="vibrate"
+            app:title="キーを押したときに振動"
+            app:defaultValue="true" />
+        <SwitchPreferenceCompat
+            app:key="sound"
+            app:title="キーを押したときに音を出す"
+            app:defaultValue="false" />
+        <SwitchPreferenceCompat
+            app:key="space_cursor"
+            app:title="空白キーをなぞってカーソル移動"
+            app:summary="長押しでキーボードの切り替え"
+            app:defaultValue="true" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="入力">
+        <SwitchPreferenceCompat
+            app:key="full_width_digits"
+            app:title="数字を全角で入れる"
+            app:summaryOff="常に半角"
+            app:summaryOn="常に全角"
+            app:defaultValue="false" />
+        <SwitchPreferenceCompat
+            app:key="full_width_space"
+            app:title="かな入力の空白を全角にする"
+            app:defaultValue="false" />
+        <SwitchPreferenceCompat
+            app:key="english_prediction"
+            app:title="英単語の予測"
+            app:summary="英字入力で、打ちかけの単語の続きを候補バーに出す（例：hel → help, hello）"
+            app:defaultValue="true" />
+        <SwitchPreferenceCompat
+            app:key="auto_caps"
+            app:title="英字の文頭を自動で大文字にする"
+            app:summary="Shift を2回押すと大文字を固定"
+            app:defaultValue="true" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="フリック">
+        <SeekBarPreference
+            app:key="flick_threshold_dp"
+            app:title="フリックと判定する距離（dp）"
+            app:summary="大きいほど誤フリックが減る"
+            app:min="12"
+            android:max="60"
+            app:defaultValue="24"
+            app:showSeekBarValue="true"
+            />
+        <SeekBarPreference
+            app:key="flick_min_duration_ms"
+            app:title="フリックを受け付けるまでの時間（ms）"
+            app:summary="長いほど速打ちで誤フリックしにくい。大きく動かしたときは時間に関係なくフリック"
+            app:min="0"
+            android:max="300"
+            app:defaultValue="70"
+            app:seekBarIncrement="10"
+            app:showSeekBarValue="true"
+            />
+        <Preference
+            app:key="flick_map"
+            app:title="フリックの割り当て"
+            app:summary="各キーの上下左右に入れる記号を変える"
+            app:fragment="dev.jpkeyboard.settings.FlickMapFragment" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="変換">
+        <ListPreference
+            app:key="engine_config"
+            app:title="変換の構成"
+            app:entries="@array/engine_config_labels"
+            app:entryValues="@array/engine_config_values"
+            app:defaultValue="XSMALL_SMALL"
+            app:useSimpleSummaryProvider="true" />
+        <!-- 「自分で選ぶ」のときだけ出す（SettingsFragment） -->
+        <ListPreference
+            app:key="engine_drafter"
+            app:title="下書き（打つたびにすぐ出す候補）"
+            app:entries="@array/engine_drafter_labels"
+            app:entryValues="@array/engine_drafter_values"
+            app:defaultValue="XSMALL"
+            app:useSimpleSummaryProvider="true" />
+        <ListPreference
+            app:key="engine_verifier"
+            app:title="確かめ直し（指が止まったら）"
+            app:entries="@array/engine_verifier_labels"
+            app:entryValues="@array/engine_verifier_values"
+            app:defaultValue="SMALL"
+            app:useSimpleSummaryProvider="true" />
+        <ListPreference
+            app:key="engine_rewriter"
+            app:title="食い違ったところの書き直し"
+            app:entries="@array/engine_rewriter_labels"
+            app:entryValues="@array/engine_rewriter_values"
+            app:defaultValue="XSMALL"
+            app:useSimpleSummaryProvider="true" />
+        <SwitchPreferenceCompat
+            app:key="use_dictionary"
+            app:title="辞書の候補も使う"
+            app:summary="zenz が知らない固有名詞などを、azooKey の辞書から候補に足す"
+            app:defaultValue="true" />
+        <SwitchPreferenceCompat
+            app:key="prediction"
+            app:title="予測変換"
+            app:summary="打ちかけの語の続き（例：きょうはいいてん → 今日はいい天気）を候補の先頭に2つまで出す"
+            app:defaultValue="true" />
+        <ListPreference
+            app:key="predict_model"
+            app:title="予測変換のモデル"
+            app:entries="@array/predict_model_labels"
+            app:entryValues="@array/predict_model_values"
+            app:defaultValue="PREDICT"
+            app:useSimpleSummaryProvider="true" />
+        <SwitchPreferenceCompat
+            app:key="typo_correction"
+            app:title="打ち間違いを直した候補も出す"
+            app:summary="濁点・半濁点・小さい文字の付け忘れを直す（辞書が必要）。オフにすると打ったとおりにだけ変換する"
+            app:defaultValue="true" />
+        <EditTextPreference
+            app:key="user_words"
+            app:title="単語の登録"
+            app:summary="1行に「よみ 単語」で書く（例：たかなし 小鳥遊）。読みはひらがな"
+            app:dialogTitle="1行に「よみ 単語」" />
+        <Preference
+            app:key="context_excluded"
+            app:title="文脈を使わないアプリ"
+            app:summary="ブラウザは常に対象外"
+            app:fragment="dev.jpkeyboard.settings.ExcludedAppsFragment" />
+        <SeekBarPreference
+            app:key="rerank_delay_ms"
+            app:title="確かめ直しを始めるまで（ms）"
+            app:summary="指が止まってから small で確かめ直すまでの時間"
+            app:min="0"
+            android:max="500"
+            app:defaultValue="100"
+            app:seekBarIncrement="10"
+            app:showSeekBarValue="true"
+            />
+        <SeekBarPreference
+            app:key="candidate_hold_ms"
+            app:title="候補を入れ替えない時間（ms）"
+            app:summary="候補を出してから確かめ直しで動かさない時間"
+            app:min="0"
+            android:max="1000"
+            app:defaultValue="300"
+            app:seekBarIncrement="50"
+            app:showSeekBarValue="true"
+            />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="このアプリについて">
+        <Preference
+            app:key="version"
+            app:title="バージョン" />
+        <Preference
+            app:key="licenses"
+            app:title="ライセンス"
+            app:fragment="dev.jpkeyboard.settings.LicensesFragment" />
+    </PreferenceCategory>
+</PreferenceScreen>

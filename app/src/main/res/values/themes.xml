@@ -1,0 +1,5 @@
+<resources>
+    <style name="Theme.JpKeyboard" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="preferenceTheme">@style/PreferenceThemeOverlay</item>
+    </style>
+</resources>

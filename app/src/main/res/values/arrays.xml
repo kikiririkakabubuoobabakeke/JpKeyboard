@@ -1,0 +1,86 @@
+<resources>
+    <!-- engine/EngineConfig.kt と同じ並び -->
+    <!-- engine/EngineConfig.kt の ZenzModel の名前 -->
+    <string-array name="predict_model_labels">
+        <item>学習した small（語で止まる・軽い）</item>
+        <item>v2.5-medium（学習前・重い・お試し）</item>
+    </string-array>
+    <string-array name="predict_model_values">
+        <item>PREDICT</item>
+        <item>MEDIUM</item>
+    </string-array>
+
+    <!-- engine/EngineConfig.kt の Preset と同じ並び -->
+    <string-array name="engine_config_labels">
+        <item>標準（xsmall の下書き → small で確かめ直し）</item>
+        <item>速さ重視（辞書の下書き → small で確かめ直し）</item>
+        <item>軽さ重視（辞書の下書き → small だけ。xsmall を使わない）</item>
+        <item>自分で選ぶ</item>
+    </string-array>
+    <string-array name="engine_config_values">
+        <item>XSMALL_SMALL</item>
+        <item>DICT_SMALL</item>
+        <item>DICT_SMALL_LITE</item>
+        <item>CUSTOM</item>
+    </string-array>
+    <string-array name="engine_drafter_labels">
+        <item>xsmall</item>
+        <item>small（重い）</item>
+        <item>辞書（すぐ出るが1位の質は低め）</item>
+    </string-array>
+    <string-array name="engine_drafter_values">
+        <item>XSMALL</item>
+        <item>SMALL</item>
+        <item>DICTIONARY</item>
+    </string-array>
+    <string-array name="engine_verifier_labels">
+        <item>small</item>
+        <item>xsmall</item>
+        <item>確かめ直さない</item>
+    </string-array>
+    <string-array name="engine_verifier_values">
+        <item>SMALL</item>
+        <item>XSMALL</item>
+        <item>NONE</item>
+    </string-array>
+    <string-array name="engine_rewriter_labels">
+        <item>xsmall（速い）</item>
+        <item>確かめ直すモデル自身（xsmall を使わずに済む）</item>
+    </string-array>
+    <string-array name="engine_rewriter_values">
+        <item>XSMALL</item>
+        <item>SELF</item>
+    </string-array>
+
+    <!-- keyboard/ToolbarButton.kt と同じ並び -->
+    <string-array name="toolbar_button_labels">
+        <item>絵文字・記号</item>
+        <item>カーソルを左へ</item>
+        <item>カーソルを右へ</item>
+        <item>すべて選択</item>
+        <item>切り取り</item>
+        <item>コピー</item>
+        <item>クリップボードを打ち込む（貼り付け禁止の欄にも入る）</item>
+        <item>設定</item>
+        <item>キーボードを閉じる</item>
+    </string-array>
+    <string-array name="toolbar_button_values">
+        <item>SYMBOLS</item>
+        <item>CURSOR_LEFT</item>
+        <item>CURSOR_RIGHT</item>
+        <item>SELECT_ALL</item>
+        <item>CUT</item>
+        <item>COPY</item>
+        <item>TYPE_CLIPBOARD</item>
+        <item>SETTINGS</item>
+        <item>HIDE</item>
+    </string-array>
+    <string-array name="toolbar_button_defaults">
+        <item>SYMBOLS</item>
+        <item>CURSOR_LEFT</item>
+        <item>CURSOR_RIGHT</item>
+        <item>TYPE_CLIPBOARD</item>
+        <item>SETTINGS</item>
+        <item>HIDE</item>
+    </string-array>
+</resources>

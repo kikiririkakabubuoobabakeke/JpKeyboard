@@ -1,0 +1,16 @@
+<resources>
+    <color name="keyboard_bg">#FFD5D8DD</color>
+    <color name="key_bg">#FFFFFFFF</color>
+    <color name="func_key_bg">#FFB3B8C0</color>
+    <color name="key_pressed">#FF8E97A4</color>
+    <color name="key_text">#FF1B1C1E</color>
+    <color name="key_hint">#FF7A7F88</color>
+    <color name="balloon_bg">#FFFFFFFF</color>
+    <color name="candidate_divider">#33000000</color>
+    <color name="key_enter">#FF2F6FE0</color>
+    <color name="key_enter_text">#FFFFFFFF</color>
+    <color name="balloon_selected">#FFC9DBFF</color>
+    <color name="launcher_bg">#FF2F6FE0</color>
+    <!-- 予測変換の候補の文字 -->
+    <color name="candidate_prediction">#FF2F6FE0</color>
+</resources>

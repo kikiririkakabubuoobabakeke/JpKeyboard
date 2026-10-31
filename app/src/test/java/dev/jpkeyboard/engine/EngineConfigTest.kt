@@ -1,0 +1,19 @@
+package dev.jpkeyboard.engine
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Test
+
+class EngineConfigTest {
+    // 設定画面は Preset から先に読み込む。その順でも組み合わせが null にならないこと
+    @Test fun presetsAreInitialized() {
+        for (p in EngineConfig.Preset.entries) {
+            if (p != EngineConfig.Preset.CUSTOM) assertNotNull(p.name, p.config)
+        }
+        assertEquals(EngineConfig.DEFAULT, EngineConfig.Preset.XSMALL_SMALL.config)
+    }
+
+    @Test fun liteDoesNotLoadXsmall() {
+        assertEquals(setOf(ZenzModel.SMALL), EngineConfig.Preset.DICT_SMALL_LITE.config!!.models)
+    }
+}

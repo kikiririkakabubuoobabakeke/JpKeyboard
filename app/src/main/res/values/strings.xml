@@ -1,0 +1,5 @@
+<resources>
+    <!-- アプリ名は未決。仮の名前 -->
+    <string name="app_name">JpKeyboard</string>
+    <string name="ime_name">JpKeyboard 日本語</string>
+</resources>

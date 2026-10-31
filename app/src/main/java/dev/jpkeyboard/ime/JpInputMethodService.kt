@@ -1,0 +1,713 @@
+package dev.jpkeyboard.ime
+
+import android.content.ClipboardManager
+import android.content.Intent
+import android.content.res.Configuration
+import android.inputmethodservice.InputMethodService
+import android.os.SystemClock
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.BackgroundColorSpan
+import android.text.style.UnderlineSpan
+import android.util.Log
+import android.view.KeyEvent
+import android.view.View
+import android.view.WindowInsets
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import dev.jpkeyboard.context.BrowserPackages
+import dev.jpkeyboard.context.FieldInfo
+import dev.jpkeyboard.context.InputContextTracker
+import dev.jpkeyboard.context.toFieldInfo
+import dev.jpkeyboard.engine.ConversionEngine
+import dev.jpkeyboard.input.CharForms
+import dev.jpkeyboard.input.Composer
+import dev.jpkeyboard.input.EnglishWords
+import dev.jpkeyboard.keyboard.CandidateBar
+import dev.jpkeyboard.keyboard.CandidatePanel
+import dev.jpkeyboard.keyboard.FlickDirection
+import dev.jpkeyboard.keyboard.FlickMap
+import dev.jpkeyboard.keyboard.KeyAction
+import dev.jpkeyboard.keyboard.KeyboardView
+import dev.jpkeyboard.keyboard.SymbolPanel
+import dev.jpkeyboard.keyboard.ToolbarButton
+import dev.jpkeyboard.settings.Prefs
+import dev.jpkeyboard.settings.SettingsActivity
+
+class JpInputMethodService : InputMethodService() {
+
+    private val composer = Composer()
+    private lateinit var prefs: Prefs
+    private lateinit var tracker: InputContextTracker
+    private lateinit var engine: ConversionEngine
+    private var field: FieldInfo? = null
+
+    private var keyboard: KeyboardView? = null
+    private var candidateBar: CandidateBar? = null
+    private var candidatePanel: CandidatePanel? = null
+    private var symbolPanel: SymbolPanel? = null
+    /** 変換一覧を開いているか */
+    private var expanded = false
+    /** いま出している候補（変換一覧にも使う） */
+    private var currentCandidates: List<String> = emptyList()
+    /** いま出している予測変換（候補の前に出す） */
+    private var currentPredictions: List<String> = emptyList()
+    private var lastShiftAt = 0L
+    /** 英単語の予測に使う単語の一覧。読み込みは別のスレッドで行い、終わるまでは null */
+    @Volatile private var englishWords: EnglishWords? = null
+
+    /**
+     * 変換する範囲の終わり（入力中の文字の先頭から数えた文字数）。null なら入力中の文字すべて。
+     * 入力欄で入力中の文字の途中をタップするか、入力中に左右の矢印を押すと決まる
+     */
+    private var rangeEnd: Int? = null
+    /** 入力中の文字が入力欄のどこから始まるか。入力欄から知らされるまでは -1 */
+    private var composingStart = -1
+    /** この時刻までに届くカーソルの知らせは、自分で動かしたぶんとみなして範囲に反映しない */
+    private var ownSelectionUntil = 0L
+
+    override fun onCreate() {
+        super.onCreate()
+        prefs = Prefs(this)
+        val browsers = BrowserPackages.query(this)
+        tracker = InputContextTracker(excludedPackages = { browsers + prefs.extraContextExcludedPackages })
+        engine = ConversionEngine(this)
+        engine.prepare(prefs.engineConfig)
+        // 16万語ほどあるので、画面のスレッドでは読まない
+        Thread({
+            englishWords = runCatching { assets.open(ENGLISH_WORDS_ASSET).use { EnglishWords.load(it) } }
+                .onFailure { Log.w(LOG_CONTEXT, "english words not loaded", it) }
+                .getOrNull()
+        }, "JpKbd.EnglishWords").start()
+    }
+
+    override fun onDestroy() {
+        engine.release()
+        super.onDestroy()
+    }
+
+    override fun onCreateInputView(): View {
+        val bar = CandidateBar(
+            this, onCandidate = ::commitConversion, onSuggestion = ::commitSuggestion, onCharForm = ::commitCharForm,
+            onToolbar = ::onToolbar, onExpand = { setExpanded(!expanded) },
+        )
+        val kb = KeyboardView(this, ::onKey)
+        val panel = CandidatePanel(this, onCandidate = ::commitConversion).apply { visibility = View.GONE }
+        val symbols = SymbolPanel(
+            this,
+            onSymbol = ::commitSymbol,
+            onBackspace = { onKey(KeyAction.Backspace) },
+            onClose = { setSymbolPanel(false) },
+            recent = { prefs.recentSymbols },
+        ).apply { visibility = View.GONE }
+        symbolPanel = symbols
+        candidateBar = bar
+        keyboard = kb
+        candidatePanel = panel
+        expanded = false
+        applyPrefs()
+        // 変換一覧はキーボードと同じ場所に重ねて出す
+        val keyArea = FrameLayout(this).apply {
+            addView(kb, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+            addView(panel, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, 0))
+            addView(symbols, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, 0))
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(prefs.candidateHeightDp)))
+            addView(keyArea, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            // Android 15 以降はキーボードも画面の下端まで描かれる。3ボタンのナビゲーションバーに重ならないよう、その分だけ持ち上げる
+            setBackgroundColor(getColor(dev.jpkeyboard.R.color.keyboard_bg))
+            setOnApplyWindowInsetsListener { v, insets ->
+                val nav = insets.getInsets(WindowInsets.Type.navigationBars() or WindowInsets.Type.displayCutout())
+                v.setPadding(nav.left, 0, nav.right, nav.bottom)
+                insets
+            }
+        }
+    }
+
+    override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
+        super.onStartInput(attribute, restarting)
+        val f = attribute.toFieldInfo()
+        val reset = tracker.onStartInput(f, restarting)
+        field = f
+        clearComposer()
+        // LINE などで「トークを切り替えると入力欄が作り直されるか」を実機で確かめるためのログ。
+        // adb logcat -s JpKbd.Context で見られる。シークレット欄でも中身は出さない。
+        Log.d(
+            LOG_CONTEXT,
+            "startInput pkg=${f.packageName} fieldId=${f.fieldId} kind=${f.kind} " +
+                "noLearning=${f.noLearning} restarting=$restarting reset=$reset contextEnabled=${tracker.isContextEnabled}",
+        )
+    }
+
+    override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
+        super.onStartInputView(info, restarting)
+        val kb = keyboard ?: return
+        // 設定画面で変えた値を反映する。変換の構成も、変わっていれば読み込み直す
+        applyPrefs()
+        engine.prepare(prefs.engineConfig)
+        // 新しい入力欄では、欄の種類に合ったモードから始める。
+        // 同じ欄の作り直し（LINE の送信後など）でも、欄が空になっていれば最初のモードに戻す
+        if (!restarting || isFieldEmpty()) {
+            kb.mode = if (field?.startsInAlphanumeric == true) KeyboardView.Mode.ALPHA else KeyboardView.Mode.KANA
+            kb.shifted = false
+            kb.capsLock = false
+        }
+        kb.enterLabel = enterLabelFor(info)
+        if (!restarting) setSymbolPanel(false)
+        refreshComposing()
+        updateAutoCaps()
+        updateEnglishSuggestions()
+    }
+
+    private fun isFieldEmpty(): Boolean {
+        val ic = currentInputConnection ?: return false
+        return ic.getTextBeforeCursor(1, 0).isNullOrEmpty() && ic.getTextAfterCursor(1, 0).isNullOrEmpty()
+    }
+
+    private fun applyPrefs() {
+        val kb = keyboard ?: return
+        val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        kb.rowHeightPx = dp(if (landscape) prefs.keyHeightLandscapeDp else prefs.keyHeightDp)
+        kb.textScale = prefs.keyTextScalePercent / 100f
+        kb.flickThresholdPx = dp(prefs.flickThresholdDp).toFloat()
+        kb.flickMinDurationMs = prefs.flickMinDurationMs.toLong()
+        kb.flickMap = FlickMap.parse(prefs.flickMapText)
+        kb.vibrate = prefs.vibrate
+        kb.sound = prefs.sound
+        kb.previewEnabled = prefs.keyPreview
+        kb.spaceCursor = prefs.spaceCursor
+        candidateBar?.let { bar ->
+            bar.holdMs = prefs.candidateHoldMs.toLong()
+            bar.barHeightPx = dp(prefs.candidateHeightDp)
+            bar.layoutParams?.let { lp ->
+                if (lp.height != bar.barHeightPx) {
+                    lp.height = bar.barHeightPx
+                    bar.layoutParams = lp
+                }
+            }
+            bar.setToolbarButtons(prefs.toolbarButtons)
+        }
+        engine.rerankDelayMs = prefs.rerankDelayMs.toLong()
+        engine.useDictionary = prefs.useDictionary
+        engine.userWords = prefs.userWords
+        engine.typoCorrection = prefs.typoCorrection
+        engine.prediction = prefs.prediction
+        engine.predictModel = prefs.predictModel
+    }
+
+    /** 英字入力で、入力欄が文頭の大文字を求めていれば Shift を入れる */
+    private fun updateAutoCaps() {
+        val kb = keyboard ?: return
+        if (kb.mode != KeyboardView.Mode.ALPHA || kb.capsLock || !prefs.autoCaps) return
+        val info = currentInputEditorInfo ?: return
+        val caps = currentInputConnection?.getCursorCapsMode(info.inputType) ?: 0
+        kb.shifted = caps != 0
+    }
+
+    override fun onFinishInput() {
+        super.onFinishInput()
+        clearComposer()
+        tracker.onFinishInput()
+        Log.d(LOG_CONTEXT, "finishInput")
+    }
+
+    override fun onUpdateSelection(
+        oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int,
+        candidatesStart: Int, candidatesEnd: Int,
+    ) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        if (composer.isEmpty) {
+            updateAutoCaps()
+            updateEnglishSuggestions()
+            return
+        }
+        val length = composer.display.length
+        var start = candidatesStart
+        if (start < 0 && composingStart >= 0 && newSelStart >= composingStart && newSelEnd <= composingStart + length) {
+            // 入力中の文字の中をタップしただけで入力中の状態を解く入力欄がある。同じ場所を入力中に戻す
+            start = composingStart
+            currentInputConnection?.setComposingRegion(start, start + length)
+        }
+        // 入力中にカーソルが入力中の文字の外へ動いたら（別の場所をタップした等）、入力中の状態を捨てる
+        val end = if (candidatesStart >= 0) candidatesEnd else start + length
+        if (start < 0 || newSelStart < start || newSelEnd > end) {
+            clearComposer()
+            currentInputConnection?.finishComposingText()
+            refreshComposing(updateEditor = false)
+            updateAutoCaps()
+            return
+        }
+        composingStart = start
+        // 入力中の文字の途中にカーソルが来たら、先頭からそこまでを変換する範囲にする。
+        // 自分で書き換えた直後の知らせと、書き換える前の長さのままの古い知らせは使わない
+        if (SystemClock.uptimeMillis() >= ownSelectionUntil && end - start == length) setRange(newSelEnd - start)
+    }
+
+    private fun clearComposer() {
+        composer.clear()
+        rangeEnd = null
+        composingStart = -1
+    }
+
+    /** いま変換する範囲の文字数。範囲を決めていなければ null */
+    private fun activeRange(): Int? = rangeEnd?.takeIf { it in 1 until composer.display.length && it <= composer.kanaLength }
+
+    /** 変換の対象の読み（範囲を決めていればその部分だけ） */
+    private fun targetReading(): String = activeRange()?.let { composer.readingPrefix(it) } ?: composer.reading
+
+    private fun targetRomaji(): String = activeRange()?.let { composer.romajiPrefix(it) } ?: composer.romaji
+
+    /** 変換する範囲を、先頭から end 文字にする。端まで来たら範囲なし（すべて）に戻す */
+    private fun setRange(end: Int) {
+        val length = composer.display.length
+        val next = when {
+            end <= 0 || end >= length -> null
+            // 打ちかけのローマ字の途中では区切れないので、その手前まで
+            else -> end.coerceAtMost(composer.kanaLength).takeIf { it > 0 }
+        }
+        if (next == rangeEnd) return
+        rangeEnd = next
+        refreshComposing(resetCandidates = true)
+    }
+
+    /** 変換する範囲を左右に伸び縮みさせる */
+    private fun moveRange(delta: Int) {
+        val length = composer.display.length
+        val kana = composer.kanaLength
+        val current = activeRange() ?: if (kana < length) kana + 1 else length
+        val next = current + delta
+        setRange(if (next > kana) length else next.coerceAtLeast(1))
+    }
+
+    // ---- キー入力 ----
+
+    private fun onKey(action: KeyAction) {
+        val kb = keyboard ?: return
+        when (action) {
+            is KeyAction.Text -> {
+                val c = if ((kb.shifted || kb.capsLock) && action.c.isLetter()) action.c.uppercaseChar() else action.c
+                if (kb.mode == KeyboardView.Mode.ALPHA) {
+                    commitText(c.toString())
+                } else if (c.isDigit()) {
+                    rangeEnd = null
+                    composer.typeLiteral(if (prefs.fullWidthDigits) CharForms.toFullWidthDigits(c.toString()) else c.toString())
+                    refreshComposing()
+                } else {
+                    // 続きを打ったら、範囲は解いて末尾に足す
+                    rangeEnd = null
+                    composer.type(c)
+                    refreshComposing()
+                }
+                if (kb.shifted && !kb.capsLock) kb.shifted = false
+                updateAutoCaps()
+            }
+            is KeyAction.Symbol -> {
+                // 入力中なら入力中の文字に足して一緒に変換する。入力中でなければそのまま入れる
+                if (kb.mode == KeyboardView.Mode.KANA && !composer.isEmpty) {
+                    rangeEnd = null
+                    composer.typeLiteral(action.text)
+                    refreshComposing()
+                } else {
+                    commitText(action.text)
+                }
+                if (kb.shifted && !kb.capsLock) kb.shifted = false
+                updateAutoCaps()
+            }
+            KeyAction.Backspace -> {
+                val range = activeRange()
+                if (range != null) {
+                    // 範囲を決めているときは、範囲の最後の文字を消す
+                    composer.deleteCharAt(range - 1)
+                    rangeEnd = (range - 1).takeIf { it > 0 }
+                    refreshComposing(resetCandidates = true)
+                } else if (!composer.isEmpty) {
+                    composer.backspace()
+                    refreshComposing()
+                } else {
+                    sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+                    tracker.onDeleteBeforeCursor(1)
+                    updateAutoCaps()
+                }
+            }
+            KeyAction.Shift -> {
+                // 2回続けて押したら大文字を固定、固定中に押したら解除
+                val now = SystemClock.uptimeMillis()
+                when {
+                    kb.capsLock -> { kb.capsLock = false; kb.shifted = false }
+                    kb.shifted && now - lastShiftAt < DOUBLE_TAP_MS -> kb.capsLock = true
+                    else -> kb.shifted = !kb.shifted
+                }
+                lastShiftAt = now
+            }
+            KeyAction.Space -> {
+                // 入力中なら先頭の候補で確定する（範囲を決めていればその部分だけ）
+                when {
+                    !composer.isEmpty -> commitConversion(candidateBar?.first ?: targetReading())
+                    kb.mode == KeyboardView.Mode.KANA && prefs.fullWidthSpace -> commitText("\u3000")
+                    else -> commitText(" ")
+                }
+                updateAutoCaps()
+            }
+            is KeyAction.CursorMove -> {
+                // 入力中のなぞりは、変換する範囲の伸び縮みに使う
+                if (!composer.isEmpty) {
+                    moveRange(action.delta)
+                } else {
+                    val code = if (action.delta > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
+                    repeat(kotlin.math.abs(action.delta)) { sendDownUpKeyEvents(code) }
+                }
+            }
+            KeyAction.ImePicker -> getSystemService(InputMethodManager::class.java).showInputMethodPicker()
+            is KeyAction.Arrow -> {
+                // 入力中の左右は、変換する範囲の伸び縮みに使う。上下は先頭の候補で確定してから動かす
+                if (!composer.isEmpty && (action.dir == FlickDirection.LEFT || action.dir == FlickDirection.RIGHT)) {
+                    moveRange(if (action.dir == FlickDirection.LEFT) -1 else 1)
+                    return
+                }
+                if (!composer.isEmpty) commitText(flushText())
+                sendDownUpKeyEvents(
+                    when (action.dir) {
+                        FlickDirection.LEFT -> KeyEvent.KEYCODE_DPAD_LEFT
+                        FlickDirection.RIGHT -> KeyEvent.KEYCODE_DPAD_RIGHT
+                        FlickDirection.UP -> KeyEvent.KEYCODE_DPAD_UP
+                        FlickDirection.DOWN -> KeyEvent.KEYCODE_DPAD_DOWN
+                    },
+                )
+            }
+            KeyAction.Enter -> {
+                // 入力中の Enter は読みのまま確定（範囲を決めていればその部分だけ）
+                if (!composer.isEmpty) commitConversion(targetReading()) else performEnter()
+            }
+            KeyAction.ToggleMode -> {
+                if (!composer.isEmpty) commitText(composer.reading)
+                kb.mode = if (kb.mode == KeyboardView.Mode.KANA) KeyboardView.Mode.ALPHA else KeyboardView.Mode.KANA
+                kb.capsLock = false
+                kb.shifted = false
+                updateAutoCaps()
+                updateEnglishSuggestions()
+            }
+        }
+    }
+
+    private fun onToolbar(button: ToolbarButton) {
+        val ic = currentInputConnection ?: return
+        when (button) {
+            ToolbarButton.SYMBOLS -> setSymbolPanel(symbolPanel?.visibility != View.VISIBLE)
+            ToolbarButton.CURSOR_LEFT -> if (composer.isEmpty) sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT) else moveRange(-1)
+            ToolbarButton.CURSOR_RIGHT -> if (composer.isEmpty) sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_RIGHT) else moveRange(1)
+            ToolbarButton.SELECT_ALL -> ic.performContextMenuAction(android.R.id.selectAll)
+            ToolbarButton.CUT -> ic.performContextMenuAction(android.R.id.cut)
+            ToolbarButton.COPY -> ic.performContextMenuAction(android.R.id.copy)
+            ToolbarButton.TYPE_CLIPBOARD -> {
+                // 貼り付けではなく文字として打ち込むので、貼り付けを禁止している欄にも入る。
+                // 打った文字ではないので変換の文脈には足さない
+                val clip = getSystemService(ClipboardManager::class.java).primaryClip
+                val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
+                if (!text.isNullOrEmpty()) ic.commitText(text, 1)
+            }
+            ToolbarButton.SETTINGS -> startActivity(
+                Intent(this, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+            ToolbarButton.HIDE -> requestHideSelf(0)
+        }
+    }
+
+    /** 絵文字・記号の一覧を開く・閉じる。キーボードと同じ場所に重ねて出す */
+    private fun setSymbolPanel(open: Boolean) {
+        val panel = symbolPanel ?: return
+        val kb = keyboard ?: return
+        if (open) {
+            if (!composer.isEmpty) commitText(flushText())
+            panel.layoutParams = panel.layoutParams.apply { height = kb.height }
+            panel.visibility = View.VISIBLE
+            panel.open()
+        } else {
+            panel.visibility = View.GONE
+        }
+    }
+
+    private fun commitSymbol(s: String) {
+        commitText(s)
+        prefs.addRecentSymbol(s)
+    }
+
+    /** 変換一覧を開く・閉じる。開くときは候補を多めに出し直す */
+    private fun setExpanded(open: Boolean) {
+        val panel = candidatePanel ?: return
+        val kb = keyboard ?: return
+        if (open && composer.isEmpty) return
+        expanded = open
+        candidateBar?.setExpanded(open)
+        if (open) {
+            panel.layoutParams = panel.layoutParams.apply { height = kb.height }
+            panel.visibility = View.VISIBLE
+            updatePanel()
+            requestCandidates()
+        } else {
+            panel.visibility = View.GONE
+        }
+    }
+
+    private fun updatePanel() {
+        if (!expanded || composer.isEmpty) return
+        val reading = targetReading()
+        val romaji = targetRomaji()
+        // 変換候補のあとに文字種の候補を並べる。変換候補と同じものは重ねて出さない
+        val forms = listOf(
+            CandidatePanel.Item(CharForms.toKatakana(reading), "カタカナ"),
+            CandidatePanel.Item(reading, "ひらがな"),
+            CandidatePanel.Item(CharForms.toHalfWidthAlnum(romaji), "英数"),
+            CandidatePanel.Item(CharForms.toFullWidthAlnum(romaji), "全角英数"),
+        ).filter { it.text !in currentCandidates && it.text !in currentPredictions }.distinctBy { it.text }
+        candidatePanel?.setItems(
+            currentPredictions.map { CandidatePanel.Item(it, "予測") } + currentCandidates.map { CandidatePanel.Item(it) } + forms,
+        )
+    }
+
+    private fun commitCharForm(form: CandidateBar.CharForm) {
+        if (composer.isEmpty) return
+        when (form) {
+            CandidateBar.CharForm.KATAKANA -> commitConversion(CharForms.toKatakana(targetReading()))
+            CandidateBar.CharForm.ALPHANUMERIC -> commitConversion(CharForms.toHalfWidthAlnum(targetRomaji()))
+        }
+    }
+
+    /**
+     * 英単語の予測を出し直す。英字入力で、入力中の文字がなく、カーソルの前が打ちかけの英単語のときだけ出す。
+     * パスワード欄など・候補を出さないよう求めている欄・語の途中にカーソルがあるときは出さない
+     */
+    private fun updateEnglishSuggestions() {
+        val bar = candidateBar ?: return
+        val words = englishWords
+        val f = field
+        val ic = currentInputConnection
+        if (words == null || ic == null || f == null || f.isSecret || f.noSuggestions || !prefs.englishPrediction ||
+            keyboard?.mode != KeyboardView.Mode.ALPHA || !composer.isEmpty
+        ) {
+            bar.setSuggestions(emptyList())
+            return
+        }
+        val after = ic.getTextAfterCursor(1, 0) ?: ""
+        val word = EnglishWords.currentWord(ic.getTextBeforeCursor(MAX_ENGLISH_WORD, 0) ?: "")
+        bar.setSuggestions(
+            if (word.isEmpty() || EnglishWords.continuesWord(after)) emptyList() else words.complete(word, ENGLISH_SUGGESTIONS),
+        )
+    }
+
+    /**
+     * 英単語の予測を選んだ：打ちかけの語を置き換える。後ろに続く文字がないときだけ空白を足す
+     * （日本語の文の途中や、句読点の前では足さない。メールアドレス・URL の欄でも足さない）
+     */
+    private fun commitSuggestion(word: String) {
+        val ic = currentInputConnection ?: return
+        val typed = EnglishWords.currentWord(ic.getTextBeforeCursor(MAX_ENGLISH_WORD, 0) ?: "")
+        val kind = field?.kind
+        val atEnd = ic.getTextAfterCursor(1, 0).isNullOrEmpty()
+        val noSpace = !atEnd || kind == dev.jpkeyboard.context.FieldKind.EMAIL || kind == dev.jpkeyboard.context.FieldKind.URL
+        val text = if (noSpace) word else "$word "
+        ic.beginBatchEdit()
+        if (typed.isNotEmpty()) ic.deleteSurroundingText(typed.length, 0)
+        ic.commitText(text, 1)
+        ic.endBatchEdit()
+        if (typed.isNotEmpty()) tracker.onDeleteBeforeCursor(typed.length)
+        tracker.onCommit(text)
+    }
+
+    /** 入力中の文字をすべて確定するときの文字列。範囲を決めていれば、範囲の先頭の候補と残りの読みをつなぐ */
+    private fun flushText(): String {
+        val range = activeRange() ?: return candidateBar?.first ?: composer.reading
+        return (candidateBar?.first ?: composer.readingPrefix(range)) + composer.reading.drop(range)
+    }
+
+    /**
+     * 変換の結果で確定する。範囲を決めていれば、その部分だけを確定して、残りは入力中のまま続けて変換する
+     */
+    private fun commitConversion(text: String) {
+        val range = activeRange()
+        val ic = currentInputConnection
+        if (range == null || ic == null) {
+            commitText(text)
+            return
+        }
+        composer.dropPrefix(range)
+        rangeEnd = null
+        ic.beginBatchEdit()
+        ic.commitText(text, 1)
+        ic.setComposingText(composer.display, 1)
+        ic.endBatchEdit()
+        tracker.onCommit(text)
+        if (composingStart >= 0) composingStart += text.length
+        ownSelectionUntil = SystemClock.uptimeMillis() + OWN_SELECTION_MS
+        setExpanded(false)
+        refreshComposing(updateEditor = false, resetCandidates = true)
+    }
+
+    private fun commitText(text: String) {
+        val ic = currentInputConnection ?: return
+        ic.commitText(text, 1)
+        tracker.onCommit(text)
+        clearComposer()
+        setExpanded(false)
+        refreshComposing(updateEditor = false)
+    }
+
+    private fun refreshComposing(updateEditor: Boolean = true, resetCandidates: Boolean = false) {
+        if (updateEditor) updateComposingText()
+        val composing = !composer.isEmpty
+        candidateBar?.setComposing(composing)
+        if (!composing) {
+            engine.cancel()
+            showCandidates(emptyList(), reranked = false)
+            setExpanded(false)
+            return
+        }
+        val reading = targetReading()
+        // パスワード欄など、または推論の準備ができていないときは、読みそのままと文字種ボタンで入力を続ける
+        if (field?.isSecret == true || !engine.isReady) {
+            engine.cancel()
+            showCandidates(listOf(reading), reranked = false)
+            return
+        }
+        // ローマ字の途中（「かk」など）は変換しない。前の候補を出したままにして、候補がちらつかないようにする
+        // 走っている推論は、結果がもう使えないのですぐ打ち切る
+        if (composer.hasPending && activeRange() == null) {
+            engine.cancel()
+            requestPendingPrediction()
+            return
+        }
+        // 範囲を変えた直後に前の範囲の候補で確定してしまわないよう、新しい候補が出るまでは読みだけにする
+        if (resetCandidates) showCandidates(listOf(reading), reranked = false)
+        requestCandidates()
+    }
+
+    /**
+     * 打ちかけのローマ字があるとき（「りょうr」）、入りうるかなで続きを予想した予測変換を出す（「料理」）。
+     * 変換候補は前の打鍵のもの（「りょう」の変換）のまま、予測だけを先頭に足す
+     */
+    private fun requestPendingPrediction() {
+        if (!prefs.prediction || field?.isSecret == true || !engine.isReady) return
+        val options = composer.pendingOptions()
+        val kana = composer.readingPrefix(composer.kanaLength)
+        if (options.isEmpty() || kana.isEmpty()) return
+        val shownFor = composer.display
+        val candidates = currentCandidates
+        val (left, right) = conversionContext()
+        engine.requestPendingPrediction(kana, options, left, right, candidates) { predictions ->
+            if (composer.display != shownFor || activeRange() != null) return@requestPendingPrediction
+            showCandidates(currentCandidates, reranked = true, predictions = predictions)
+        }
+    }
+
+    /** 入力欄の入力中の文字を書き直す。範囲を決めていれば、その部分に色を付けてカーソルを範囲の終わりに置く */
+    private fun updateComposingText() {
+        val ic = currentInputConnection ?: return
+        val range = activeRange()
+        ownSelectionUntil = SystemClock.uptimeMillis() + OWN_SELECTION_MS
+        if (range == null) {
+            ic.setComposingText(composer.display, 1)
+            return
+        }
+        val text = SpannableString(composer.display)
+        text.setSpan(UnderlineSpan(), 0, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        text.setSpan(BackgroundColorSpan(RANGE_COLOR), 0, range, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        ic.beginBatchEdit()
+        ic.setComposingText(text, 1)
+        if (composingStart >= 0) ic.setSelection(composingStart + range, composingStart + range)
+        ic.endBatchEdit()
+    }
+
+    private fun requestCandidates() {
+        if (composer.isEmpty || field?.isSecret == true || !engine.isReady) return
+        if (composer.hasPending && activeRange() == null) return
+        val branches = if (expanded) ConversionEngine.BRANCHES_EXPANDED else ConversionEngine.BRANCHES
+        val (left, right) = conversionContext()
+        // 範囲を決めて変換しているときは、後ろにまだ読みが続いているので予測は出さない
+        engine.request(targetReading(), left, right, branches, predict = activeRange() == null) { result ->
+            if (composer.isEmpty || result.reading != targetReading()) return@request
+            showCandidates(withReading(result.candidates, result.reading), result.reranked, result.predictions)
+        }
+    }
+
+    /**
+     * 変換に渡す左右の文脈。
+     * 末尾で打っているときは、このキーボードがいまの入力欄で打った文字だけを使う（仕様「文脈の使い方」）。
+     * 入力欄の途中に戻って打っているときは、その位置の前後の文字を入力欄から読んで使う。
+     * 読むのはいま入力している欄の中だけで、パスワード欄や文脈を使わないアプリでは読まない。
+     */
+    private fun conversionContext(): Pair<String, String> {
+        if (!tracker.isContextEnabled) return "" to ""
+        val ic = currentInputConnection ?: return tracker.context to ""
+        val composing = composer.display
+        // 範囲を決めているときは、カーソルが入力中の文字の途中にある。カーソルの後ろに残っている入力中の文字は、
+        // まだ変換していないかななので文脈には使わない（試したところ、足すとかなのままの候補が上がることがあった）
+        val rest = activeRange()?.let { composing.drop(it) }.orEmpty()
+        val afterAll = ic.getTextAfterCursor(MAX_RIGHT_CONTEXT + rest.length, 0)?.toString().orEmpty()
+        val after = (if (afterAll.startsWith(rest)) afterAll.drop(rest.length) else afterAll).take(MAX_RIGHT_CONTEXT)
+        if (after.isEmpty()) return tracker.context to ""
+        // カーソルの前には入力中の文字も入っているので、その分を除く
+        val before = ic.getTextBeforeCursor(InputContextTracker.DEFAULT_MAX_CHARS + composing.length, 0)?.toString().orEmpty()
+        val typed = composing.dropLast(rest.length)
+        val left = when {
+            before.endsWith(composing) -> before.dropLast(composing.length)
+            before.endsWith(typed) -> before.dropLast(typed.length)
+            else -> before
+        }
+        return left.takeLast(InputContextTracker.DEFAULT_MAX_CHARS) to after
+    }
+
+    private fun showCandidates(list: List<String>, reranked: Boolean, predictions: List<String> = emptyList()) {
+        currentCandidates = list
+        currentPredictions = predictions
+        if (reranked) candidateBar?.setReranked(list, predictions) else candidateBar?.setCandidates(list)
+        updatePanel()
+    }
+
+    /** 読みそのものが候補になければ最後に足す */
+    private fun withReading(candidates: List<String>, reading: String): List<String> =
+        if (reading in candidates) candidates else candidates + reading
+
+    private fun performEnter() {
+        val info = currentInputEditorInfo
+        val action = info.imeOptions and EditorInfo.IME_MASK_ACTION
+        val noEnterAction = (info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
+        if (!noEnterAction && action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED) {
+            currentInputConnection?.performEditorAction(action)
+        } else {
+            sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
+            tracker.onCommit("\n")
+        }
+    }
+
+    private fun enterLabelFor(info: EditorInfo): String {
+        if ((info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0) return "改行"
+        return when (info.imeOptions and EditorInfo.IME_MASK_ACTION) {
+            EditorInfo.IME_ACTION_GO -> "移動"
+            EditorInfo.IME_ACTION_SEARCH -> "検索"
+            EditorInfo.IME_ACTION_SEND -> "送信"
+            EditorInfo.IME_ACTION_NEXT -> "次へ"
+            EditorInfo.IME_ACTION_DONE -> "完了"
+            else -> "改行"
+        }
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    companion object {
+        private const val LOG_CONTEXT = "JpKbd.Context"
+        private const val DOUBLE_TAP_MS = 350L
+        /** 途中に戻って打つときに読む、カーソルより後ろの文字数 */
+        private const val MAX_RIGHT_CONTEXT = 50
+        private const val ENGLISH_WORDS_ASSET = "en-words.txt"
+        /** 英単語の予測の数と、打ちかけの語として見る文字数の上限 */
+        private const val ENGLISH_SUGGESTIONS = 5
+        private const val MAX_ENGLISH_WORD = 48
+        /** 自分でカーソルを動かしたあと、その知らせが届ききるまで待つ時間 */
+        private const val OWN_SELECTION_MS = 250L
+        /** 変換する範囲に付ける色 */
+        private const val RANGE_COLOR = 0x554C8DFF
+    }
+}
