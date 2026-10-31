@@ -94,6 +94,17 @@ size_t count_chars(const std::string &s) {
     return n;
 }
 
+std::string prefix_chars(const std::string &s, int chars) {
+    size_t pos = 0;
+    int seen = 0;
+    while (pos < s.size() && seen < chars) {
+        const unsigned char c = static_cast<unsigned char>(s[pos]);
+        pos += c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : 4;
+        ++seen;
+    }
+    return s.substr(0, pos);
+}
+
 double ms_since(std::chrono::steady_clock::time_point t) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
 }
@@ -126,6 +137,7 @@ int main(int argc, char **argv) {
     int typo_fired = 0;
     bool typing = false;
     bool reuse = true;
+    bool print_first_clause = false;
     for (int i = 1; i + 1 < argc; i += 2) {
         if (!std::strcmp(argv[i], "--gen")) gen_path = argv[i + 1];
         else if (!std::strcmp(argv[i], "--score")) score_path = argv[i + 1];
@@ -149,6 +161,7 @@ int main(int argc, char **argv) {
         else if (!std::strcmp(argv[i], "--typing")) typing = std::atoi(argv[i + 1]) != 0;
         else if (!std::strcmp(argv[i], "--reuse")) reuse = std::atoi(argv[i + 1]) != 0;
         else if (!std::strcmp(argv[i], "--whole-context")) jpconv_set_whole_context(std::atoi(argv[i + 1]));
+        else if (!std::strcmp(argv[i], "--first-clause")) print_first_clause = std::atoi(argv[i + 1]) != 0;
     }
     jpconv_dict *dict = dict_path ? jpconv_dict_load(dict_path) : nullptr;
     if (dict_path && !dict) { std::fprintf(stderr, "failed to load %s\n", dict_path); return 1; }
@@ -173,6 +186,11 @@ int main(int argc, char **argv) {
     float gen_scores[32];
 
     for (const Case &c : cases) {
+        if (print_first_clause && dict) {
+            const int end = jpconv_dict_first_clause_end(dict, c.reading.c_str());
+            std::printf("FIRST %d/%zu prefix=%s\n", end, count_chars(c.reading),
+                        prefix_chars(c.reading, end).c_str());
+        }
         // --typing 1 のときは、1文字ずつ打った場合をまねる：読みを先頭から1文字ずつ増やし、毎回同じ流れを通す。
         // 時間は全打鍵の合計、正解かどうかは打ち終わったときの結果で数える
         std::vector<std::string> steps;

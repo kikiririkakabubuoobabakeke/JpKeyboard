@@ -601,6 +601,13 @@ class JpInputMethodService : InputMethodService() {
 
     /** スペースで次の候補へ。候補が少なければ変換一覧を開いて候補を増やす */
     private fun nextLiveCandidate() {
+        val prefix = conversionReading().length
+        Log.d(LOG_CONTEXT, "space live=${liveReading.length} prefix=$prefix full=${composer.kana.length}")
+        if (liveReading.length > prefix) {
+            // 古い全文候補。今の文節で取り直す
+            requestCandidates()
+            return
+        }
         if (liveCandidates.size <= 1) {
             setExpanded(true)
             return
@@ -619,12 +626,26 @@ class JpInputMethodService : InputMethodService() {
      */
     private fun selectCandidate(text: String) {
         val liveNow = prefs.liveConversion && activeRange() == null && !composer.isEmpty
-        if (liveNow && !composer.hasPending && liveReading.isNotEmpty() && composer.kana.startsWith(liveReading)) {
-            // 最初の文節だけを確定し、後ろは入力中として続ける（azooKey の prefixCandidateCommited と同じ）
-            val prefix = liveReading.length
-            rangeEnd = prefix.takeIf { it in 1 until composer.display.length }
-            commitConversion(text)
-            return
+        if (liveNow) {
+            // 辞書の文節境界を取り直す。辞書ロード前の全文結果が残っていても、全体確定しないようにする
+            val prefixReading = conversionReading()
+            val prefix = prefixReading.length
+            Log.d(LOG_CONTEXT, "select live=${liveReading.length} prefix=$prefix full=${composer.kana.length} pending=${composer.hasPending}")
+            if (liveReading.length > prefix) {
+                // 古い全文候補。まず今の文節で候補を取り直す
+                requestCandidates()
+                return
+            }
+            if (!composer.hasPending && prefix in 1 until composer.kana.length && composer.kana.startsWith(prefixReading)) {
+                // 最初の文節だけを確定し、後ろは入力中として続ける（azooKey の prefixCandidateCommited と同じ）
+                rangeEnd = prefix
+                commitConversion(text)
+                return
+            }
+            if (!composer.hasPending && composer.kana == prefixReading) {
+                commitConversion(text)
+                return
+            }
         }
         if (liveNow) {
             if (text !in liveCandidates) liveCandidates = liveCandidates + text
@@ -749,6 +770,7 @@ class JpInputMethodService : InputMethodService() {
         val branches = if (expanded) ConversionEngine.BRANCHES_EXPANDED else ConversionEngine.BRANCHES
         val (left, right) = conversionContext()
         val reading = conversionReading()
+        Log.d(LOG_CONTEXT, "live request full=${composer.kana.length} prefix=${reading.length} pending=${composer.hasPending}")
         // 範囲を決めて変換しているときは、後ろにまだ読みが続いているので予測は出さない
         engine.request(
             reading, left, right, branches,
