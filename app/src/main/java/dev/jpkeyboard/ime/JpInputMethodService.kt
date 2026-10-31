@@ -61,6 +61,8 @@ class JpInputMethodService : InputMethodService() {
     /** ライブ変換の候補と、スペースで選んでいる位置 */
     private var liveCandidates: List<String> = emptyList()
     private var liveIndex: Int = 0
+    /** ユーザーがスペースやタップで候補を選んだか。確かめ直しで勝手に先頭へ戻さないために使う */
+    private var liveManualSelection: Boolean = false
     private var lastShiftAt = 0L
     /** 英単語の予測に使う単語の一覧。読み込みは別のスレッドで行い、終わるまでは null */
     @Volatile private var englishWords: EnglishWords? = null
@@ -274,6 +276,7 @@ class JpInputMethodService : InputMethodService() {
         liveReading = ""
         liveCandidates = emptyList()
         liveIndex = 0
+        liveManualSelection = false
     }
 
     /** ライブ変換で、いま入力欄に出す文字列 */
@@ -290,11 +293,15 @@ class JpInputMethodService : InputMethodService() {
             clearLive()
             return
         }
-        val previous = liveCandidates.getOrNull(liveIndex)
+        // ユーザーが選んだ候補だけは、確かめ直しで消えていなければ残す。
+        // そうでなければ、下書きから確かめ直しで1位が変わったときに表示と候補バーがずれるので、新しい1位に合わせる。
+        val previous = if (liveManualSelection) liveCandidates.getOrNull(liveIndex) else null
         liveReading = reading
         liveCandidates = candidates
-        liveIndex = previous?.let { candidates.indexOf(it) }?.takeIf { it >= 0 } ?: 0
+        val keptIndex = previous?.let { candidates.indexOf(it) } ?: -1
+        liveIndex = if (keptIndex >= 0) keptIndex else 0
         liveSurface = candidates[liveIndex]
+        liveManualSelection = keptIndex >= 0
     }
 
     /** いま変換する範囲の文字数。範囲を決めていなければ null */
@@ -352,11 +359,13 @@ class JpInputMethodService : InputMethodService() {
                     commitText(c.toString())
                 } else if (c.isDigit()) {
                     rangeEnd = null
+                    liveManualSelection = false
                     composer.typeLiteral(if (prefs.fullWidthDigits) CharForms.toFullWidthDigits(c.toString()) else c.toString())
                     refreshComposing()
                 } else {
                     // 続きを打ったら、範囲は解いて末尾に足す
                     rangeEnd = null
+                    liveManualSelection = false
                     composer.type(c)
                     refreshComposing()
                 }
@@ -367,6 +376,7 @@ class JpInputMethodService : InputMethodService() {
                 // 入力中なら入力中の文字に足して一緒に変換する。入力中でなければそのまま入れる
                 if (kb.mode == KeyboardView.Mode.KANA && !composer.isEmpty) {
                     rangeEnd = null
+                    liveManualSelection = false
                     composer.typeLiteral(action.text)
                     refreshComposing()
                 } else {
@@ -597,6 +607,7 @@ class JpInputMethodService : InputMethodService() {
         }
         liveIndex = (liveIndex + 1) % liveCandidates.size
         liveSurface = liveCandidates[liveIndex]
+        liveManualSelection = true
         candidateBar?.setSelected(liveIndex)
         updateComposingText()
     }
@@ -620,6 +631,7 @@ class JpInputMethodService : InputMethodService() {
             liveIndex = liveCandidates.indexOf(text).coerceAtLeast(0)
             liveReading = composer.kana
             liveSurface = text
+            liveManualSelection = true
             candidateBar?.setSelected(liveIndex)
             updateComposingText()
         } else {
