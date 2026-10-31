@@ -674,14 +674,16 @@ class JpInputMethodService : InputMethodService() {
         selectLiveIndex()
     }
 
-    /** スペース/矢印で選んだ候補を、表示と候補バーの先頭に反映する */
+    /** スペース/矢印で選んだ候補を、表示と候補バーに反映する */
     private fun selectLiveIndex() {
         liveSurface = liveCandidates.getOrNull(liveIndex)
         // 候補を選んだら、文全体の仮表示ではなく、選んだ文節＋残りのかなを見せる
         liveProvisional = null
         liveProvisionalReading = ""
         liveManualSelection = true
-        showCandidates(liveCandidates, reranked = true, selected = liveIndex, selectedFirst = true)
+        // 候補そのものは変わっていないので、並べ直しの待ちを挟まず選択位置だけを動かす
+        candidateBar?.setSelected(liveIndex)
+        updatePanel()
         updateComposingText()
     }
 
@@ -887,7 +889,7 @@ class JpInputMethodService : InputMethodService() {
             } else {
                 withReading(result.candidates, result.reading)
             }
-            showCandidates(candidates, result.reranked, selected = liveIndex, selectedFirst = live && prefixCandidates.isNotEmpty())
+            showCandidates(candidates, result.reranked, selected = liveIndex)
             updateComposingText()
         }
     }
@@ -928,21 +930,13 @@ class JpInputMethodService : InputMethodService() {
         reranked: Boolean,
         predictions: List<String> = emptyList(),
         selected: Int = 0,
-        selectedFirst: Boolean = false,
     ) {
-        val display = if (selectedFirst && list.isNotEmpty()) {
-            val index = selected.coerceIn(0, list.lastIndex)
-            listOf(list[index]) + list.filterIndexed { i, _ -> i != index }
-        } else {
-            list
-        }
-        val displayIndex = if (selectedFirst) 0 else selected
-        currentCandidates = display
+        currentCandidates = list
         currentPredictions = predictions
         if (reranked) {
-            candidateBar?.setReranked(display, predictions, displayIndex)
+            candidateBar?.setReranked(list, predictions, selected)
         } else {
-            candidateBar?.setCandidates(display, selected = displayIndex)
+            candidateBar?.setCandidates(list, selected = selected)
         }
         updatePanel()
     }

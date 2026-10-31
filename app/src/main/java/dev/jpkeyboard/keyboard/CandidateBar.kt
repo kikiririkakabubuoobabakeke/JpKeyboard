@@ -93,6 +93,8 @@ class CandidateBar(
     /** 英単語の予測。入力中でないときに、ツールバーの代わりに出す */
     private var suggestions: List<String> = emptyList()
     private var shown = Shown(emptyList(), emptyList())
+    /** 変換候補のセル。選択中の候補を左端までスクロールするのに使う */
+    private val candidateViews = ArrayList<View>()
     private var shownAt = 0L
     private var touching = false
     private var pendingRerank: Shown? = null
@@ -146,11 +148,14 @@ class CandidateBar(
         applyRerank(next)
     }
 
-    /** スペースで候補を切り替えたとき、選択中の候補を強調する */
+    /** スペース/矢印で候補を切り替えたとき、選択中の候補を左端までスライドさせる */
     fun setSelected(index: Int) {
         if (shown.candidates.isEmpty()) return
         val next = index.coerceIn(0, shown.candidates.lastIndex)
-        if (next == shown.selected) return
+        if (next == shown.selected) {
+            scrollToSelected()
+            return
+        }
         show(shown.copy(selected = next))
     }
 
@@ -210,6 +215,7 @@ class CandidateBar(
         shown = next
         shownAt = SystemClock.uptimeMillis()
         list.removeAllViews()
+        candidateViews.clear()
         for (p in next.predictions) {
             if (list.childCount > 0) list.addView(divider())
             // 予測が長くても変換候補の1位（空白キーで確定するもの）が見えるよう、予測の幅は抑える。
@@ -230,20 +236,38 @@ class CandidateBar(
         }
         next.candidates.forEachIndexed { i, c ->
             if (list.childCount > 0) list.addView(divider())
-            if (next.english) {
-                list.addView(textCell(c, bold = false, func = false) { onSuggestion(c) })
+            val cell = if (next.english) {
+                textCell(c, bold = false, func = false) { onSuggestion(c) }
             } else {
-                list.addView(
-                    textCell(
-                        c,
-                        bold = i == next.selected,
-                        func = false,
-                        selected = i == next.selected,
-                    ) { onCandidate(c) },
-                )
+                textCell(
+                    c,
+                    bold = i == next.selected,
+                    func = false,
+                    selected = i == next.selected,
+                ) { onCandidate(c) }
             }
+            list.addView(cell)
+            candidateViews += cell
         }
-        scroll.scrollTo(0, 0)
+        scrollToSelected()
+    }
+
+    /** 選択中の候補が左端に来るように、候補列を横にスライドさせる */
+    private fun scrollToSelected() {
+        val child = candidateViews.getOrNull(shown.selected) ?: run {
+            list.setPadding(0, 0, 0, 0)
+            scroll.scrollTo(0, 0)
+            return
+        }
+        scroll.post {
+            if (child.parent !== list) return@post
+            // 末尾の候補でも左端まで寄せられるよう、候補列の右側に余白を足す
+            val viewport = scroll.width
+            if (viewport > 0) {
+                list.setPadding(0, 0, (viewport - child.width).coerceAtLeast(0), 0)
+            }
+            scroll.smoothScrollTo(child.left, 0)
+        }
     }
 
     // 指が触れているかは dispatchTouchEvent で見る。onInterceptTouchEvent だと、候補を横にスクロールしたとき
