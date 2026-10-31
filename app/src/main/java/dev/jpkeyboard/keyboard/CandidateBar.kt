@@ -43,6 +43,8 @@ class CandidateBar(
     private val predictionColor = context.getColor(R.color.candidate_prediction)
     /** 左端に残す余白。選択中の枠線が画面端に張り付かないようにする */
     private val leftGutter = (8 * d).toInt()
+    /** 候補の文字の左右に取る余白。枠線と文字が近づかないようにする */
+    private val cellPad = (18 * d).toInt()
 
     /** 設定された候補バーの高さ。文字の大きさをこれに合わせる */
     var barHeightPx: Int = (42 * d).toInt()
@@ -163,19 +165,27 @@ class CandidateBar(
             scrollToSelected(animate = true)
             return
         }
+        val previous = shown.selected
         shown = shown.copy(selected = next)
         shownAt = SystemClock.uptimeMillis()
         // 候補を作り直すと一瞬消えて横幅も変わるので、選択の枠だけを付け替える
-        updateSelectedCells()
+        updateSelectedCells(previous, next)
         scrollToSelected(animate = true)
     }
 
-    /** 選択中の候補の枠だけを付け替える。並べ直しをしないので、スクロールが引っかからない */
-    private fun updateSelectedCells() {
-        candidateViews.forEachIndexed { i, view ->
-            (view as TextView).background = context.getDrawable(
-                if (i == shown.selected) R.drawable.candidate_selected_bg else R.drawable.candidate_ripple,
-            )
+    /** 前の候補と新しい候補の枠だけを付け替える。並べ直しをしないので、スクロールが引っかからない */
+    private fun updateSelectedCells(previous: Int, current: Int) {
+        candidateViews.getOrNull(previous)?.let { setCellSelected(it as TextView, false) }
+        candidateViews.getOrNull(current)?.let { setCellSelected(it as TextView, true) }
+    }
+
+    private fun setCellSelected(cell: TextView, selected: Boolean) {
+        cell.background = context.getDrawable(
+            if (selected) R.drawable.candidate_selected_bg else R.drawable.candidate_ripple,
+        )
+        // 背景の drawable が持つ余白で文字の左右が詰まらないよう、必要なときだけ付け直す
+        if (cell.paddingLeft != cellPad || cell.paddingRight != cellPad) {
+            cell.setPadding(cellPad, 0, cellPad, 0)
         }
     }
 
@@ -361,8 +371,6 @@ class CandidateBar(
         if (bold) typeface = Typeface.DEFAULT_BOLD
         gravity = Gravity.CENTER
         minWidth = (44 * d).toInt()
-        val pad = (14 * d).toInt()
-        setPadding(pad, 0, pad, 0)
         background = context.getDrawable(
             when {
                 selected -> R.drawable.candidate_selected_bg
@@ -370,6 +378,9 @@ class CandidateBar(
                 else -> R.drawable.candidate_ripple
             },
         )
+        // 背景を先に付ける。drawable の余白に上書きされないよう、padding は最後に設定する
+        val pad = if (func) (5 * d).toInt() else cellPad
+        setPadding(pad, 0, pad, 0)
         setOnClickListener { onClick() }
         layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT)
     }
