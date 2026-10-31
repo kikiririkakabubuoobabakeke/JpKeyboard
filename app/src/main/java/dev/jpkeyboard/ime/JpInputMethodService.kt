@@ -657,10 +657,9 @@ class JpInputMethodService : InputMethodService() {
 
     /** スペースで次の候補へ。候補が少なければ変換一覧を開いて候補を増やす */
     private fun nextLiveCandidate() {
-        val prefix = conversionReading().length
-        Log.d(LOG_CONTEXT, "space live=${liveReading.length} prefix=$prefix full=${composer.kana.length}")
-        if (liveReading.length > prefix) {
-            // 古い全文候補。今の文節で取り直す
+        Log.d(LOG_CONTEXT, "space live=${liveReading.length} full=${composer.kana.length}")
+        if (liveCandidates.isNotEmpty() && !composer.kana.startsWith(liveReading)) {
+            // 表示中の候補が古い読みのもの。今の文節で取り直す
             requestCandidates()
             return
         }
@@ -696,8 +695,7 @@ class JpInputMethodService : InputMethodService() {
 
     /** 左矢印：前の候補 */
     private fun previousLiveCandidate() {
-        val prefix = conversionReading().length
-        if (liveReading.length > prefix) {
+        if (liveCandidates.isNotEmpty() && !composer.kana.startsWith(liveReading)) {
             requestCandidates()
             return
         }
@@ -896,6 +894,7 @@ class JpInputMethodService : InputMethodService() {
             Log.d(LOG_CONTEXT, "live result ${SystemClock.elapsedRealtime() - requestedAt}ms reranked=${result.reranked} full=${composer.kana.length} prefix=${prefixReading.length}")
             // すでに出している文節のほうが長いなら、短い候補に戻さない（打鍵のたびにちらつかないように）
             val keepPrevious = live && liveReading.isNotEmpty() &&
+                liveReading.length < composer.kanaLength &&
                 composer.kana.startsWith(liveReading) &&
                 prefixReading.length <= liveReading.length &&
                 liveCandidates.isNotEmpty()
