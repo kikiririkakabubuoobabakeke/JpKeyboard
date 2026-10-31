@@ -887,10 +887,6 @@ class JpInputMethodService : InputMethodService() {
         val prefixReading = if (clauseEnd in 1 until composer.kanaLength) composer.readingPrefix(clauseEnd) else ""
         val prefixCandidates = if (prefixReading.isNotEmpty()) engine.dictionaryCandidates(prefixReading, 12) else emptyList()
         Log.d(LOG_CONTEXT, "live request full=${composer.kana.length} clause=$clauseEnd prefix=${prefixReading.length} candidates=${prefixCandidates.size}")
-        // まだ文節候補がないときは、結果を待たずに読みを薄く出しておく（ツールバーが一瞬出るのを防ぐ）
-        val keepLive = live && liveReading.isNotEmpty() &&
-            composer.kana.startsWith(liveReading) && liveCandidates.isNotEmpty()
-        if (live && !keepLive) showCandidates(emptyList(), reranked = false, hint = composer.kana)
         val hasVerifier = prefs.engineConfig.verifier != null
         // 範囲を決めて変換しているときは、後ろにまだ読みが続いているので予測は出さない
         engine.request(reading, left, right, branches, predict = activeRange() == null) { result ->
@@ -915,14 +911,19 @@ class JpInputMethodService : InputMethodService() {
                 prefixCandidates.isNotEmpty() -> prefixCandidates
                 else -> emptyList()
             }
+            // ライブ中は、モデルが足した末尾の句読点を候補からも外す
+            val fullCandidates = if (live) {
+                result.candidates.map { stripUnrequestedPunctuation(it, result.reading) }.distinct()
+            } else {
+                result.candidates
+            }
             val candidates = when {
                 livePrefix.isNotEmpty() -> livePrefix
-                // ライブ中は、最初の文節が決まるまで候補にしない。
-                // 文全体を候補にすると、あとで文節に分かれたときに「くっついた→分割」に見える
-                live -> emptyList()
-                else -> withReading(result.candidates, result.reading)
+                // 文節がまだ決まらないときも、変換候補は出す（出さないと変換できない）。
+                // 文節が決まったら、上の livePrefix に切り替える
+                else -> withReading(fullCandidates, result.reading)
             }
-            // 候補がないときは、読みを薄い色で出して「いま何を打っているか」だけ示す
+            // 候補が本当にないときだけ、読みを薄い色で出す
             val hint = if (live && candidates.isEmpty()) composer.kana else null
             showCandidates(candidates, result.reranked, selected = liveIndex, hint = hint)
             updateComposingText()
