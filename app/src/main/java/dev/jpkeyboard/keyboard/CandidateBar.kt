@@ -44,7 +44,7 @@ class CandidateBar(
     /** 左端に残す余白。選択中の枠線が画面端に張り付かないようにする */
     private val leftGutter = (8 * d).toInt()
     /** 候補の文字の左右に取る余白。枠線と文字が近づかないようにする */
-    private val cellPad = (18 * d).toInt()
+    private val cellPad = (10 * d).toInt()
 
     /** 設定された候補バーの高さ。文字の大きさをこれに合わせる */
     var barHeightPx: Int = (42 * d).toInt()

@@ -205,7 +205,7 @@ class JpInputMethodService : InputMethodService() {
         }
         // ライブ変換は表示が1回遅れるので、確かめ直しを始めるまでの待ちを短くする
         engine.rerankDelayMs = if (prefs.liveConversion) {
-            prefs.rerankDelayMs.coerceAtMost(50).toLong()
+            prefs.rerankDelayMs.coerceAtMost(75).toLong()
         } else {
             prefs.rerankDelayMs.toLong()
         }
