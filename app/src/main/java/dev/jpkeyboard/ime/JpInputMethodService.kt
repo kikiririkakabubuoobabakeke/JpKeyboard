@@ -451,8 +451,28 @@ class JpInputMethodService : InputMethodService() {
                 )
             }
             KeyAction.Enter -> {
-                // 入力中の Enter は、いま表示している文字で確定する
-                if (!composer.isEmpty) commitConversion(flushText()) else performEnter()
+                // ライブ変換中は、最初の文節だけ確定して残りを入力中で続ける。
+                // もう一度Enterを押すと次の文節、最後まで確定すると次のEnterでアプリのEnterになる。
+                if (composer.isEmpty) {
+                    performEnter()
+                } else if (prefs.liveConversion && activeRange() == null) {
+                    val prefix = conversionReading()
+                    Log.d(LOG_CONTEXT, "enter live=${liveReading.length} prefix=${prefix.length} full=${composer.kana.length}")
+                    if (prefix.length in 1 until composer.kana.length) {
+                        val surface = liveSurface
+                        val text = if (liveReading == prefix && surface != null) {
+                            surface
+                        } else {
+                            composer.readingPrefix(prefix.length)
+                        }
+                        rangeEnd = prefix.length
+                        commitConversion(text)
+                    } else {
+                        commitConversion(flushText())
+                    }
+                } else {
+                    commitConversion(flushText())
+                }
             }
             KeyAction.ToggleMode -> {
                 if (!composer.isEmpty) commitText(flushText())
