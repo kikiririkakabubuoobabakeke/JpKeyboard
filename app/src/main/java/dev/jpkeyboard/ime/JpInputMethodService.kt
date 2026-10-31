@@ -329,8 +329,11 @@ class JpInputMethodService : InputMethodService() {
         if (!prefs.liveConversion) return composer.reading
         val kana = composer.kana
         if (kana.isEmpty()) return composer.reading
-        val end = engine.firstClauseEnd(kana)
-        return if (end in 1 until composer.kanaLength) composer.readingPrefix(end) else composer.reading
+        // 文節境界が取れないときは、最初の語の終わりまでを試す。
+        // どちらも取れなければ、保留中のローマ字を含む reading ではなく、確定したかな全体を返す。
+        val clause = engine.firstClauseEnd(kana)
+        val end = if (clause in 1 until composer.kanaLength) clause else engine.firstWordEnd(kana)
+        return if (end in 1 until composer.kanaLength) composer.readingPrefix(end) else kana
     }
 
     private fun targetRomaji(): String = activeRange()?.let { composer.romajiPrefix(it) } ?: composer.romaji
@@ -638,8 +641,15 @@ class JpInputMethodService : InputMethodService() {
             return
         }
         if (liveCandidates.size <= 1) {
-            setExpanded(true)
-            return
+            // 文節候補がないときは、文全体の候補をスペースで送る
+            if (currentCandidates.size > 1) {
+                liveCandidates = currentCandidates
+                liveReading = composer.kana
+                liveIndex = currentCandidates.indexOf(liveSurface).coerceAtLeast(0)
+            } else {
+                setExpanded(true)
+                return
+            }
         }
         liveIndex = (liveIndex + 1) % liveCandidates.size
         liveSurface = liveCandidates[liveIndex]
@@ -668,7 +678,9 @@ class JpInputMethodService : InputMethodService() {
                 requestCandidates()
                 return
             }
-            if (!composer.hasPending && prefix in 1 until composer.kana.length && composer.kana.startsWith(prefixReading)) {
+            if (!composer.hasPending && liveReading == prefixReading &&
+                prefix in 1 until composer.kana.length && composer.kana.startsWith(prefixReading)
+            ) {
                 // 最初の文節だけを確定し、後ろは入力中として続ける（azooKey の prefixCandidateCommited と同じ）
                 rangeEnd = prefix
                 commitConversion(text)

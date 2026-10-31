@@ -485,6 +485,13 @@ class ConversionEngine(private val context: Context) {
         return if (dict != 0L) NativeConverter.dictFirstClauseEnd(dict, reading) else 0
     }
 
+    /** 辞書で見た、読みの最初の語の終わり。切れ目がなければ 0 */
+    fun firstWordEnd(reading: String): Int {
+        val dict = dictionary
+        if (dict == 0L || reading.isEmpty()) return 0
+        return NativeConverter.dictWordEnd(dict, reading, 0, IntArray(0), FloatArray(0))
+    }
+
     /** 辞書だけで変換した候補。ライブ変換の最初の文節の候補に使う */
     fun dictionaryCandidates(reading: String, maxCandidates: Int): List<String> {
         val dict = dictionary
