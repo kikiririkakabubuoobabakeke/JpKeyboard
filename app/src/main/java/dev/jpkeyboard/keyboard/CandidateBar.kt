@@ -233,7 +233,14 @@ class CandidateBar(
             if (next.english) {
                 list.addView(textCell(c, bold = false, func = false) { onSuggestion(c) })
             } else {
-                list.addView(textCell(c, bold = i == next.selected, func = false) { onCandidate(c) })
+                list.addView(
+                    textCell(
+                        c,
+                        bold = i == next.selected,
+                        func = false,
+                        selected = i == next.selected,
+                    ) { onCandidate(c) },
+                )
             }
         }
         scroll.scrollTo(0, 0)
@@ -262,16 +269,29 @@ class CandidateBar(
         post { pendingRerank?.let { applyRerank(it) } }
     }
 
-    private fun textCell(text: String, bold: Boolean, func: Boolean, color: Int = textColor, onClick: () -> Unit): View = TextView(context).apply {
+    private fun textCell(
+        text: String,
+        bold: Boolean,
+        func: Boolean,
+        color: Int = textColor,
+        selected: Boolean = false,
+        onClick: () -> Unit,
+    ): View = TextView(context).apply {
         this.text = text
         setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx())
         setTextColor(color)
-        if (bold) typeface = Typeface.DEFAULT_BOLD
+        if (bold || selected) typeface = Typeface.DEFAULT_BOLD
         gravity = Gravity.CENTER
         minWidth = (44 * d).toInt()
         val pad = (14 * d).toInt()
         setPadding(pad, 0, pad, 0)
-        background = context.getDrawable(if (func) R.drawable.charform_bg else R.drawable.candidate_ripple)
+        background = context.getDrawable(
+            when {
+                selected -> R.drawable.candidate_selected_bg
+                func -> R.drawable.charform_bg
+                else -> R.drawable.candidate_ripple
+            },
+        )
         setOnClickListener { onClick() }
         layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT)
     }

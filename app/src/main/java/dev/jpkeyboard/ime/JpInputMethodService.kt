@@ -297,6 +297,13 @@ class JpInputMethodService : InputMethodService() {
         return surface + kana.substring(liveReading.length) + composer.pendingText
     }
 
+    /** 表示の中で、いま確定対象にしている最初の文節の長さ（文字数） */
+    private fun liveFocusLength(display: String): Int {
+        val surface = liveSurface ?: return 0
+        if (surface.isEmpty() || !display.startsWith(surface)) return 0
+        return surface.length
+    }
+
     /** 最初の文節の候補をセットする。文全体の仮表示とは別に持つ */
     private fun applyLivePrefix(reading: String, candidates: List<String>) {
         if (!prefs.liveConversion || activeRange() != null || candidates.isEmpty()) {
@@ -796,7 +803,20 @@ class JpInputMethodService : InputMethodService() {
         val range = activeRange()
         ownSelectionUntil = SystemClock.uptimeMillis() + OWN_SELECTION_MS
         if (range == null) {
-            ic.setComposingText(liveDisplay(), 1)
+            val display = liveDisplay()
+            val live = prefs.liveConversion && liveSurface != null && activeRange() == null
+            if (!live) {
+                ic.setComposingText(display, 1)
+                return
+            }
+            // 全体に入力中の下線、いま確定対象にしている最初の文節に青い背景を付ける
+            val text = SpannableString(display)
+            text.setSpan(UnderlineSpan(), 0, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            val focus = liveFocusLength(display)
+            if (focus > 0) {
+                text.setSpan(BackgroundColorSpan(RANGE_COLOR), 0, focus, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            ic.setComposingText(text, 1)
             return
         }
         val text = SpannableString(composer.display)

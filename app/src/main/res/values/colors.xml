@@ -13,4 +13,6 @@
     <color name="launcher_bg">#FF2F6FE0</color>
     <!-- 予測変換の候補の文字 -->
     <color name="candidate_prediction">#FF2F6FE0</color>
+    <!-- スペースで選択中の候補の背景 -->
+    <color name="candidate_selected_bg">#FFC9DBFF</color>
 </resources>

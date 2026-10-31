@@ -196,6 +196,44 @@ bool is_clause_boundary(int former_rcid, int latter_lcid) {
     return false;
 }
 
+// 最初の文節が「ニューラルネットワークはとても」のように副詞で終わるのを避けるための補助。
+// 副詞の直前が助詞なら、その助詞の後ろ（「〜は」）で切る。
+bool is_particle_surface(std::string_view w) {
+    static const std::string_view particles[] = {"は", "が", "を", "に", "で", "と", "も", "へ", "や", "の"};
+    for (auto p : particles) if (w == p) return true;
+    return false;
+}
+
+bool is_adverb_surface(std::string_view w) {
+    static const std::string_view adverbs[] = {
+        "とても", "かなり", "すごく", "非常に", "少し", "ちょっと", "もっと", "あまり",
+        "全然", "本当に", "めっちゃ", "大変", "すごい", "随分", "ずいぶん",
+    };
+    for (auto a : adverbs) if (w == a) return true;
+    return false;
+}
+
+int utf8_chars(std::string_view s) {
+    int n = 0;
+    for (unsigned char c : s) if ((c & 0xC0) != 0x80) ++n;
+    return n;
+}
+
+// 「はとても」のように助詞と副詞が1語に入っている場合、副詞の文字数。副詞でなければ 0
+int particle_adverb_suffix_chars(std::string_view w) {
+    static const std::string_view particles[] = {"は", "が", "を", "に", "で", "と", "も", "へ", "や", "の"};
+    static const std::string_view adverbs[] = {
+        "とても", "かなり", "すごく", "非常に", "少し", "ちょっと", "もっと", "あまり",
+        "全然", "本当に", "めっちゃ", "大変", "すごい", "随分", "ずいぶん",
+    };
+    for (auto p : particles) {
+        if (w.size() < p.size() || w.compare(0, p.size(), p) != 0) continue;
+        const std::string_view rest = w.substr(p.size());
+        for (auto a : adverbs) if (rest == a) return utf8_chars(a);
+    }
+    return 0;
+}
+
 // 文節の意味（mid）を決めるときに、この語を数えるか
 bool counts_for_meaning(const Word &w) {
     auto in = [](int v, int lo, int hi) { return v >= lo && v <= hi; };
@@ -859,7 +897,16 @@ int jpconv_dict_first_clause_end(jpconv_dict *d, const char *reading) {
     if (candidates.empty()) return 0;
     const Candidate &c = candidates[0];
     for (size_t k = 0; k + 1 < c.ends.size(); ++k) {
-        if (is_clause_boundary(c.rcids[k], c.lcids[k + 1])) return c.ends[k];
+        if (!is_clause_boundary(c.rcids[k], c.lcids[k + 1])) continue;
+        // 「〜はとても」の「とても」は次の述語側なので、助詞の後ろで切る
+        if (k > 0 && is_adverb_surface(c.words[k]) && is_particle_surface(c.words[k - 1])) {
+            return c.ends[k - 1];
+        }
+        // 辞書が「はとても」を1語にしている場合は、副詞の文字数ぶん戻す
+        if (const int cut = particle_adverb_suffix_chars(c.words[k]); cut > 0) {
+            return c.ends[k] - cut;
+        }
+        return c.ends[k];
     }
     return 0;
 }
