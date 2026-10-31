@@ -390,4 +390,9 @@ Java_dev_jpkeyboard_engine_NativeConverter_dictLastClauseEnd(JNIEnv *env, jobjec
     return jpconv_dict_last_clause_end(reinterpret_cast<jpconv_dict *>(h), to_utf8(env, reading).c_str());
 }
 
+JNIEXPORT jint JNICALL
+Java_dev_jpkeyboard_engine_NativeConverter_dictFirstClauseEnd(JNIEnv *env, jobject, jlong h, jstring reading) {
+    return jpconv_dict_first_clause_end(reinterpret_cast<jpconv_dict *>(h), to_utf8(env, reading).c_str());
+}
+
 }  // extern "C"

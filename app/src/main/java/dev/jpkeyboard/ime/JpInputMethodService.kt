@@ -303,6 +303,20 @@ class JpInputMethodService : InputMethodService() {
     /** 変換の対象の読み（範囲を決めていればその部分だけ） */
     private fun targetReading(): String = activeRange()?.let { composer.readingPrefix(it) } ?: composer.reading
 
+    /**
+     * ライブ変換でエンジンに渡す読み。最初の文節だけを変換し、残りは入力中として表示する。
+     * 文節の切れ目が分からなければ、これまで通り文全体。
+     */
+    private fun conversionReading(): String {
+        val range = activeRange()
+        if (range != null) return composer.readingPrefix(range)
+        if (!prefs.liveConversion) return composer.reading
+        val kana = composer.kana
+        if (kana.isEmpty()) return composer.reading
+        val end = engine.firstClauseEnd(kana)
+        return if (end in 1 until composer.kanaLength) composer.readingPrefix(end) else composer.reading
+    }
+
     private fun targetRomaji(): String = activeRange()?.let { composer.romajiPrefix(it) } ?: composer.romaji
 
     /** 変換する範囲を、先頭から end 文字にする。端まで来たら範囲なし（すべて）に戻す */
@@ -594,7 +608,10 @@ class JpInputMethodService : InputMethodService() {
      */
     private fun selectCandidate(text: String) {
         val liveNow = prefs.liveConversion && activeRange() == null && !composer.isEmpty
-        if (liveNow && !composer.hasPending && composer.kana == liveReading) {
+        if (liveNow && !composer.hasPending && liveReading.isNotEmpty() && composer.kana.startsWith(liveReading)) {
+            // 最初の文節だけを確定し、後ろは入力中として続ける（azooKey の prefixCandidateCommited と同じ）
+            val prefix = liveReading.length
+            rangeEnd = prefix.takeIf { it in 1 until composer.display.length }
             commitConversion(text)
             return
         }
@@ -719,9 +736,10 @@ class JpInputMethodService : InputMethodService() {
         if (composer.hasPending && activeRange() == null) return
         val branches = if (expanded) ConversionEngine.BRANCHES_EXPANDED else ConversionEngine.BRANCHES
         val (left, right) = conversionContext()
+        val reading = conversionReading()
         // 範囲を決めて変換しているときは、後ろにまだ読みが続いているので予測は出さない
-        engine.request(targetReading(), left, right, branches, predict = activeRange() == null) { result ->
-            if (composer.isEmpty || result.reading != targetReading()) return@request
+        engine.request(reading, left, right, branches, predict = activeRange() == null) { result ->
+            if (composer.isEmpty || result.reading != conversionReading()) return@request
             val candidates = withReading(result.candidates, result.reading)
             applyLiveResult(result.reading, candidates)
             showCandidates(candidates, result.reranked, selected = liveIndex)

@@ -61,6 +61,9 @@ internal object NativeConverter {
     /** reading を辞書で区切ったときの、最後の文節の手前の切れ目（文字数）。なければ 0 */
     external fun dictLastClauseEnd(handle: Long, reading: String): Int
 
+    /** reading を辞書で区切ったときの、最初の文節の終わり（文字数）。切れ目がなければ 0 */
+    external fun dictFirstClauseEnd(handle: Long, reading: String): Int
+
     /**
      * 下書き（drafts）を verifier で確かめて直す。結果は点数の高い順。
      * dict が 0 でなければ、verifier の確率に辞書の点数（重み dictWeight）と、登録した語の加点（userWordBonus）を足して並べる

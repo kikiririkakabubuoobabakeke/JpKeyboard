@@ -218,6 +218,12 @@ int jpconv_dict_word_end_at(jpconv_dict *dict, const char *reading, int from,
  */
 int jpconv_dict_last_clause_end(jpconv_dict *dict, const char *reading);
 
+/*
+ * 先頭から数えて最初の文節の終わり（読みの文字数）。文節の切れ目がなければ 0。
+ * ライブ変換で「最初の文節だけ候補にして、確定したら残りを続ける」ために使う。
+ */
+int jpconv_dict_first_clause_end(jpconv_dict *dict, const char *reading);
+
 #ifdef __cplusplus
 }
 #endif

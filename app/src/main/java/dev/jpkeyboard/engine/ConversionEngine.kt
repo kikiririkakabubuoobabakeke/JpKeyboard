@@ -465,6 +465,12 @@ class ConversionEngine(private val context: Context) {
     private fun dictListed(all: List<String>, scores: FloatArray): List<String> =
         all.filterIndexed { i, _ -> scores[i] >= scores[0] - DICTIONARY_LISTED_MARGIN }
 
+    /** 辞書で見た、読みの最初の文節の終わり。切れ目がなければ 0（文全体を使う） */
+    fun firstClauseEnd(reading: String): Int {
+        val dict = dictionary
+        return if (dict != 0L) NativeConverter.dictFirstClauseEnd(dict, reading) else 0
+    }
+
     private fun applyUserWords(words: List<Pair<String, String>>) {
         val dict = dictionary
         if (dict == 0L) return
