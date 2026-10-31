@@ -904,9 +904,10 @@ class JpInputMethodService : InputMethodService() {
                 prefixReading.length <= liveReading.length &&
                 liveCandidates.isNotEmpty()
             if (prefixCandidates.isNotEmpty() && !keepPrevious) applyLivePrefix(prefixReading, prefixCandidates)
-            // 文全体の1位は、確定せず「仮表示」に使う
+            // 文全体の1位は、確定せず「仮表示」に使う。
+            // モデルが勝手に足した末尾の句読点（「こんにちは。」の「。」）は、入力していなければ外す
             if (live && !liveManualSelection && result.candidates.isNotEmpty()) {
-                liveProvisional = result.candidates.first()
+                liveProvisional = liveProvisionalFor(result.candidates, result.reading)
                 liveProvisionalReading = result.reading
             }
             val livePrefix = when {
@@ -979,6 +980,25 @@ class JpInputMethodService : InputMethodService() {
     /** 読みそのものが候補になければ最後に足す */
     private fun withReading(candidates: List<String>, reading: String): List<String> =
         if (reading in candidates) candidates else candidates + reading
+
+    /**
+     * ライブ変換の仮表示に使う候補。入力していない末尾の句読点は、モデルが足していても外す。
+     * 入力が「こんにちは」なのに「こんにちは。」と表示されるのを防ぐ。
+     */
+    private fun liveProvisionalFor(candidates: List<String>, reading: String): String? {
+        for (c in candidates) {
+            if (stripUnrequestedPunctuation(c, reading) == c) return c
+        }
+        return candidates.firstOrNull()?.let { stripUnrequestedPunctuation(it, reading) }
+    }
+
+    private fun stripUnrequestedPunctuation(candidate: String, reading: String): String {
+        val marks = "。、！？!?.,"
+        val candidateMarks = candidate.takeLastWhile { it in marks }
+        if (candidateMarks.isEmpty()) return candidate
+        val keep = reading.takeLastWhile { it in marks }.length.coerceAtMost(candidateMarks.length)
+        return candidate.dropLast(candidateMarks.length - keep)
+    }
 
     private fun performEnter() {
         val info = currentInputEditorInfo
