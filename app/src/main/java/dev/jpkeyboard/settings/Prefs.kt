@@ -116,6 +116,11 @@ class Prefs(context: Context) {
     /** 英字入力で、打ちかけの英単語の続きを候補バーに出すか */
     val englishPrediction: Boolean get() = sp.getBoolean(ENGLISH_PREDICTION, true)
 
+    // ---- エージェント ----
+
+    /** 端末内の LFM3 を使う */
+    val agentEnabled: Boolean get() = sp.getBoolean(AGENT_ENABLED, true)
+
     /** 入力中の読みをその場で漢字かな交じり文にする */
     val liveConversion: Boolean get() = sp.getBoolean(LIVE_CONVERSION, true)
 
@@ -192,6 +197,7 @@ class Prefs(context: Context) {
         const val TYPO_CORRECTION = "typo_correction"
         const val LIVE_CONVERSION = "live_conversion"
         const val ENGLISH_PREDICTION = "english_prediction"
+        const val AGENT_ENABLED = "agent_enabled"
         const val RERANK_DELAY = "rerank_delay_ms"
         const val CANDIDATE_HOLD = "candidate_hold_ms"
         const val CONTEXT_EXCLUDED = "context_excluded_packages"

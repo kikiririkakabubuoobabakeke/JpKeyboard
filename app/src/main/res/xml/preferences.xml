@@ -160,6 +160,18 @@
             app:useSimpleSummaryProvider="true" />
     </PreferenceCategory>
 
+    <PreferenceCategory app:title="エージェント">
+        <SwitchPreferenceCompat
+            app:key="agent_enabled"
+            app:title="エージェントを使う"
+            app:summary="端末内の LFM3 で文章を整える。使うと約1.1GBのメモリを使うことがある。モデルは下の項目からダウンロード"
+            app:defaultValue="true" />
+        <Preference
+            app:key="agent_model"
+            app:title="LFM3 モデル"
+            app:summary="未ダウンロード（約1.1GB）" />
+    </PreferenceCategory>
+
     <!-- 通常は触らない設定。項目を増やしすぎないよう、別画面にまとめる -->
     <PreferenceScreen
         app:key="advanced"

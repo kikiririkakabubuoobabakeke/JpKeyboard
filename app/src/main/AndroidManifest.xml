@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- LFM3 モデルのダウンロード -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!-- ブラウザを文脈の対象外にするため、http を開けるアプリを問い合わせる -->
     <queries>
         <intent>

@@ -73,6 +73,8 @@ class TaggerClient(private val context: Context) {
         }
     }
 
+    val isBound: Boolean get() = bound
+
     fun stop() {
         if (bound) {
             runCatching { context.unbindService(connection) }
@@ -83,8 +85,10 @@ class TaggerClient(private val context: Context) {
         if (recipient != null) {
             runCatching { service?.asBinder()?.unlinkToDeath(recipient, 0) }
         }
+        val svc = service
         service = null
         synchronized(pending) {
+            for (id in pending.keys) runCatching { svc?.cancel(id) }
             for (p in pending.values) main.removeCallbacks(p.timeout)
             pending.clear()
         }
@@ -92,6 +96,12 @@ class TaggerClient(private val context: Context) {
 
     /** モデルが読み込み済みか。binder 呼び出しなので、失敗したら false */
     fun isReady(): Boolean = runCatching { service?.isReady == true }.getOrDefault(false)
+
+    /** モデルの読み込みを促す。ダウンロード後に呼ぶと、未読み込みなら読み直す */
+    fun preload() {
+        runCatching { service?.preload() }
+            .onFailure { Log.w(TAG, "preload failed", it) }
+    }
 
     /**
      * タグを作る。結果はメインスレッドの onResult に1回だけ届く。

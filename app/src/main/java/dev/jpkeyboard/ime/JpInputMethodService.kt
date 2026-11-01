@@ -39,6 +39,7 @@ import dev.jpkeyboard.keyboard.ToolbarButton
 import dev.jpkeyboard.settings.Prefs
 import dev.jpkeyboard.settings.SettingsActivity
 import dev.jpkeyboard.tagger.AgentPrompt
+import dev.jpkeyboard.tagger.Lfm3Model
 import dev.jpkeyboard.tagger.Lfm3ToolCall
 import dev.jpkeyboard.tagger.TaggerClient
 import dev.jpkeyboard.tagger.TaggerTags
@@ -112,7 +113,7 @@ class JpInputMethodService : InputMethodService() {
         engine = ConversionEngine(this)
         engine.prepare(prefs.engineConfig)
         tagger = TaggerClient(this)
-        tagger.start()
+        if (prefs.agentEnabled && Lfm3Model.isDownloaded(this)) tagger.start()
         // 16万語ほどあるので、画面のスレッドでは読まない
         Thread({
             englishWords = runCatching { assets.open(ENGLISH_WORDS_ASSET).use { EnglishWords.load(it) } }
@@ -203,6 +204,12 @@ class JpInputMethodService : InputMethodService() {
         // 設定画面で変えた値を反映する。変換の構成も、変わっていれば読み込み直す
         applyPrefs()
         engine.prepare(prefs.engineConfig)
+        // モデルをダウンロードした直後でも、次にキーボードを出したときに読み込み直す
+        if (prefs.agentEnabled && Lfm3Model.isDownloaded(this)) {
+            if (!tagger.isBound) tagger.start() else tagger.preload()
+        } else if (tagger.isBound) {
+            tagger.stop()
+        }
         // 新しい入力欄では、欄の種類に合ったモードから始める。
         // 同じ欄の作り直し（LINE の送信後など）でも、欄が空になっていれば最初のモードに戻す
         if (!restarting || isFieldEmpty()) {
@@ -627,6 +634,7 @@ class JpInputMethodService : InputMethodService() {
             return
         }
         if (field?.isSecret == true) return
+        if (prefs.agentEnabled && Lfm3Model.isDownloaded(this) && !tagger.isBound) tagger.start()
         val ic = currentInputConnection ?: return
         if (!composer.isEmpty) commitText(flushText())
         setSymbolPanel(false)
@@ -637,7 +645,13 @@ class JpInputMethodService : InputMethodService() {
         panel.layoutParams = panel.layoutParams.apply { height = kb.height }
         panel.visibility = View.VISIBLE
         panel.open(agentTarget, agentHasSelection)
-        if (!tagger.isReady()) panel.showError("エージェントのモデルを準備中です。少し待ってからもう一度お試しください。")
+        when {
+            !prefs.agentEnabled -> panel.showError("設定の「エージェント」でオンにしてください。")
+            !Lfm3Model.isDownloaded(this) ->
+                panel.showError("LFM3 モデルがありません。設定の「エージェント」からダウンロードしてください。")
+            !tagger.isReady() ->
+                panel.showError("エージェントのモデルを準備中です。少し待ってからもう一度お試しください。")
+        }
     }
 
     /** カーソルより前の最後の行（改行がなければ直前の500文字）。返信案などの対象に使う */
@@ -657,6 +671,14 @@ class JpInputMethodService : InputMethodService() {
         }
         if (!AgentPrompt.isJapanese(agentTarget)) {
             panel.showError("日本語の文章を対象にしてください。")
+            return
+        }
+        if (!prefs.agentEnabled) {
+            panel.showError("設定の「エージェント」でオンにしてください。")
+            return
+        }
+        if (!Lfm3Model.isDownloaded(this)) {
+            panel.showError("LFM3 モデルがありません。設定の「エージェント」からダウンロードしてください。")
             return
         }
         if (!tagger.isReady()) {
@@ -1063,14 +1085,18 @@ class JpInputMethodService : InputMethodService() {
      */
     private fun scheduleTagger() {
         taggerHandler.removeCallbacks(taggerRunnable)
-        if (composer.isEmpty || field?.isSecret == true) return
+        if (!prefs.agentEnabled || composer.isEmpty || field?.isSecret == true ||
+            agentPanel?.visibility == View.VISIBLE
+        ) return
         val sinceLast = SystemClock.elapsedRealtime() - taggerRequestedAt
         val wait = maxOf(TAGGER_IDLE_MS, TAGGER_MIN_INTERVAL_MS - sinceLast)
         taggerHandler.postDelayed(taggerRunnable, wait)
     }
 
     private fun requestTaggerTags() {
-        if (composer.isEmpty || field?.isSecret == true) return
+        if (!prefs.agentEnabled || composer.isEmpty || field?.isSecret == true ||
+            agentPanel?.visibility == View.VISIBLE
+        ) return
         if (!tagger.isReady()) return
         val (left, _) = conversionContext()
         val reading = composer.kana

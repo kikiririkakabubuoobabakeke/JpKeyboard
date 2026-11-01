@@ -6,7 +6,6 @@ import android.os.SystemClock
 import android.util.Log
 import android.widget.TextView
 import dev.jpkeyboard.engine.NativeConverter
-import java.io.File
 import java.util.concurrent.Executors
 
 /**
@@ -31,13 +30,13 @@ class TaggerProbeActivity : Activity() {
             val out = StringBuilder()
             var handle = 0L
             try {
-                val file = File(getExternalFilesDir(null), MODEL)
-                out.append("model: ${file.absolutePath}\n")
-                out.append("size: ${file.length() / (1024 * 1024)} MB\n")
-                if (!file.isFile) {
-                    out.append("モデルがありません。adb push してください。")
+                val file = Lfm3Model.find(this)
+                if (file == null) {
+                    out.append("モデルがありません。設定からダウンロードするか、adb push してください。")
                     return@execute
                 }
+                out.append("model: ${file.absolutePath}\n")
+                out.append("size: ${file.length() / (1024 * 1024)} MB\n")
                 val t0 = SystemClock.elapsedRealtime()
                 handle = NativeConverter.loadRaw(file.absolutePath, 6, 1, 768, 0)
                 out.append("load: ${SystemClock.elapsedRealtime() - t0}ms handle=$handle\n\n")
@@ -76,9 +75,5 @@ class TaggerProbeActivity : Activity() {
     override fun onDestroy() {
         worker.shutdownNow()
         super.onDestroy()
-    }
-
-    private companion object {
-        const val MODEL = "lfm3-1.7b-q4_k_m.gguf"
     }
 }

@@ -11,6 +11,7 @@ import android.graphics.drawable.RippleDrawable
 import android.text.method.LinkMovementMethod
 import android.view.Gravity
 import android.view.View
+import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -183,8 +184,15 @@ class AgentPanel(
         }
     }
 
-    private fun resultBody(): View = ScrollView(context).apply {
-        addView(resultView)
+    private fun resultBody(): View = FrameLayout(context).apply {
+        addView(
+            ScrollView(context).apply { addView(resultView) },
+            FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
+        )
+        addView(
+            progress,
+            FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER),
+        )
     }
 
     private fun footer(): View = LinearLayout(context).apply {

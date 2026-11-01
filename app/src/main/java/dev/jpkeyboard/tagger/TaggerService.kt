@@ -201,19 +201,11 @@ class TaggerService : Service() {
         }
     }
 
-    /** デバッグでは外部ファイルを優先する（adb push で試せる）。製品版は内部領域に置く */
-    private fun resolveModelFile(): File? {
-        val candidates = listOfNotNull(
-            getExternalFilesDir(null)?.let { File(it, MODEL_FILE_NAME) },
-            File(noBackupFilesDir, "models/$MODEL_FILE_NAME"),
-        )
-        return candidates.firstOrNull { it.isFile && it.length() > MIN_MODEL_BYTES }
-    }
+    /** 内部領域、なければデバッグ用に adb push した外部領域 */
+    private fun resolveModelFile(): File? = Lfm3Model.find(this)
 
     companion object {
         private const val TAG = "JpKbd.Tagger"
-        private const val MODEL_FILE_NAME = "lfm3-1.7b-q4_k_m.gguf"
-        private const val MIN_MODEL_BYTES = 500L * 1024 * 1024
         private const val THREADS = 6
         private const val SEQ_MAX = 1
         private const val N_CTX = 768

@@ -34,7 +34,11 @@ IME process (dev.jpkeyboard)
       android:process=":tagger"
       android:exported="false" />
   ```
-- モデルはアプリ本体に同梱しない。初回にダウンロードして `filesDir` に置く。
+- モデルはアプリ本体に同梱しない。設定画面から公式 GGUF をダウンロードし、`noBackupFilesDir/models/lfm3-1.7b-q4_k_m.gguf` に置く。
+  - URL: `https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-Q4_K_M.gguf`
+  - サイズ: 1,099,627,808 bytes / SHA256: `3793e1e6...05c93c4`
+  - 途中再開（.part + Range）、完了後にサイズと SHA256 を検証
+  - デバッグ時は `adb push` した外部領域の同名ファイルも使える
 - 8GB RAM 未満、または空きメモリが少ない端末ではタガーを無効化する。
 
 ## AIDL
@@ -146,7 +150,7 @@ PC 実験は最新の llama.cpp（`lfm3` 対応）で行った。
 
 ## 未決
 
-- モデルを初回ダウンロードにするか、1.1GBを同梱するか
+- モデルの更新通知・バージョン管理（初回ダウンロードは実装済み）
 - KV キャッシュの具体的な保持方法（llama.cpp の seq_rm/seq_cp を使うか）
 - タグの confidence をモデルに自己申告させるか、JSON の妥当性で代用するか
 - `:tagger` を前景サービスに昇格させる必要があるか（通知を出したくないので v1 は bound のみ）
