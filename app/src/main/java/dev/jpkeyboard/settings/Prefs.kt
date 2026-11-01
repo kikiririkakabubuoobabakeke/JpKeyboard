@@ -152,6 +152,17 @@ class Prefs(context: Context) {
         get() = sp.getString(RECENT_SYMBOLS, null)?.split('\n')?.filter { it.isNotEmpty() } ?: emptyList()
         set(v) = sp.edit().putString(RECENT_SYMBOLS, v.joinToString("\n")).apply()
 
+    /** 設定を初期化する。登録した単語と最近使った記号は残す */
+    fun resetSettings() {
+        val words = sp.getString(USER_WORDS, null)
+        val recent = sp.getString(RECENT_SYMBOLS, null)
+        sp.edit().clear().apply()
+        sp.edit().apply {
+            if (words != null) putString(USER_WORDS, words)
+            if (recent != null) putString(RECENT_SYMBOLS, recent)
+        }.apply()
+    }
+
     /** 使った絵文字・記号を「最近」の先頭に入れる */
     fun addRecentSymbol(s: String) {
         recentSymbols = (listOf(s) + recentSymbols.filter { it != s }).take(MAX_RECENT_SYMBOLS)

@@ -216,6 +216,10 @@
             app:defaultValue="300"
             app:seekBarIncrement="50"
             app:showSeekBarValue="true" />
+        <Preference
+            app:key="reset_settings"
+            app:title="設定を初期化"
+            app:summary="入力・表示・変換の設定を初期値に戻す（登録した単語と最近使った記号は残る）" />
     </PreferenceScreen>
 
     <PreferenceCategory app:title="このアプリについて">

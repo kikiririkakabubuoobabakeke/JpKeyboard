@@ -66,6 +66,10 @@ class SettingsFragment : PreferenceFragmentCompat(), PreferenceFragmentCompat.On
             }
             true
         }
+        findPreference<Preference>("reset_settings")?.setOnPreferenceClickListener {
+            confirmResetSettings()
+            true
+        }
         // 前の版の値を置き換えてから画面に出す
         Prefs(requireContext()).engineConfig
         findPreference<androidx.preference.ListPreference>(Prefs.ENGINE_CONFIG)?.let { list ->
@@ -167,6 +171,20 @@ class SettingsFragment : PreferenceFragmentCompat(), PreferenceFragmentCompat.On
                 Lfm3Model.delete(c)
                 Toast.makeText(c.applicationContext, "LFM3 モデルを削除しました", Toast.LENGTH_SHORT).show()
                 updateAgentModelSummary()
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    private fun confirmResetSettings() {
+        val ctx = context ?: return
+        MaterialAlertDialogBuilder(ctx)
+            .setTitle("設定を初期化")
+            .setMessage("入力・表示・キーボード・変換の設定を初期値に戻します。登録した単語と最近使った記号は残ります。")
+            .setPositiveButton("初期化") { _, _ ->
+                Prefs(ctx).resetSettings()
+                Toast.makeText(ctx.applicationContext, "設定を初期化しました", Toast.LENGTH_SHORT).show()
+                activity?.recreate()
             }
             .setNegativeButton("キャンセル", null)
             .show()
