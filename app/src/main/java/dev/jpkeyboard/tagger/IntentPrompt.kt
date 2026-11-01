@@ -47,9 +47,21 @@ object IntentPrompt {
         }
         is IntentCall.Calendar -> buildString {
             append("予定: ").append(call.title)
-            call.start?.let { append("\n開始: ").append(it) }
-            call.end?.let { append("\n終了: ").append(it) }
+            calendarRange(call.start, call.end)?.let { append('\n').append(it) }
         }
         is IntentCall.None -> call.message
+    }
+
+    /** 開始・終了を1行にまとめる。同じ日なら終了側は時刻だけにする */
+    private fun calendarRange(start: String?, end: String?): String? {
+        val s = start?.replace('T', ' ')
+        val e = end?.replace('T', ' ')
+        if (s == null && e == null) return null
+        if (s != null && e != null) {
+            val date = s.substringBefore(' ')
+            val endText = if (e.startsWith("$date ")) e.substringAfter(' ') else e
+            return "$s - $endText"
+        }
+        return s ?: "終了 $e"
     }
 }

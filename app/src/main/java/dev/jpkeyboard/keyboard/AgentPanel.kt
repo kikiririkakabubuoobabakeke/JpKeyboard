@@ -51,7 +51,7 @@ class AgentPanel(
         setTextColor(textColor)
         textSize = 16f
         setTextIsSelectable(true)
-        setPadding(dp(4), dp(8), dp(4), dp(8))
+        setPadding(dp(4), dp(4), dp(4), dp(4))
     }
     private val progress = ProgressBar(context).apply {
         indeterminateTintList = ColorStateList.valueOf(accent)

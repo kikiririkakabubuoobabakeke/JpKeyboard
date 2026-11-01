@@ -2,6 +2,7 @@ package dev.jpkeyboard.tagger
 
 import dev.jpkeyboard.agent.ExternalAction
 import dev.jpkeyboard.agent.IntentCall
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -26,5 +27,15 @@ class IntentPromptTest {
         val text = IntentPrompt.describe(IntentCall.External(ExternalAction.MAP, "東京都"))
         assertTrue(text.contains("地図"))
         assertTrue(text.contains("東京都"))
+    }
+
+    @Test
+    fun calendarPreviewFitsOnTwoLines() {
+        val text = IntentPrompt.describe(
+            IntentCall.Calendar("田中さんと会議", "2026-11-02T15:00", "2026-11-02T15:30"),
+        )
+        assertTrue(text.contains("田中さんと会議"))
+        assertTrue(text.contains("2026-11-02 15:00 - 15:30"))
+        assertFalse(text.contains("T15:00"))
     }
 }

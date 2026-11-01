@@ -762,7 +762,7 @@ class JpInputMethodService : InputMethodService() {
                 return@command
             }
             pendingIntent = intent
-            panel.showPreview(IntentPrompt.describe(call) + "\n\n実行しますか？")
+            panel.showPreview(IntentPrompt.describe(call) + "\n実行しますか？")
         }
     }
 
