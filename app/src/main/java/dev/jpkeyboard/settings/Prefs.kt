@@ -54,8 +54,8 @@ class Prefs(context: Context) {
     val toolbarButtons: List<ToolbarButton>
         get() {
             val set = sp.getStringSet(TOOLBAR_BUTTONS, null) ?: return ToolbarButton.DEFAULT
-            // 前の初期値のまま保存されていれば、新しい初期値（絵文字・記号を足したもの）を使う
-            if (set == OLD_TOOLBAR_DEFAULT) return ToolbarButton.DEFAULT
+            // 前の初期値のまま保存されていれば、新しい初期値（エージェントを足したもの）を使う
+            if (set in OLD_TOOLBAR_DEFAULTS) return ToolbarButton.DEFAULT
             return ToolbarButton.entries.filter { it.name in set }
         }
 
@@ -158,6 +158,10 @@ class Prefs(context: Context) {
         const val DEFAULT_FLICK_THRESHOLD_DP = 24
         const val DEFAULT_FLICK_MIN_DURATION_MS = 70
         private val OLD_TOOLBAR_DEFAULT = setOf("CURSOR_LEFT", "CURSOR_RIGHT", "TYPE_CLIPBOARD", "SETTINGS", "HIDE")
+        private val OLD_TOOLBAR_DEFAULTS = setOf(
+            OLD_TOOLBAR_DEFAULT,
+            setOf("SYMBOLS") + OLD_TOOLBAR_DEFAULT,
+        )
         const val RECENT_SYMBOLS = "recent_symbols"
 
         const val KEY_HEIGHT = "key_height_dp"

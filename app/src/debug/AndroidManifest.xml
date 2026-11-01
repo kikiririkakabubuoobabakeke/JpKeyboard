@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <!-- デバッグ時だけ、LFM3 の読み込みと生成を adb から試せるようにする -->
+        <activity
+            android:name=".tagger.TaggerProbeActivity"
+            android:exported="true" />
+        <activity
+            android:name=".tagger.TaggerServiceProbeActivity"
+            android:exported="true" />
+        <activity
+            android:name=".ime.ImeProbeActivity"
+            android:exported="true" />
+    </application>
+</manifest>

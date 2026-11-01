@@ -1,5 +1,10 @@
 # LFM3 tagger service
 
+> 実装状況（2026-11）: `:tagger` の bound service、AIDL、生プロンプト API、非思考プロンプト、
+> `stripThinking`、タイムアウト、IME からのタグ要求まで実装済み。
+> S25 Edge でモデル読み込み約2.1秒、タグ生成約2.0秒、エージェント約1.1秒。
+> モデルの配布方法（ダウンロード/同梱）と電池・発熱の評価は未決。
+
 LFM3-1.7B を常駐させ、zenz に渡す `topic` / `style` / `preference` を作るための設計メモ。
 v1 の方式は **同一アプリの別プロセス + bound service**。
 

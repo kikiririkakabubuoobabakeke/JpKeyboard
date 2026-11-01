@@ -4,6 +4,8 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.text.SpannableString
 import android.text.Spanned
@@ -27,6 +29,7 @@ import dev.jpkeyboard.input.Composer
 import dev.jpkeyboard.input.EnglishWords
 import dev.jpkeyboard.keyboard.CandidateBar
 import dev.jpkeyboard.keyboard.CandidatePanel
+import dev.jpkeyboard.keyboard.AgentPanel
 import dev.jpkeyboard.keyboard.FlickDirection
 import dev.jpkeyboard.keyboard.FlickMap
 import dev.jpkeyboard.keyboard.KeyAction
@@ -35,6 +38,10 @@ import dev.jpkeyboard.keyboard.SymbolPanel
 import dev.jpkeyboard.keyboard.ToolbarButton
 import dev.jpkeyboard.settings.Prefs
 import dev.jpkeyboard.settings.SettingsActivity
+import dev.jpkeyboard.tagger.AgentPrompt
+import dev.jpkeyboard.tagger.Lfm3ToolCall
+import dev.jpkeyboard.tagger.TaggerClient
+import dev.jpkeyboard.tagger.TaggerTags
 
 class JpInputMethodService : InputMethodService() {
 
@@ -44,10 +51,27 @@ class JpInputMethodService : InputMethodService() {
     private lateinit var engine: ConversionEngine
     private var field: FieldInfo? = null
 
+    private lateinit var tagger: TaggerClient
+    private val taggerHandler = Handler(Looper.getMainLooper())
+    /** いまの入力欄に合ったタグ。null ならタグなしで変換する */
+    private var taggerTags: TaggerTags? = null
+    /** 入力欄が変わるたびに増やす。古いタグ要求の結果を捨てるのに使う */
+    private var taggerFieldToken = 0
+    /** タグ要求の世代。新しい要求が始まったら、古い結果は使わない */
+    private var taggerSerial = 0
+    private var taggerRequestedAt = 0L
+    private val taggerRunnable = Runnable { requestTaggerTags() }
+
     private var keyboard: KeyboardView? = null
     private var candidateBar: CandidateBar? = null
     private var candidatePanel: CandidatePanel? = null
     private var symbolPanel: SymbolPanel? = null
+    private var agentPanel: AgentPanel? = null
+    /** エージェントを開いたときの対象文。結果を適用するまで保持する */
+    private var agentTarget: String = ""
+    private var agentHasSelection: Boolean = false
+    private var lastSelectionStart: Int = -1
+    private var lastSelectionEnd: Int = -1
     /** 変換一覧を開いているか */
     private var expanded = false
     /** いま出している候補（変換一覧にも使う） */
@@ -64,6 +88,8 @@ class JpInputMethodService : InputMethodService() {
     private var liveIndex: Int = 0
     /** ユーザーがスペースやタップで候補を選んだか。確かめ直しで勝手に先頭へ戻さないために使う */
     private var liveManualSelection: Boolean = false
+    /** スペースの初回で、次の候補更新時に1位を選ぶ待ち */
+    private var selectFirstPending: Boolean = false
     private var lastShiftAt = 0L
     /** 英単語の予測に使う単語の一覧。読み込みは別のスレッドで行い、終わるまでは null */
     @Volatile private var englishWords: EnglishWords? = null
@@ -85,6 +111,8 @@ class JpInputMethodService : InputMethodService() {
         tracker = InputContextTracker(excludedPackages = { browsers + prefs.extraContextExcludedPackages })
         engine = ConversionEngine(this)
         engine.prepare(prefs.engineConfig)
+        tagger = TaggerClient(this)
+        tagger.start()
         // 16万語ほどあるので、画面のスレッドでは読まない
         Thread({
             englishWords = runCatching { assets.open(ENGLISH_WORDS_ASSET).use { EnglishWords.load(it) } }
@@ -94,6 +122,8 @@ class JpInputMethodService : InputMethodService() {
     }
 
     override fun onDestroy() {
+        taggerHandler.removeCallbacks(taggerRunnable)
+        tagger.stop()
         engine.release()
         super.onDestroy()
     }
@@ -112,7 +142,14 @@ class JpInputMethodService : InputMethodService() {
             onClose = { setSymbolPanel(false) },
             recent = { prefs.recentSymbols },
         ).apply { visibility = View.GONE }
+        val agent = AgentPanel(
+            this,
+            onAction = ::runAgent,
+            onApply = ::applyAgentResult,
+            onClose = { setAgentPanel(false) },
+        ).apply { visibility = View.GONE }
         symbolPanel = symbols
+        agentPanel = agent
         candidateBar = bar
         keyboard = kb
         candidatePanel = panel
@@ -123,6 +160,7 @@ class JpInputMethodService : InputMethodService() {
             addView(kb, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
             addView(panel, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, 0))
             addView(symbols, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, 0))
+            addView(agent, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, 0))
         }
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -143,6 +181,12 @@ class JpInputMethodService : InputMethodService() {
         val f = attribute.toFieldInfo()
         val reset = tracker.onStartInput(f, restarting)
         field = f
+        // 入力欄が変わったら、前の欄のタグは使わない
+        taggerFieldToken++
+        taggerSerial++
+        taggerTags = null
+        taggerHandler.removeCallbacks(taggerRunnable)
+        agentPanel?.visibility = View.GONE
         clearComposer()
         // LINE などで「トークを切り替えると入力欄が作り直されるか」を実機で確かめるためのログ。
         // adb logcat -s JpKbd.Context で見られる。シークレット欄でも中身は出さない。
@@ -224,6 +268,10 @@ class JpInputMethodService : InputMethodService() {
 
     override fun onFinishInput() {
         super.onFinishInput()
+        taggerHandler.removeCallbacks(taggerRunnable)
+        taggerSerial++
+        taggerTags = null
+        agentPanel?.visibility = View.GONE
         clearComposer()
         tracker.onFinishInput()
         Log.d(LOG_CONTEXT, "finishInput")
@@ -234,6 +282,8 @@ class JpInputMethodService : InputMethodService() {
         candidatesStart: Int, candidatesEnd: Int,
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        lastSelectionStart = newSelStart
+        lastSelectionEnd = newSelEnd
         if (composer.isEmpty) {
             updateAutoCaps()
             updateEnglishSuggestions()
@@ -284,6 +334,7 @@ class JpInputMethodService : InputMethodService() {
         liveCandidates = emptyList()
         liveIndex = 0
         liveManualSelection = false
+        selectFirstPending = false
     }
 
     /** ライブ変換で、いま入力欄に出す文字列。文全体の仮表示があればそれを優先する */
@@ -317,6 +368,13 @@ class JpInputMethodService : InputMethodService() {
         liveIndex = if (keptIndex >= 0) keptIndex else 0
         liveSurface = candidates[liveIndex]
         liveManualSelection = keptIndex >= 0
+        if (selectFirstPending) {
+            // スペースの初回。候補が届いたら1位を明示的に選ぶ
+            selectFirstPending = false
+            liveIndex = 0
+            liveSurface = candidates[0]
+            liveManualSelection = true
+        }
     }
 
     /** いま変換する範囲の文字数。範囲を決めていなければ null */
@@ -433,9 +491,11 @@ class JpInputMethodService : InputMethodService() {
                 lastShiftAt = now
             }
             KeyAction.Space -> {
-                // ライブ変換中はスペースで次の候補。確定は Enter。
+                // ライブ変換中はスペースで候補選択に入る。初回は1位を選び、2回目以降は次へ送る。
+                // 確定は Enter（選択中の文節だけ確定する）。
                 when {
-                    !composer.isEmpty && prefs.liveConversion && activeRange() == null -> nextLiveCandidate()
+                    !composer.isEmpty && prefs.liveConversion && activeRange() == null ->
+                        if (!liveManualSelection) beginLiveSelection() else nextLiveCandidate()
                     !composer.isEmpty -> commitConversion(candidateBar?.first ?: targetReading())
                     kb.mode == KeyboardView.Mode.KANA && prefs.fullWidthSpace -> commitText("\u3000")
                     else -> commitText(" ")
@@ -476,24 +536,29 @@ class JpInputMethodService : InputMethodService() {
                 )
             }
             KeyAction.Enter -> {
-                // ライブ変換中は、最初の文節だけ確定して残りを入力中で続ける。
-                // もう一度Enterを押すと次の文節、最後まで確定すると次のEnterでアプリのEnterになる。
                 if (composer.isEmpty) {
                     performEnter()
                 } else if (prefs.liveConversion && activeRange() == null) {
-                    val prefix = conversionReading()
-                    Log.d(LOG_CONTEXT, "enter live=${liveReading.length} prefix=${prefix.length} full=${composer.kana.length}")
-                    if (prefix.length in 1 until composer.kana.length) {
-                        val surface = liveSurface
-                        val text = if (liveReading == prefix && surface != null) {
-                            surface
-                        } else {
-                            composer.readingPrefix(prefix.length)
-                        }
-                        rangeEnd = prefix.length
-                        commitConversion(text)
+                    if (!liveManualSelection) {
+                        // スペースを押していないときは、仮表示をすべて正解としてまとめて確定する
+                        Log.d(LOG_CONTEXT, "enter commit all full=${composer.kana.length}")
+                        commitText(liveDisplay())
                     } else {
-                        commitConversion(flushText())
+                        // スペースで選んだ文節だけを確定し、残りは入力中で続ける
+                        val prefix = conversionReading()
+                        Log.d(LOG_CONTEXT, "enter live=${liveReading.length} prefix=${prefix.length} full=${composer.kana.length}")
+                        if (prefix.length in 1 until composer.kana.length) {
+                            val surface = liveSurface
+                            val text = if (liveReading == prefix && surface != null) {
+                                surface
+                            } else {
+                                composer.readingPrefix(prefix.length)
+                            }
+                            rangeEnd = prefix.length
+                            commitConversion(text)
+                        } else {
+                            commitConversion(flushText())
+                        }
                     }
                 } else {
                     commitConversion(flushText())
@@ -514,6 +579,7 @@ class JpInputMethodService : InputMethodService() {
         val ic = currentInputConnection ?: return
         when (button) {
             ToolbarButton.SYMBOLS -> setSymbolPanel(symbolPanel?.visibility != View.VISIBLE)
+            ToolbarButton.AGENT -> setAgentPanel(agentPanel?.visibility != View.VISIBLE)
             ToolbarButton.CURSOR_LEFT -> if (composer.isEmpty) sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT) else moveRange(-1)
             ToolbarButton.CURSOR_RIGHT -> if (composer.isEmpty) sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_RIGHT) else moveRange(1)
             ToolbarButton.SELECT_ALL -> ic.performContextMenuAction(android.R.id.selectAll)
@@ -550,6 +616,77 @@ class JpInputMethodService : InputMethodService() {
     private fun commitSymbol(s: String) {
         commitText(s)
         prefs.addRecentSymbol(s)
+    }
+
+    /** エージェントを開く・閉じる。開くときは、選択範囲かカーソル前の1行を対象にする */
+    private fun setAgentPanel(open: Boolean) {
+        val panel = agentPanel ?: return
+        val kb = keyboard ?: return
+        if (!open) {
+            panel.visibility = View.GONE
+            return
+        }
+        if (field?.isSecret == true) return
+        val ic = currentInputConnection ?: return
+        if (!composer.isEmpty) commitText(flushText())
+        setSymbolPanel(false)
+        setExpanded(false)
+        val selected = ic.getSelectedText(0)?.toString().orEmpty()
+        agentHasSelection = selected.isNotEmpty()
+        agentTarget = if (selected.isNotEmpty()) selected else currentLineBeforeCursor(ic)
+        panel.layoutParams = panel.layoutParams.apply { height = kb.height }
+        panel.visibility = View.VISIBLE
+        panel.open(agentTarget, agentHasSelection)
+        if (!tagger.isReady()) panel.showError("エージェントのモデルを準備中です。少し待ってからもう一度お試しください。")
+    }
+
+    /** カーソルより前の最後の行（改行がなければ直前の500文字）。返信案などの対象に使う */
+    private fun currentLineBeforeCursor(ic: android.view.inputmethod.InputConnection): String {
+        val before = ic.getTextBeforeCursor(2000, 0)?.toString().orEmpty()
+        if (before.isBlank()) return ""
+        val line = before.substring(before.lastIndexOf('\n') + 1).trim()
+        return (line.ifEmpty { before.trim() }).takeLast(500)
+    }
+
+    private fun runAgent(instruction: String) {
+        val panel = agentPanel ?: return
+        if (panel.visibility != View.VISIBLE) return
+        if (agentTarget.isBlank()) {
+            panel.showError("対象の文章がありません。文章を選択するか、入力してから開いてください。")
+            return
+        }
+        if (!AgentPrompt.isJapanese(agentTarget)) {
+            panel.showError("日本語の文章を対象にしてください。")
+            return
+        }
+        if (!tagger.isReady()) {
+            panel.showError("エージェントのモデルを準備中です。少し待ってからもう一度お試しください。")
+            return
+        }
+        panel.showLoading()
+        val fieldToken = taggerFieldToken
+        tagger.agent(instruction, agentTarget, TaggerClient.DEFAULT_AGENT_TIMEOUT_MS) { call ->
+            if (fieldToken != taggerFieldToken || panel.visibility != View.VISIBLE) return@agent
+            when {
+                call == null -> panel.showError("生成できませんでした。もう一度お試しください。")
+                call.tool == Lfm3ToolCall.FINISH ->
+                    panel.showError(call.args.optString("message").ifBlank { "変更しません" })
+                else -> panel.showResult(call.text())
+            }
+        }
+    }
+
+    private fun applyAgentResult(text: String, replace: Boolean) {
+        val ic = currentInputConnection ?: return
+        if (!replace) {
+            // 選択範囲があるときは、その末尾にカーソルを移してから挿入する
+            if (agentHasSelection && lastSelectionStart >= 0 && lastSelectionEnd >= 0) {
+                val end = maxOf(lastSelectionStart, lastSelectionEnd)
+                ic.setSelection(end, end)
+            }
+        }
+        ic.commitText(text, 1)
+        setAgentPanel(false)
     }
 
     /** 変換一覧を開く・閉じる。開くときは候補を多めに出し直す */
@@ -642,6 +779,17 @@ class JpInputMethodService : InputMethodService() {
             return candidateBar?.first ?: composer.reading
         }
         return (candidateBar?.first ?: composer.readingPrefix(range)) + composer.reading.drop(range)
+    }
+
+    /** スペースの初回。候補があれば1位を明示的に選び、なければ届いたときに選ぶ */
+    private fun beginLiveSelection() {
+        if (liveCandidates.isNotEmpty() && composer.kana.startsWith(liveReading)) {
+            liveIndex = 0
+            selectLiveIndex()
+            return
+        }
+        selectFirstPending = true
+        requestCandidates()
     }
 
     /** スペースで次の候補へ。候補が少なければ変換一覧を開いて候補を増やす */
@@ -841,6 +989,7 @@ class JpInputMethodService : InputMethodService() {
     private fun requestCandidates() {
         if (composer.isEmpty || field?.isSecret == true || !engine.isReady) return
         if (composer.hasPending && activeRange() == null) return
+        scheduleTagger()
         val requestedAt = SystemClock.elapsedRealtime()
         val branches = if (expanded) ConversionEngine.BRANCHES_EXPANDED else ConversionEngine.BRANCHES
         val (left, right) = conversionContext()
@@ -855,7 +1004,7 @@ class JpInputMethodService : InputMethodService() {
         Log.d(LOG_CONTEXT, "live request full=${composer.kana.length} clause=$clauseEnd prefix=${prefixReading.length} candidates=${prefixCandidates.size}")
         val hasVerifier = prefs.engineConfig.verifier != null
         // 範囲を決めて変換しているときは、後ろにまだ読みが続いているので予測は出さない
-        engine.request(reading, left, right, branches) { result ->
+        engine.request(reading, left, right, branches, tags = taggerTags) { result ->
             if (composer.isEmpty || result.reading != targetReading()) return@request
             // ライブ表示は、下書きではなく確かめ直した結果だけを使う（途中で2回書き換えない）
             if (live && !result.reranked && hasVerifier) return@request
@@ -894,8 +1043,46 @@ class JpInputMethodService : InputMethodService() {
             }
             // 候補が本当にないときだけ、読みを薄い色で出す
             val hint = if (live && candidates.isEmpty()) composer.kana else null
+            // スペースの初回で文節候補がまだ無いときは、文全体の1位を選んでおく
+            if (live && selectFirstPending && candidates.isNotEmpty()) {
+                selectFirstPending = false
+                liveCandidates = candidates
+                liveReading = composer.kana
+                liveIndex = 0
+                liveSurface = candidates[0]
+                liveManualSelection = true
+            }
             showCandidates(candidates, result.reranked, selected = liveIndex, hint = hint)
             updateComposingText()
+        }
+    }
+
+    /**
+     * 入力が止まってからタグを作る。打鍵のたびには動かさない。
+     * タグは次の変換から使う（届くのが遅れて候補をちらつかせないため）。
+     */
+    private fun scheduleTagger() {
+        taggerHandler.removeCallbacks(taggerRunnable)
+        if (composer.isEmpty || field?.isSecret == true) return
+        val sinceLast = SystemClock.elapsedRealtime() - taggerRequestedAt
+        val wait = maxOf(TAGGER_IDLE_MS, TAGGER_MIN_INTERVAL_MS - sinceLast)
+        taggerHandler.postDelayed(taggerRunnable, wait)
+    }
+
+    private fun requestTaggerTags() {
+        if (composer.isEmpty || field?.isSecret == true) return
+        if (!tagger.isReady()) return
+        val (left, _) = conversionContext()
+        val reading = composer.kana
+        if (left.isEmpty() && reading.length < 2) return
+        val fieldToken = taggerFieldToken
+        val serial = ++taggerSerial
+        taggerRequestedAt = SystemClock.elapsedRealtime()
+        tagger.analyze(left, reading, TAGGER_TIMEOUT_MS) { tags ->
+            // 入力欄が変わった、または新しい要求が始まったら古い結果は捨てる
+            if (fieldToken != taggerFieldToken || serial != taggerSerial) return@analyze
+            taggerTags = tags
+            Log.d(LOG_CONTEXT, "tagger result tags=${tags != null}")
         }
     }
 
@@ -988,5 +1175,11 @@ class JpInputMethodService : InputMethodService() {
         private const val OWN_SELECTION_MS = 250L
         /** 変換する範囲に付ける色 */
         private const val RANGE_COLOR = 0x554C8DFF
+        /** 入力が止まってからタグを作るまでの待ち時間 */
+        private const val TAGGER_IDLE_MS = 700L
+        /** タグ要求の最短間隔。連続でモデルを走らせない */
+        private const val TAGGER_MIN_INTERVAL_MS = 2500L
+        /** タグが返らなければタグなしで変換を続ける */
+        private const val TAGGER_TIMEOUT_MS = 3500L
     }
 }

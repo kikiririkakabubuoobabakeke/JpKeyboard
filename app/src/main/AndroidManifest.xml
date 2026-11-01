@@ -44,5 +44,11 @@
                 android:name="android.view.im"
                 android:resource="@xml/method" />
         </service>
+
+        <!-- LFM3 タガー。IME 本体とは別プロセスに置き、落ちても入力は続けられるようにする -->
+        <service
+            android:name=".tagger.TaggerService"
+            android:exported="false"
+            android:process=":tagger" />
     </application>
 </manifest>

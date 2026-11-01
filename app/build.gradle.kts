@@ -70,6 +70,7 @@ android {
 
     buildFeatures {
         buildConfig = true
+        aidl = true
     }
 
     compileOptions {
@@ -93,4 +94,6 @@ dependencies {
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("com.google.android.material:material:1.13.0")
     testImplementation("junit:junit:4.13.2")
+    // 単体テストでも Android と同じ org.json を使えるようにする
+    testImplementation("org.json:json:20240303")
 }

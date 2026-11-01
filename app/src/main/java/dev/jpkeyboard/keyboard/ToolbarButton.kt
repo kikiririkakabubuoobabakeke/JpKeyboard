@@ -6,6 +6,8 @@ import dev.jpkeyboard.R
 enum class ToolbarButton(val label: String, val icon: Int) {
     /** 絵文字・記号の一覧を開く */
     SYMBOLS("絵文字・記号", R.drawable.ic_emoji),
+    /** オンデバイス LFM3 のエージェントを開く */
+    AGENT("エージェント", R.drawable.ic_agent),
     CURSOR_LEFT("カーソルを左へ", R.drawable.ic_chevron_left),
     CURSOR_RIGHT("カーソルを右へ", R.drawable.ic_chevron_right),
     SELECT_ALL("すべて選択", R.drawable.ic_select_all),
@@ -18,6 +20,6 @@ enum class ToolbarButton(val label: String, val icon: Int) {
     ;
 
     companion object {
-        val DEFAULT = listOf(SYMBOLS, CURSOR_LEFT, CURSOR_RIGHT, TYPE_CLIPBOARD, SETTINGS, HIDE)
+        val DEFAULT = listOf(SYMBOLS, AGENT, TYPE_CLIPBOARD, SETTINGS, HIDE)
     }
 }
