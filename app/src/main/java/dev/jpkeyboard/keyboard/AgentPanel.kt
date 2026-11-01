@@ -94,9 +94,10 @@ class AgentPanel(
         setBackgroundColor(context.getColor(R.color.keyboard_bg))
         setPadding(dp(12), dp(8), dp(12), dp(8))
         addView(header(), LayoutParams(LayoutParams.MATCH_PARENT, dp(32)))
+        // プレビューは入力欄の上に出す。下に足すと「実行」の位置が動いて押しにくくなる
+        addView(statusArea, LayoutParams(LayoutParams.MATCH_PARENT, dp(72)).apply { topMargin = dp(4) })
         addView(inputRow(), LayoutParams(LayoutParams.MATCH_PARENT, dp(44)).apply { topMargin = dp(6) })
         addView(actionScroll(), LayoutParams(LayoutParams.MATCH_PARENT, dp(44)).apply { topMargin = dp(4) })
-        addView(statusArea, LayoutParams(LayoutParams.MATCH_PARENT, dp(72)).apply { topMargin = dp(4) })
         renderActions(emptyList())
     }
 
@@ -182,6 +183,8 @@ class AgentPanel(
 
     private fun actionScroll(): View = HorizontalScrollView(context).apply {
         isHorizontalScrollBarEnabled = false
+        isVerticalScrollBarEnabled = false
+        overScrollMode = View.OVER_SCROLL_NEVER
         addView(actionRow)
     }
 

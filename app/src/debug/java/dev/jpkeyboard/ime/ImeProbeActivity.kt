@@ -1,6 +1,8 @@
 package dev.jpkeyboard.ime
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.os.Bundle
 import android.view.Gravity
 import android.view.inputmethod.InputMethodManager
@@ -15,6 +17,10 @@ class ImeProbeActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        intent.getStringExtra("clipboard")?.let {
+            getSystemService(ClipboardManager::class.java)
+                .setPrimaryClip(ClipData.newPlainText("probe", it))
+        }
         edit = EditText(this).apply {
             hint = "ここに入力（IME の確認用）"
             gravity = Gravity.TOP or Gravity.START
