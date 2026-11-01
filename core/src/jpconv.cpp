@@ -50,6 +50,8 @@ struct jpconv_model {
     std::vector<bool> is_terminator;
     std::vector<llama_token> terminators;
     std::vector<std::string> pieces;
+    // zenz 用のトークナイザー上書きと終端記号を使うか（LFM3 などでは false）
+    bool zenz_tokenizer = true;
 
     std::mutex mutex;
     // jpconv_cancel のたびに増える。推論中に値が変わったら打ち切る
@@ -455,17 +457,20 @@ jpconv_model *jpconv_model_load(const char *gguf_path, const jpconv_model_params
     const int n_seq_max = params && params->n_seq_max > 0 ? params->n_seq_max : 16;
     const int n_ctx = params && params->n_ctx > 0 ? params->n_ctx : 1024;
 
+    const bool zenz_tokenizer = !params || params->disable_zenz_tokenizer == 0;
     // zenz の GGUF は前処理の種類を "gpt2-small-japanese-char" と名乗るが、本家 llama.cpp はこの名前を知らない。
     // 中身は GPT-2 と同じ（azooKey 版 llama.cpp も GPT-2 と同じ扱いにしている）なので、読み込み時に名前だけ差し替える
     llama_model_kv_override overrides[2] = {};
-    std::strncpy(overrides[0].key, "tokenizer.ggml.pre", sizeof(overrides[0].key) - 1);
-    overrides[0].tag = LLAMA_KV_OVERRIDE_TYPE_STR;
-    std::strncpy(overrides[0].val_str, "gpt-2", sizeof(overrides[0].val_str) - 1);
-    // overrides[1] は key が空の終端
+    if (zenz_tokenizer) {
+        std::strncpy(overrides[0].key, "tokenizer.ggml.pre", sizeof(overrides[0].key) - 1);
+        overrides[0].tag = LLAMA_KV_OVERRIDE_TYPE_STR;
+        std::strncpy(overrides[0].val_str, "gpt-2", sizeof(overrides[0].val_str) - 1);
+        // overrides[1] は key が空の終端
+    }
 
     llama_model_params mp = llama_model_default_params();
     mp.n_gpu_layers = params && params->n_gpu_layers > 0 ? params->n_gpu_layers : 0;
-    mp.kv_overrides = overrides;
+    mp.kv_overrides = zenz_tokenizer ? overrides : nullptr;
     // CPU だけで動かすときは GPU を一切使わせない（層を載せなくても、既定では GPU の初期化が走る）
     ggml_backend_dev_t no_devices[1] = {nullptr};
     if (mp.n_gpu_layers == 0) mp.devices = no_devices;
@@ -505,13 +510,16 @@ jpconv_model *jpconv_model_load(const char *gguf_path, const jpconv_model_params
     m->n_seq_max = n_seq_max;
     m->n_ctx = n_ctx;
     m->n_batch = n_ctx;
+    m->zenz_tokenizer = zenz_tokenizer;
+    // 汎用モデルの生プロンプトは毎回変わるので、zenz 用のプロンプト再利用はしない
+    if (!zenz_tokenizer) m->reuse_prompt = false;
     m->is_terminator.resize(m->n_vocab);
     m->pieces.resize(m->n_vocab);
     char buf[64];
     for (int t = 0; t < m->n_vocab; ++t) {
         const int n = llama_token_to_piece(m->vocab, t, buf, sizeof(buf), 0, false);
         if (n > 0) m->pieces[t].assign(buf, n);
-        if (llama_vocab_is_eog(m->vocab, t) || contains_tag(m->pieces[t])) {
+        if (llama_vocab_is_eog(m->vocab, t) || (zenz_tokenizer && contains_tag(m->pieces[t]))) {
             m->is_terminator[t] = true;
             m->terminators.push_back(t);
         }
@@ -715,6 +723,60 @@ int jpconv_generate(jpconv_model *m,
         ++count;
     }
     return count;
+}
+
+int jpconv_generate_raw(jpconv_model *m, const char *prompt, int max_tokens, char *out, int out_size) {
+    if (!m || !prompt || !out || out_size <= 0 || max_tokens <= 0) return JPCONV_ERR_INVALID;
+    const uint64_t started_at = m->generation.load();
+    std::lock_guard<std::mutex> lock(m->mutex);
+    Session session(m, started_at);
+    const AbortState &abort = session.abort_state();
+    if (cancelled(abort)) return JPCONV_CANCELLED;
+
+    const std::vector<llama_token> prompt_tokens = tokenize(m, prompt);
+    if (prompt_tokens.empty() || prompt_tokens.size() >= static_cast<size_t>(m->n_ctx)) return JPCONV_ERR_INVALID;
+    // 文脈長に収まる範囲で生成する
+    const int room = m->n_ctx - static_cast<int>(prompt_tokens.size());
+    max_tokens = std::min(max_tokens, room);
+    if (max_tokens <= 0) return JPCONV_ERR_INVALID;
+
+    llama_batch batch = llama_batch_init(static_cast<int>(prompt_tokens.size()), 0, 1);
+    // タガーのように同じ system プロンプトを繰り返すとき、前回と同じ先頭部分は流し直さない
+    const size_t kept = reuse_kept_prompt(m, prompt_tokens, true);
+    for (size_t i = kept; i < prompt_tokens.size(); ++i) {
+        batch_add(batch, prompt_tokens[i], static_cast<llama_pos>(i), 0, i + 1 == prompt_tokens.size());
+    }
+    int rc = decode(m, batch, abort);
+    if (rc != JPCONV_OK) {
+        llama_batch_free(batch);
+        return rc;
+    }
+    m->kept_prompt = prompt_tokens;
+
+    size_t written = 0;
+    for (int i = 0; i < max_tokens; ++i) {
+        const llama_token t = argmax(llama_get_logits_ith(m->ctx, batch.n_tokens - 1), m->n_vocab);
+        if (m->is_terminator[t]) break;
+        const std::string &piece = m->pieces[t];
+        if (written + piece.size() + 1 > static_cast<size_t>(out_size)) {
+            llama_batch_free(batch);
+            return JPCONV_ERR_BUFFER;
+        }
+        std::memcpy(out + written, piece.data(), piece.size());
+        written += piece.size();
+        batch.n_tokens = 0;
+        batch_add(batch, t, static_cast<llama_pos>(prompt_tokens.size() + i), 0, true);
+        if (i + 1 < max_tokens) {
+            rc = decode(m, batch, abort);
+            if (rc != JPCONV_OK) {
+                llama_batch_free(batch);
+                return rc;
+            }
+        }
+    }
+    out[written] = '\0';
+    llama_batch_free(batch);
+    return static_cast<int>(written);
 }
 
 int jpconv_score(jpconv_model *m,

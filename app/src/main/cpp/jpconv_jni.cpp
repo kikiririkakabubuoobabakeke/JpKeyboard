@@ -113,6 +113,18 @@ Java_dev_jpkeyboard_engine_NativeConverter_load(JNIEnv *env, jobject, jstring pa
     return reinterpret_cast<jlong>(jpconv_model_load(p.c_str(), &params));
 }
 
+// zenz 以外（LFM3 など）のモデルを読む。トークナイザーの上書きをしない。
+JNIEXPORT jlong JNICALL
+Java_dev_jpkeyboard_engine_NativeConverter_loadRaw(JNIEnv *env, jobject, jstring path, jint threads, jint seqMax,
+                                                   jint nCtx, jint gpuLayers) {
+    const std::string p = to_utf8(env, path);
+    g_llama_log_min = gpuLayers > 0 ? GGML_LOG_LEVEL_INFO : GGML_LOG_LEVEL_WARN;
+    llama_log_set(llama_to_logcat, nullptr);
+    if (gpuLayers > 0) redirect_stderr_to_logcat();
+    jpconv_model_params params{threads, seqMax, nCtx, gpuLayers, 1};
+    return reinterpret_cast<jlong>(jpconv_model_load(p.c_str(), &params));
+}
+
 // GPU の機能を個別に止める環境変数（GGML_VK_DISABLE_... など）を入れる。モデルを読み込む前に呼ぶ
 JNIEXPORT void JNICALL
 Java_dev_jpkeyboard_engine_NativeConverter_setEnv(JNIEnv *env, jobject, jstring name, jstring value) {
@@ -133,10 +145,12 @@ Java_dev_jpkeyboard_engine_NativeConverter_cancel(JNIEnv *, jobject, jlong h) {
 JNIEXPORT jobjectArray JNICALL
 Java_dev_jpkeyboard_engine_NativeConverter_generate(JNIEnv *env, jobject, jlong h,
                                                      jstring profile, jstring left, jstring right, jstring reading,
+                                                     jstring topic, jstring style, jstring preference,
                                                      jint branches, jboolean includeNoContext, jint maxTokens,
                                                      jfloatArray scoresOut) {
     const std::string p = to_utf8(env, profile), l = to_utf8(env, left), r = to_utf8(env, right), rd = to_utf8(env, reading);
-    jpconv_conditions cond{p.c_str(), l.c_str(), r.c_str()};
+    const std::string t = to_utf8(env, topic), s = to_utf8(env, style), pref = to_utf8(env, preference);
+    jpconv_conditions cond{p.c_str(), l.c_str(), r.c_str(), t.c_str(), s.c_str(), pref.c_str()};
     jpconv_generate_params gp{branches, includeNoContext ? 1 : 0, maxTokens};
     const int max_candidates = env->GetArrayLength(scoresOut);
     std::vector<char> buf(16 * 1024);
@@ -154,6 +168,16 @@ Java_dev_jpkeyboard_engine_NativeConverter_generate(JNIEnv *env, jobject, jlong 
     }
     env->SetFloatArrayRegion(scoresOut, 0, n, scores.data());
     return out;
+}
+
+// zenz 以外のモデルに生のプロンプトを渡し、貪欲法の続きを返す。打ち切り・失敗なら null
+JNIEXPORT jstring JNICALL
+Java_dev_jpkeyboard_engine_NativeConverter_generateRaw(JNIEnv *env, jobject, jlong h, jstring prompt, jint maxTokens) {
+    const std::string p = to_utf8(env, prompt);
+    std::vector<char> buf(16 * 1024);
+    const int n = jpconv_generate_raw(handle(h), p.c_str(), maxTokens, buf.data(), static_cast<int>(buf.size()));
+    if (n < 0) return nullptr;
+    return from_utf8(env, std::string(buf.data(), static_cast<size_t>(n)));
 }
 
 // 戻り値：各候補の対数確率。打ち切り・失敗なら null
@@ -266,11 +290,13 @@ Java_dev_jpkeyboard_engine_NativeConverter_convertWithHint(JNIEnv *env, jobject,
 JNIEXPORT jobjectArray JNICALL
 Java_dev_jpkeyboard_engine_NativeConverter_refine(JNIEnv *env, jobject, jlong drafter, jlong verifier,
                                                    jstring profile, jstring left, jstring right, jstring reading,
+                                                   jstring topic, jstring style, jstring preference,
                                                    jobjectArray drafts, jint maxTokens, jint alternatives,
                                                    jlong dict, jfloat dictWeight, jfloat userWordBonus,
                                                    jfloatArray scoresOut) {
     const std::string p = to_utf8(env, profile), l = to_utf8(env, left), r = to_utf8(env, right), rd = to_utf8(env, reading);
-    jpconv_conditions cond{p.c_str(), l.c_str(), r.c_str()};
+    const std::string t = to_utf8(env, topic), s = to_utf8(env, style), pref = to_utf8(env, preference);
+    jpconv_conditions cond{p.c_str(), l.c_str(), r.c_str(), t.c_str(), s.c_str(), pref.c_str()};
     const int n_drafts = env->GetArrayLength(drafts);
     std::vector<std::string> cands(n_drafts);
     std::vector<const char *> ptrs(n_drafts);

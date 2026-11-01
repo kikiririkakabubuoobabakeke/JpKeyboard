@@ -67,14 +67,14 @@ internal object Benchmark {
                         t0 = SystemClock.elapsedRealtime()
                         val fromDict = if (dict != 0L) NativeConverter.dictConvert(dict, reading, 3, null).orEmpty().toList() else emptyList()
                         val drafts = if (v == "XSMALL_SMALL") {
-                            val cands = NativeConverter.generate(xs, "", CONTEXT, "", reading, 4, true, maxTokens, FloatArray(16)).orEmpty().toList()
+                            val cands = NativeConverter.generate(xs, "", CONTEXT, "", reading, "", "", "", 4, true, maxTokens, FloatArray(16)).orEmpty().toList()
                             (cands.take(1) + fromDict + cands.drop(1)).distinct()
                         } else {
                             fromDict
                         }
                         val t1 = SystemClock.elapsedRealtime()
                         val rewriter = if (v == "DICT_SMALL_LITE") small else xs
-                        NativeConverter.refine(rewriter, small, "", CONTEXT, "", reading, drafts.toTypedArray(), maxTokens, 4, dict, 0.05f, 2f, FloatArray(16))
+                        NativeConverter.refine(rewriter, small, "", CONTEXT, "", reading, "", "", "", drafts.toTypedArray(), maxTokens, 4, dict, 0.05f, 2f, FloatArray(16))
                         val t2 = SystemClock.elapsedRealtime()
                         // 1周目は準備運動
                         if (round > 0) {

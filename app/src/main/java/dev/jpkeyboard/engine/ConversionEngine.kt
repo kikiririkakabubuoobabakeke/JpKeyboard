@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import dev.jpkeyboard.tagger.TaggerTags
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -132,6 +133,7 @@ class ConversionEngine(private val context: Context) {
         rightContext: String = "",
         branches: Int = BRANCHES,
         dictionaryFirst: Boolean = false,
+        tags: TaggerTags? = null,
         onResult: (Result) -> Unit,
     ) {
         val id = cancel()
@@ -140,6 +142,9 @@ class ConversionEngine(private val context: Context) {
             if (latest.get() != id) return@execute
             val cfg = config
             val maxTokens = (reading.length * 2 + 8).coerceAtMost(64)
+            val topic = tags?.topic.orEmpty()
+            val style = tags?.style.orEmpty()
+            val preference = tags?.preference.orEmpty()
             val dict = dictionary
             val systemDict = useDictionary && hasSystemDictionary
             // 辞書の候補（辞書の点数の高い順）。下書きにも、候補の後ろに並べるのにも使う
@@ -157,7 +162,7 @@ class ConversionEngine(private val context: Context) {
                 val gen = handles[draftModel] ?: return@execute
                 val scores = FloatArray(MAX_CANDIDATES)
                 val raw = NativeConverter.generate(
-                    gen, "", leftContext, rightContext, reading,
+                    gen, "", leftContext, rightContext, reading, topic, style, preference,
                     branches, true, maxTokens, scores,
                 ) ?: return@execute
                 // 先頭よりはるかに確率の低い候補（崩れた文字列になりやすい）は出さない
@@ -204,7 +209,7 @@ class ConversionEngine(private val context: Context) {
                     fromDict.toTypedArray()
                 }
                 val refined = NativeConverter.refine(
-                    rewriter, scorer, "", leftContext, rightContext, reading,
+                    rewriter, scorer, "", leftContext, rightContext, reading, topic, style, preference,
                     drafts, maxTokens, ALTERNATIVES,
                     if (fromDict.isEmpty()) 0L else dict,
                     if (systemDict) DICTIONARY_WEIGHT else 0f, USER_WORD_BONUS, refinedScores,
@@ -215,7 +220,7 @@ class ConversionEngine(private val context: Context) {
                 val top = refinedScores[0]
                 var kept = refined.filterIndexed { i, _ -> refinedScores[i] >= top - DROP_MARGIN }
                 if (typoCorrection && systemDict) {
-                    kept = withTypoCorrection(id, kept, rewriter, scorer, dict, reading, leftContext, rightContext, maxTokens)
+                    kept = withTypoCorrection(id, kept, rewriter, scorer, dict, reading, leftContext, rightContext, topic, style, preference, maxTokens)
                     if (latest.get() != id) return@schedule
                 }
                 // 同じ読みの語を選べるよう、辞書の候補の残りを後ろに並べる（順位は変えない）。
@@ -252,7 +257,8 @@ class ConversionEngine(private val context: Context) {
      */
     private fun withTypoCorrection(
         id: Long, candidates: List<String>, gen: Long, scorer: Long, dict: Long,
-        reading: String, leftContext: String, rightContext: String, maxTokens: Int,
+        reading: String, leftContext: String, rightContext: String,
+        topic: String, style: String, preference: String, maxTokens: Int,
     ): List<String> {
         val margin = FloatArray(1)
         val fixed = NativeConverter.dictCorrectReading(dict, reading, margin) ?: return candidates
@@ -260,7 +266,7 @@ class ConversionEngine(private val context: Context) {
         val t0 = SystemClock.elapsedRealtime()
         val drafts = NativeConverter.dictConvert(dict, fixed, DICTIONARY_CANDIDATES, null) ?: emptyArray()
         val corrected = NativeConverter.refine(
-            gen, scorer, "", leftContext, rightContext, fixed,
+            gen, scorer, "", leftContext, rightContext, fixed, topic, style, preference,
             drafts, maxTokens, ALTERNATIVES, dict, DICTIONARY_WEIGHT, USER_WORD_BONUS, FloatArray(MAX_CANDIDATES),
         )
         Log.d(TAG, "typo refine ${SystemClock.elapsedRealtime() - t0}ms margin=${margin[0]} n=${corrected?.size ?: -1}")

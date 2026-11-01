@@ -8,14 +8,21 @@ internal object NativeConverter {
 
     /** gpuLayers：GPU（Vulkan）に載せる層の数。0 なら CPU だけ */
     external fun load(path: String, threads: Int, seqMax: Int, nCtx: Int, gpuLayers: Int): Long
+
+    /** zenz 以外（LFM3 など）のモデルを読む。zenz 用のトークナイザー上書きをしない */
+    external fun loadRaw(path: String, threads: Int, seqMax: Int, nCtx: Int, gpuLayers: Int): Long
     external fun free(handle: Long)
     external fun cancel(handle: Long)
+
+    /** zenz 以外のモデルに生のプロンプトを渡し、貪欲法の続きを返す */
+    external fun generateRaw(handle: Long, prompt: String, maxTokens: Int): String?
 
     /** GPU の機能を個別に止める環境変数を入れる（GGML_VK_DISABLE_... など）。モデルを読み込む前に呼ぶ */
     external fun setEnv(name: String, value: String)
 
     external fun generate(
         handle: Long, profile: String, left: String, right: String, reading: String,
+        topic: String, style: String, preference: String,
         branches: Int, includeNoContext: Boolean, maxTokens: Int, scoresOut: FloatArray,
     ): Array<String>?
 
@@ -40,6 +47,7 @@ internal object NativeConverter {
      */
     external fun refine(
         drafter: Long, verifier: Long, profile: String, left: String, right: String, reading: String,
+        topic: String, style: String, preference: String,
         drafts: Array<String>, maxTokens: Int, alternatives: Int,
         dict: Long, dictWeight: Float, userWordBonus: Float, scoresOut: FloatArray,
     ): Array<String>?

@@ -28,6 +28,8 @@ typedef struct {
     int n_seq_max;   /* 同時に流す系列の上限。0 以下なら 16 */
     int n_ctx;       /* 全系列で共有する文脈長。0 以下なら 1024 */
     int n_gpu_layers; /* GPU に載せる層の数。0 なら CPU だけ。GPU の機能を組み込んでいないビルドでは無視される */
+    /* zenz 用のトークナイザー上書きをしないなら 1。LFM3 など zenz 以外のモデルを読むときに使う */
+    int disable_zenz_tokenizer;
 } jpconv_model_params;
 
 /* zenz-v3 のプロンプトに載せる条件。使わないものは NULL か空文字列 */
@@ -76,6 +78,15 @@ int jpconv_generate(jpconv_model *model,
                     const jpconv_generate_params *params,
                     char *out, int out_size,
                     float *scores, int max_candidates);
+
+/*
+ * zenz のプロンプトを使わず、渡したプロンプトをそのまま流して貪欲法で続きを書く。
+ * LFM3 などの汎用モデル用。out に UTF-8 の生成結果を入れてバイト数を返す（失敗は負の値）。
+ */
+int jpconv_generate_raw(jpconv_model *model,
+                        const char *prompt,
+                        int max_tokens,
+                        char *out, int out_size);
 
 /*
  * 候補を採点する。scores[i] に candidates[i] の対数確率の和（終端まで含む）を入れる。
