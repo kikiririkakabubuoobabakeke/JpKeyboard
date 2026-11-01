@@ -59,6 +59,12 @@ class Lfm3PromptTest {
     }
 
     @Test
+    fun stripThinkingRemovesNativeToolTokens() {
+        val raw = "<|tool_call_start|>{\"tool\":\"finish\",\"args\":{}}<|tool_call_end|>"
+        assertEquals("{\"tool\":\"finish\",\"args\":{}}", Lfm3Prompt.stripThinking(raw))
+    }
+
+    @Test
     fun stripThinkingDropsUnclosedBracketThinking() {
         val raw = "[start thinking]reasoning without end"
         assertEquals("", Lfm3Prompt.stripThinking(raw))

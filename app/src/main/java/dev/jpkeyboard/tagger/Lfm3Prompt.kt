@@ -104,6 +104,8 @@ object Lfm3Prompt {
     private val START_THINKING = Regex("\\[start thinking\\]", RegexOption.IGNORE_CASE)
     private val SPECIAL_TOKENS = listOf(
         "</think>", "</thinking>", "<think>", "<thinking>", "[end thinking]",
-        "<|im_end|>", "<|im_start|>", "<|endoftext|>",
+        "<|im_end|>", "<|im_start|>", "<|endoftext|>", "<|startoftext|>",
+        "<|tool_call_start|>", "<|tool_call_end|>", "<|tool_list_start|>", "<|tool_list_end|>",
+        "<|text_start|>", "<|text_end|>", "<|mixed_start|>", "<|mixed_end|>", "<|pad|>",
     )
 }
