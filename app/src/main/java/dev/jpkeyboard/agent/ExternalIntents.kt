@@ -16,8 +16,6 @@ object ExternalIntents {
 
     private const val GOOGLE_MAPS_SEARCH = "https://www.google.com/maps/search/?api=1&query="
     private const val GOOGLE_SEARCH = "https://www.google.com/search?q="
-    private const val BAIDU_SEARCH = "https://www.baidu.com/s?wd={query}"
-    private const val BING_SEARCH = "https://www.bing.com/search?q={query}"
 
     fun build(context: Context, action: ExternalAction, text: String): Intent? {
         val value = text.trim()
@@ -98,13 +96,7 @@ object ExternalIntents {
     }
 
     private fun search(context: Context, text: String, settings: ExternalAppSettings): Intent {
-        val template = when (settings.searchMode) {
-            ExternalAppSettings.SEARCH_CUSTOM -> settings.searchUrl
-            "baidu" -> BAIDU_SEARCH
-            "bing" -> BING_SEARCH
-            "google" -> Prefs.DEFAULT_EXTERNAL_SEARCH_URL
-            else -> null
-        }
+        val template = ExternalAppSettings.searchTemplate(settings.searchMode, settings.searchUrl)
         if (template != null) {
             ExternalAppSettings.render(template, text)?.let { return openUrl(it) }
         }

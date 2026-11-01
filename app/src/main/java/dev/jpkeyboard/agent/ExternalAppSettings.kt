@@ -25,6 +25,9 @@ data class ExternalAppSettings(
         const val MAP_CUSTOM = "custom"
 
         const val SEARCH_SYSTEM = "system"
+        const val SEARCH_BAIDU = "baidu"
+        const val SEARCH_BING = "bing"
+        const val SEARCH_GOOGLE = "google"
         const val SEARCH_CUSTOM = "custom"
 
         private const val PLACEHOLDER_TEXT = "{text}"
@@ -51,6 +54,15 @@ data class ExternalAppSettings(
         /** 翻訳に使うパッケージ。Google 翻訳以外は選べないので null */
         fun translatePackage(mode: String): String? = when (mode.trim().lowercase()) {
             TRANSLATE_GOOGLE -> "com.google.android.apps.translate"
+            else -> null
+        }
+
+        /** 検索プリセットの URL テンプレート。システム検索は URL を使わないので null */
+        fun searchTemplate(mode: String, customUrl: String): String? = when (mode.trim().lowercase()) {
+            SEARCH_BAIDU -> "https://www.baidu.com/s?wd={query}"
+            SEARCH_BING -> "https://www.bing.com/search?q={query}"
+            SEARCH_GOOGLE -> "https://www.google.com/search?q={query}"
+            SEARCH_CUSTOM -> customUrl
             else -> null
         }
     }

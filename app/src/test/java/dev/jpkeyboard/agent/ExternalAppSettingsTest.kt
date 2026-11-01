@@ -52,6 +52,31 @@ class ExternalAppSettingsTest {
     }
 
     @Test
+    fun searchPresetsMapToTemplates() {
+        assertEquals(
+            "https://www.baidu.com/s?wd={query}",
+            ExternalAppSettings.searchTemplate(ExternalAppSettings.SEARCH_BAIDU, ""),
+        )
+        assertEquals(
+            "https://www.bing.com/search?q={query}",
+            ExternalAppSettings.searchTemplate(ExternalAppSettings.SEARCH_BING, ""),
+        )
+        assertEquals(
+            "https://www.google.com/search?q={query}",
+            ExternalAppSettings.searchTemplate(ExternalAppSettings.SEARCH_GOOGLE, ""),
+        )
+        assertEquals(
+            "https://example.com/?q={query}",
+            ExternalAppSettings.searchTemplate(ExternalAppSettings.SEARCH_CUSTOM, "https://example.com/?q={query}"),
+        )
+    }
+
+    @Test
+    fun systemSearchHasNoTemplate() {
+        assertNull(ExternalAppSettings.searchTemplate(ExternalAppSettings.SEARCH_SYSTEM, "https://example.com/?q={query}"))
+    }
+
+    @Test
     fun translatePackageMapsGoogleOnly() {
         assertEquals(
             "com.google.android.apps.translate",

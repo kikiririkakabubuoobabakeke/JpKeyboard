@@ -1,8 +1,8 @@
 # LFM3 tagger service
 
 > 実装状況（2026-11）: `:tagger` の bound service、AIDL、生プロンプト API、非思考プロンプト、
-> `stripThinking`、タイムアウト、IME からのタグ要求まで実装済み。
-> S25 Edge でモデル読み込み約2.1秒、タグ生成約2.0秒、エージェント約1.1秒。
+> `stripThinking`、タイムアウト、IME からのタグ要求、外部アプリ操作の意図解析まで実装済み。
+> S25 Edge でモデル読み込み約2.1秒、タグ生成約2.0秒。
 > モデルの配布方法（ダウンロード/同梱）と電池・発熱の評価は未決。
 
 LFM3-1.7B を常駐させ、zenz に渡す `topic` / `style` / `preference` を作るための設計メモ。
@@ -53,6 +53,7 @@ interface ITaggerService {
     void preload();
     boolean isReady();
     void analyze(int requestId, String leftContext, String reading, ITaggerCallback callback);
+    void intent(int requestId, String command, ITaggerCallback callback);
     void cancel(int requestId);
 }
 
@@ -67,6 +68,8 @@ oneway interface ITaggerCallback {
 
 - `analyze` は非同期。サービス側で最新リクエストだけを処理し、古いものは捨てる。
 - IME 側は 800ms〜1.2s でタイムアウトし、タグなしで進む。
+- `intent` は自然文を外部アプリ操作の JSON に変換する。文章の生成・要約・推敲はしない。
+  固定アクション（翻訳・地図・検索など）は `intent` を使わず、モデルなしで動く。
 - Binder の生死は `DeathRecipient` で監視し、死んだら unbind / 再bind。
 
 ## ライフサイクル
