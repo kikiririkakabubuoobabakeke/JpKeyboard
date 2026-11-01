@@ -174,18 +174,6 @@
             app:summary="入力中に自動で漢字かな交じり文にする。スペースで候補、Enterで確定"
             app:defaultValue="true" />
         <SwitchPreferenceCompat
-            app:key="prediction"
-            app:title="予測変換"
-            app:summary="打ちかけの語の続き（例：きょうはいいてん → 今日はいい天気）を候補の先頭に2つまで出す"
-            app:defaultValue="true" />
-        <ListPreference
-            app:key="predict_model"
-            app:title="予測変換のモデル"
-            app:entries="@array/predict_model_labels"
-            app:entryValues="@array/predict_model_values"
-            app:defaultValue="PREDICT"
-            app:useSimpleSummaryProvider="true" />
-        <SwitchPreferenceCompat
             app:key="typo_correction"
             app:title="打ち間違いを直した候補も出す"
             app:summary="濁点・半濁点・小さい文字の付け忘れを直す（辞書が必要）。オフにすると打ったとおりにだけ変換する"

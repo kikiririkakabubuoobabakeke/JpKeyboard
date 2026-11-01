@@ -25,41 +25,11 @@ internal object NativeConverter {
     ): FloatArray?
 
     /**
-     * 打ちかけの読みの続きを予想した読み（カタカナ）。予想できなければ空文字列、失敗・打ち切りなら null。
-     * firstOptions を渡すと、続きの書き出しをそのどれか（打ちかけのローマ字から入りうるかな）に限る。
-     * confidenceOut[i] に、続きの i 文字目を選んだときの確率が入る（語の切れ目の直後で下がる）
-     */
-    external fun predictReading(
-        handle: Long, profile: String, left: String, right: String, reading: String,
-        firstOptions: Array<String>, maxChars: Int, confidenceOut: FloatArray?,
-    ): String?
-
-    /**
-     * 語の残りの候補（予測変換の語まで専用のモデルで使う）。1文字目で枝分かれさせて、それぞれ語の終わりまで書いたものを
-     * 確率の高い順に最大 nWords 個（カタカナ）。scoresOut に対数確率、endProbOut[0] に「打った読みのままで語が終わる確率」
-     */
-    external fun predictWords(
-        handle: Long, profile: String, left: String, right: String, reading: String,
-        firstOptions: Array<String>, nWords: Int, maxChars: Int, scoresOut: FloatArray, endProbOut: FloatArray,
-    ): Array<String>?
-
-    /**
-     * hint（すでにある変換結果）を下書きにして reading を変換する。下書きと合っている部分はまとめて確かめるので速い。
-     * 予測変換で、伸ばした読みを変換するときに使う。失敗・打ち切りなら null
-     */
-    external fun convertWithHint(
-        handle: Long, profile: String, left: String, right: String, reading: String, hint: String, maxTokens: Int,
-    ): String?
-
-    /**
-     * 予測変換をどこまで出すか。reading を辞書で区切り、from 文字目（打ち終えた位置）を含む語の終わり（文字数）を返す。
+     * reading を辞書で区切り、from 文字目（打ち終えた位置）を含む語の終わり（文字数）を返す。
      * 打った読みですでに語が完結していれば from。cuts（zenz が次の文字を決めかねた位置）と、その位置の確率 cutConfidence を
      * 渡すと、辞書で見て不自然でなければそこで止める（「りょうり｜にん」→「料理」）
      */
     external fun dictWordEnd(handle: Long, reading: String, from: Int, cuts: IntArray, cutConfidence: FloatArray): Int
-
-    /** reading を辞書で区切ったときの、最後の文節の手前の切れ目（文字数）。なければ 0 */
-    external fun dictLastClauseEnd(handle: Long, reading: String): Int
 
     /** reading を辞書で区切ったときの、最初の文節の終わり（文字数）。切れ目がなければ 0 */
     external fun dictFirstClauseEnd(handle: Long, reading: String): Int

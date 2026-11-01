@@ -72,8 +72,8 @@ curl -s "https://android.googlesource.com/platform/packages/inputmethods/LatinIM
 python tools/pack_english_words.py en_US_wordlist.combined.gz models/en-words.txt
 ```
 
-予測変換の1つ目（語まで）には、zenz-v3.1-small を語の残りの予測用に学習させたモデル `models/zenz-word-small-Q5_K_M.gguf`（CC BY-SA 4.0）を使う。
-作り方と評価は `tools/predict-train/README.md`。置かなければ、small に続きを書かせて辞書と確信度で区切る方法になる。
+日本語の予測変換は撤去した（ライブ変換に一本化）。研究用の `tools/predict-train/` は残しているが、アプリでは使わない。
+予測用のモデル（`zenz-word-small` / `zenz-v2.5-medium`）は `JpKeyboard-research-models/` に移し、APK には含めない。
 
 ## 変換の中核（C++）
 

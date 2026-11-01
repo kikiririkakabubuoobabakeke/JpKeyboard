@@ -40,7 +40,6 @@ class CandidateBar(
     private val d = resources.displayMetrics.density
     private val textColor = context.getColor(R.color.key_text)
     private val dividerColor = context.getColor(R.color.candidate_divider)
-    private val predictionColor = context.getColor(R.color.candidate_prediction)
     /** 左端に残す余白。選択中の枠線が画面端に張り付かないようにする */
     private val leftGutter = (8 * d).toInt()
     /** 候補の文字の左右に取る余白。枠線と文字が近づかないようにする */
@@ -87,11 +86,9 @@ class CandidateBar(
     var holdMs: Long = 300
 
     /**
-     * 出している中身。予測変換（predictions）は変換候補（candidates）の前に色を変えて並べる。
-     * english なら、入力中でないときの英単語の予測（押すと onSuggestion）
+     * 出している中身。english なら、入力中でないときの英単語の予測（押すと onSuggestion）。
      */
     private data class Shown(
-        val predictions: List<String>,
         val candidates: List<String>,
         val english: Boolean = false,
         val selected: Int = 0,
@@ -102,7 +99,7 @@ class CandidateBar(
     private var composing = false
     /** 英単語の予測。入力中でないときに、ツールバーの代わりに出す */
     private var suggestions: List<String> = emptyList()
-    private var shown = Shown(emptyList(), emptyList())
+    private var shown = Shown(emptyList())
     /** 変換候補のセル。選択中の候補を左端までスクロールするのに使う */
     private val candidateViews = ArrayList<View>()
     private var scrollAnimator: ObjectAnimator? = null
@@ -151,7 +148,7 @@ class CandidateBar(
     ) {
         removeCallbacks(applyPending)
         pendingRerank = null
-        show(Shown(emptyList(), candidates, english, selected, hint))
+        show(Shown(candidates, english, selected, hint))
     }
 
     /**
@@ -159,11 +156,10 @@ class CandidateBar(
      */
     fun setReranked(
         candidates: List<String>,
-        predictions: List<String> = emptyList(),
         selected: Int = 0,
         hint: String? = null,
     ) {
-        val next = Shown(predictions, candidates, selected = selected, hint = hint)
+        val next = Shown(candidates, selected = selected, hint = hint)
         if (next == shown) return
         pendingRerank = next
         applyRerank(next)
@@ -213,7 +209,7 @@ class CandidateBar(
     }
 
     private fun updateVisibility() {
-        val hasCandidates = shown.candidates.isNotEmpty() || shown.predictions.isNotEmpty() || shown.hint != null
+        val hasCandidates = shown.candidates.isNotEmpty() || shown.hint != null
         val list = if (composing) hasCandidates else suggestions.isNotEmpty()
         scroll.visibility = if (list) View.VISIBLE else View.GONE
         toolbar.visibility = if (list) View.GONE else View.VISIBLE
@@ -259,24 +255,6 @@ class CandidateBar(
         shownAt = SystemClock.uptimeMillis()
         list.removeAllViews()
         candidateViews.clear()
-        for (p in next.predictions) {
-            if (list.childCount > 0) list.addView(divider())
-            // 予測が長くても変換候補の1位（空白キーで確定するもの）が見えるよう、予測の幅は抑える。
-            // 収まらない予測は省略せず、欄の中で文字を横に流して全体を読めるようにする
-            list.addView(textCell(p, bold = false, func = false, color = predictionColor) { onCandidate(p) }.apply {
-                (this as TextView).apply {
-                    isSingleLine = true
-                    ellipsize = android.text.TextUtils.TruncateAt.MARQUEE
-                    marqueeRepeatLimit = -1
-                    setHorizontallyScrolling(true)
-                    // 流れるのは選ばれている（selected の）ときだけ。押せることに変わりはない
-                    isSelected = true
-                    // 予測全体で候補欄の6割まで（2つなら3割ずつ、1つなら6割）
-                    maxWidth = (scroll.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels / 2) * 6 / 10 /
-                        next.predictions.size
-                }
-            })
-        }
         next.candidates.forEachIndexed { i, c ->
             if (list.childCount > 0) list.addView(divider())
             val cell = if (next.english) {
@@ -292,7 +270,7 @@ class CandidateBar(
             list.addView(cell)
             candidateViews += cell
         }
-        if (next.candidates.isEmpty() && next.predictions.isEmpty() && next.hint != null) {
+        if (next.candidates.isEmpty() && next.hint != null) {
             list.addView(hintCell(next.hint))
         }
         updateVisibility()

@@ -7,16 +7,6 @@ package dev.jpkeyboard.engine
 enum class ZenzModel(val assetName: String, val kvF32: Boolean = false, val nCtx: Int = 0) {
     XSMALL("zenz-v3.2-xsmall-Q5_K_M.gguf"),
     SMALL("zenz-v3.2-small-Q5_K_M.gguf"),
-    /**
-     * 予測変換の「語まで」専用。zenz-v3.1-small を「打ちかけの読み → その語の残り」に学習させたもの
-     * （tools/predict-train。語を打ち終えていれば何も書かずに終わる）。変換には使わない
-     */
-    PREDICT("zenz-word-small-Q5_K_M.gguf"),
-    /**
-     * 予測変換を試すための zenz-v2.5-medium（310M、学習前）。語の終わりで止まらないので、辞書で区切って使う。
-     * 2層目の K が大きく f16 の KV キャッシュだと NaN になるので f32 にする。予測にしか使わないので文脈長は短くしてメモリを抑える
-     */
-    MEDIUM("zenz-v2.5-medium-Q5_K_M.gguf", kvF32 = true, nCtx = 256),
 }
 
 /** 打つたびにすぐ出す候補（下書き）を、何で作るか */

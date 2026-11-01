@@ -113,18 +113,11 @@ class Prefs(context: Context) {
     /** 辞書だけで変換した候補も確かめ直しに足すか */
     val useDictionary: Boolean get() = sp.getBoolean(USE_DICTIONARY, true)
 
-    /** 予測変換のモデル（ZenzModel の名前。PREDICT か MEDIUM） */
-    val predictModel: ZenzModel
-        get() = if (sp.getString(PREDICT_MODEL, null) == ZenzModel.MEDIUM.name) ZenzModel.MEDIUM else ZenzModel.PREDICT
-
     /** 英字入力で、打ちかけの英単語の続きを候補バーに出すか */
     val englishPrediction: Boolean get() = sp.getBoolean(ENGLISH_PREDICTION, true)
 
     /** 入力中の読みをその場で漢字かな交じり文にする */
     val liveConversion: Boolean get() = sp.getBoolean(LIVE_CONVERSION, true)
-
-    /** 予測変換（打ちかけの読みの続きを予想した候補）を出すか */
-    val prediction: Boolean get() = sp.getBoolean(PREDICTION, true)
 
     /** 打ち間違い（濁点・半濁点・小書きの付け忘れ）を直した候補も出すか */
     val typoCorrection: Boolean get() = sp.getBoolean(TYPO_CORRECTION, true)
@@ -194,9 +187,7 @@ class Prefs(context: Context) {
         const val USER_WORDS = "user_words"
         const val TYPO_CORRECTION = "typo_correction"
         const val LIVE_CONVERSION = "live_conversion"
-        const val PREDICTION = "prediction"
         const val ENGLISH_PREDICTION = "english_prediction"
-        const val PREDICT_MODEL = "predict_model"
         const val RERANK_DELAY = "rerank_delay_ms"
         const val CANDIDATE_HOLD = "candidate_hold_ms"
         const val CONTEXT_EXCLUDED = "context_excluded_packages"

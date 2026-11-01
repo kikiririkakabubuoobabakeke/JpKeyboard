@@ -33,14 +33,6 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
     }
 
     private fun runBenchmarkIfRequested(intent: android.content.Intent) {
-        // 予測変換のモデルの速さを比べる（--es bench_predict_model <アプリの files に置いた GGUF の名前>）
-        intent.getStringExtra("bench_predict_model")?.let { name ->
-            dev.jpkeyboard.engine.Benchmark.runPredict(
-                applicationContext, java.io.File(filesDir, name),
-                intent.getStringExtra("bench_threads")?.trim()?.toIntOrNull() ?: 6,
-            )
-            return
-        }
         if (intent.getBooleanExtra("bench", false)) {
             dev.jpkeyboard.engine.Benchmark.run(
                 applicationContext, intent.getStringExtra("bench_env"), intent.getBooleanExtra("bench_gpu_only", false),

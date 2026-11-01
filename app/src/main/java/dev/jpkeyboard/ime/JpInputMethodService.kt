@@ -52,8 +52,6 @@ class JpInputMethodService : InputMethodService() {
     private var expanded = false
     /** いま出している候補（変換一覧にも使う） */
     private var currentCandidates: List<String> = emptyList()
-    /** いま出している予測変換（候補の前に出す） */
-    private var currentPredictions: List<String> = emptyList()
     /** ライブ変換で表示している surface。null ならかなのまま */
     private var liveSurface: String? = null
     /** liveSurface が対応している読み */
@@ -213,8 +211,6 @@ class JpInputMethodService : InputMethodService() {
         engine.useDictionary = prefs.useDictionary
         engine.userWords = prefs.userWords
         engine.typoCorrection = prefs.typoCorrection
-        engine.prediction = prefs.prediction
-        engine.predictModel = prefs.predictModel
     }
 
     /** 英字入力で、入力欄が文頭の大文字を求めていれば Shift を入れる */
@@ -304,15 +300,8 @@ class JpInputMethodService : InputMethodService() {
     }
 
     /** 表示の中で、いま確定対象にしている最初の文節の長さ（文字数） */
-    private fun liveFocusLength(display: String): Int {
-        val surface = liveSurface ?: return 0
-        if (surface.isEmpty()) return 0
-        // 仮表示はモデルの出力なので、辞書候補と長音の表記などが微妙に違うことがある。
-        // 確定対象は読みの先頭文節なので、仮表示のときはその文字数ぶんを強調する
-        if (liveProvisional != null) return surface.length.coerceAtMost(display.length)
-        if (!display.startsWith(surface)) return 0
-        return surface.length
-    }
+    private fun liveFocusLength(display: String): Int =
+        LiveText.focusLength(display, liveSurface, liveProvisional != null)
 
     /** 最初の文節の候補をセットする。文全体の仮表示とは別に持つ */
     private fun applyLivePrefix(reading: String, candidates: List<String>) {
@@ -590,9 +579,9 @@ class JpInputMethodService : InputMethodService() {
             CandidatePanel.Item(reading, "ひらがな"),
             CandidatePanel.Item(CharForms.toHalfWidthAlnum(romaji), "英数"),
             CandidatePanel.Item(CharForms.toFullWidthAlnum(romaji), "全角英数"),
-        ).filter { it.text !in currentCandidates && it.text !in currentPredictions }.distinctBy { it.text }
+        ).filter { it.text !in currentCandidates }.distinctBy { it.text }
         candidatePanel?.setItems(
-            currentPredictions.map { CandidatePanel.Item(it, "予測") } + currentCandidates.map { CandidatePanel.Item(it) } + forms,
+            currentCandidates.map { CandidatePanel.Item(it) } + forms,
         )
     }
 
@@ -805,7 +794,6 @@ class JpInputMethodService : InputMethodService() {
         // 走っている推論は、結果がもう使えないのですぐ打ち切る
         if (composer.hasPending && activeRange() == null) {
             engine.cancel()
-            requestPendingPrediction()
             return
         }
         // 範囲を変えた直後に前の範囲の候補で確定してしまわないよう、新しい候補が出るまでは読みだけにする
@@ -817,26 +805,6 @@ class JpInputMethodService : InputMethodService() {
             }
         }
         requestCandidates()
-    }
-
-    /**
-     * 打ちかけのローマ字があるとき（「りょうr」）、入りうるかなで続きを予想した予測変換を出す（「料理」）。
-     * 変換候補は前の打鍵のもの（「りょう」の変換）のまま、予測だけを先頭に足す
-     */
-    private fun requestPendingPrediction() {
-        // ライブ変換では、打ちかけのローマ字は surface の後ろにそのまま出す
-        if (prefs.liveConversion) return
-        if (!prefs.prediction || field?.isSecret == true || !engine.isReady) return
-        val options = composer.pendingOptions()
-        val kana = composer.readingPrefix(composer.kanaLength)
-        if (options.isEmpty() || kana.isEmpty()) return
-        val shownFor = composer.display
-        val candidates = currentCandidates
-        val (left, right) = conversionContext()
-        engine.requestPendingPrediction(kana, options, left, right, candidates) { predictions ->
-            if (composer.display != shownFor || activeRange() != null) return@requestPendingPrediction
-            showCandidates(currentCandidates, reranked = true, predictions = predictions)
-        }
     }
 
     /** 入力欄の入力中の文字を書き直す。範囲を決めていれば、その部分に色を付けてカーソルを範囲の終わりに置く */
@@ -887,22 +855,24 @@ class JpInputMethodService : InputMethodService() {
         Log.d(LOG_CONTEXT, "live request full=${composer.kana.length} clause=$clauseEnd prefix=${prefixReading.length} candidates=${prefixCandidates.size}")
         val hasVerifier = prefs.engineConfig.verifier != null
         // 範囲を決めて変換しているときは、後ろにまだ読みが続いているので予測は出さない
-        engine.request(reading, left, right, branches, predict = activeRange() == null) { result ->
+        engine.request(reading, left, right, branches) { result ->
             if (composer.isEmpty || result.reading != targetReading()) return@request
             // ライブ表示は、下書きではなく確かめ直した結果だけを使う（途中で2回書き換えない）
             if (live && !result.reranked && hasVerifier) return@request
             Log.d(LOG_CONTEXT, "live result ${SystemClock.elapsedRealtime() - requestedAt}ms reranked=${result.reranked} full=${composer.kana.length} prefix=${prefixReading.length}")
             // すでに出している文節のほうが長いなら、短い候補に戻さない（打鍵のたびにちらつかないように）
-            val keepPrevious = live && liveReading.isNotEmpty() &&
-                liveReading.length < composer.kanaLength &&
-                composer.kana.startsWith(liveReading) &&
-                prefixReading.length <= liveReading.length &&
-                liveCandidates.isNotEmpty()
+            val keepPrevious = live && LiveText.shouldKeepPrevious(
+                liveReading = liveReading,
+                kana = composer.kana,
+                kanaLength = composer.kanaLength,
+                prefixReading = prefixReading,
+                hasLiveCandidates = liveCandidates.isNotEmpty(),
+            )
             if (prefixCandidates.isNotEmpty() && !keepPrevious) applyLivePrefix(prefixReading, prefixCandidates)
             // 文全体の1位は、確定せず「仮表示」に使う。
             // モデルが勝手に足した末尾の句読点（「こんにちは。」の「。」）は、入力していなければ外す
             if (live && !liveManualSelection && result.candidates.isNotEmpty()) {
-                liveProvisional = liveProvisionalFor(result.candidates, result.reading)
+                liveProvisional = LiveText.provisional(result.candidates, result.reading)
                 liveProvisionalReading = result.reading
             }
             val livePrefix = when {
@@ -912,7 +882,7 @@ class JpInputMethodService : InputMethodService() {
             }
             // ライブ中は、モデルが足した末尾の句読点を候補からも外す
             val fullCandidates = if (live) {
-                result.candidates.map { stripUnrequestedPunctuation(it, result.reading) }.distinct()
+                result.candidates.map { LiveText.stripUnrequestedPunctuation(it, result.reading) }.distinct()
             } else {
                 result.candidates
             }
@@ -963,14 +933,12 @@ class JpInputMethodService : InputMethodService() {
     private fun showCandidates(
         list: List<String>,
         reranked: Boolean,
-        predictions: List<String> = emptyList(),
         selected: Int = 0,
         hint: String? = null,
     ) {
         currentCandidates = list
-        currentPredictions = predictions
         if (reranked) {
-            candidateBar?.setReranked(list, predictions, selected, hint)
+            candidateBar?.setReranked(list, selected, hint)
         } else {
             candidateBar?.setCandidates(list, selected = selected, hint = hint)
         }
@@ -980,25 +948,6 @@ class JpInputMethodService : InputMethodService() {
     /** 読みそのものが候補になければ最後に足す */
     private fun withReading(candidates: List<String>, reading: String): List<String> =
         if (reading in candidates) candidates else candidates + reading
-
-    /**
-     * ライブ変換の仮表示に使う候補。入力していない末尾の句読点は、モデルが足していても外す。
-     * 入力が「こんにちは」なのに「こんにちは。」と表示されるのを防ぐ。
-     */
-    private fun liveProvisionalFor(candidates: List<String>, reading: String): String? {
-        for (c in candidates) {
-            if (stripUnrequestedPunctuation(c, reading) == c) return c
-        }
-        return candidates.firstOrNull()?.let { stripUnrequestedPunctuation(it, reading) }
-    }
-
-    private fun stripUnrequestedPunctuation(candidate: String, reading: String): String {
-        val marks = "。、！？!?.,"
-        val candidateMarks = candidate.takeLastWhile { it in marks }
-        if (candidateMarks.isEmpty()) return candidate
-        val keep = reading.takeLastWhile { it in marks }.length.coerceAtMost(candidateMarks.length)
-        return candidate.dropLast(candidateMarks.length - keep)
-    }
 
     private fun performEnter() {
         val info = currentInputEditorInfo

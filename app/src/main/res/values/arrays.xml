@@ -1,15 +1,4 @@
 <resources>
-    <!-- engine/EngineConfig.kt と同じ並び -->
-    <!-- engine/EngineConfig.kt の ZenzModel の名前 -->
-    <string-array name="predict_model_labels">
-        <item>学習した small（語で止まる・軽い）</item>
-        <item>v2.5-medium（学習前・重い・お試し）</item>
-    </string-array>
-    <string-array name="predict_model_values">
-        <item>PREDICT</item>
-        <item>MEDIUM</item>
-    </string-array>
-
     <!-- engine/EngineConfig.kt の Preset と同じ並び -->
     <string-array name="engine_config_labels">
         <item>標準（xsmall の下書き → small で確かめ直し）</item>

@@ -10,6 +10,4 @@
     <color name="key_enter">#FF3D7BE8</color>
     <color name="key_enter_text">#FFFFFFFF</color>
     <color name="balloon_selected">#FF2F5FB3</color>
-    <!-- 予測変換の候補の文字 -->
-    <color name="candidate_prediction">#FF7FA8F5</color>
 </resources>
