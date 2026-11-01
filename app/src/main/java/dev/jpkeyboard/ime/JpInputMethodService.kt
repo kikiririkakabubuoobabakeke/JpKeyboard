@@ -19,7 +19,6 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import dev.jpkeyboard.agent.ExternalAction
 import dev.jpkeyboard.agent.ExternalActionDetector
 import dev.jpkeyboard.agent.ExternalIntents
@@ -681,18 +680,15 @@ class JpInputMethodService : InputMethodService() {
     private fun runExternalAction(action: ExternalAction) {
         val panel = agentPanel ?: return
         if (panel.visibility != View.VISIBLE) return
+        pendingIntent = null
         val intent = ExternalIntents.build(this, action, agentTarget)
         if (intent == null) {
             panel.showError("この操作に必要な情報が見つかりません。")
             return
         }
         if (ExternalIntents.needsConfirmation(action)) {
-            MaterialAlertDialogBuilder(this)
-                .setTitle(action.label)
-                .setMessage(agentTarget.take(300))
-                .setPositiveButton("開く") { _, _ -> launchExternal(intent) }
-                .setNegativeButton("キャンセル", null)
-                .show()
+            pendingIntent = intent
+            panel.showPreview("${action.label}を実行しますか？")
         } else {
             launchExternal(intent)
         }

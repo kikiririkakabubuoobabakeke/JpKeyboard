@@ -20,6 +20,11 @@ class ImeProbeActivity : Activity() {
             gravity = Gravity.TOP or Gravity.START
             minLines = 3
             setPadding(24, 24, 24, 24)
+            // adb から日本語を流し込むためのデバッグ用
+            intent.getStringExtra("text")?.let {
+                setText(it)
+                setSelection(it.length)
+            }
         }
         setContentView(
             LinearLayout(this).apply {
