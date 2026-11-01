@@ -10,11 +10,12 @@ import android.widget.FrameLayout
 import androidx.preference.Preference
 import androidx.preference.PreferenceCategory
 import androidx.preference.PreferenceFragmentCompat
+import androidx.preference.PreferenceScreen
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import dev.jpkeyboard.BuildConfig
 import dev.jpkeyboard.R
 
-class SettingsFragment : PreferenceFragmentCompat() {
+class SettingsFragment : PreferenceFragmentCompat(), PreferenceFragmentCompat.OnPreferenceStartScreenCallback {
 
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         preferenceManager.sharedPreferencesName = Prefs.NAME
@@ -62,6 +63,20 @@ class SettingsFragment : PreferenceFragmentCompat() {
         }
         val verifier = findPreference<androidx.preference.ListPreference>(Prefs.ENGINE_VERIFIER)?.value
         findPreference<Preference>(Prefs.ENGINE_REWRITER)?.isEnabled = verifier != Prefs.NONE
+    }
+
+    /** 入れ子の設定画面（「詳細」）を開く */
+    override fun onPreferenceStartScreen(caller: PreferenceFragmentCompat, pref: PreferenceScreen): Boolean {
+        val fragment = SettingsFragment().apply {
+            arguments = Bundle().apply {
+                putString(PreferenceFragmentCompat.ARG_PREFERENCE_ROOT, pref.key)
+            }
+        }
+        parentFragmentManager.beginTransaction()
+            .replace(R.id.container, fragment)
+            .addToBackStack(pref.title?.toString())
+            .commit()
+        return true
     }
 
     override fun onResume() {
