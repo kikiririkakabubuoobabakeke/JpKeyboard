@@ -59,6 +59,19 @@ class AgentPromptTest {
     }
 
     @Test
+    fun outputGuardAcceptsPoliteRewrite() {
+        val target = "明日の会議、行けません。"
+        org.junit.Assert.assertEquals(56, AgentPrompt.maxOutputChars(target.length))
+        org.junit.Assert.assertFalse(AgentPrompt.outputTooLong("明日の会議には参加できません。", target))
+    }
+
+    @Test
+    fun outputGuardRejectsRambling() {
+        val target = "明日の会議、行けません。"
+        org.junit.Assert.assertTrue(AgentPrompt.outputTooLong("あ".repeat(200), target))
+    }
+
+    @Test
     fun acceptsNormalParagraph() {
         val text = "明日の会議には参加できません。代わりに資料を送りますので、ご確認ください。"
         org.junit.Assert.assertFalse(AgentPrompt.looksRepetitive(text))

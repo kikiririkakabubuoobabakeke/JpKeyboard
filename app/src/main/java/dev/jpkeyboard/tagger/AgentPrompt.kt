@@ -92,6 +92,13 @@ object AgentPrompt {
         return false
     }
 
+    /** 対象の長さに対する出力上限 */
+    fun maxOutputChars(targetLength: Int): Int = (targetLength * 3 + 20).coerceIn(40, MAX_OUTPUT_CHARS)
+
+    /** 置換に使えない出力か。長すぎる、または同じ語句のループ */
+    fun outputTooLong(text: String, target: String): Boolean =
+        text.length > maxOutputChars(target.length) || looksRepetitive(text)
+
     private fun afterLastMarker(text: String, vararg markers: String): String {
         var index = -1
         var length = 0

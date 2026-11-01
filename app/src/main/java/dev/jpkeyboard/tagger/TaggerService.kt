@@ -179,8 +179,8 @@ class TaggerService : Service() {
         }
         val rewritten = AgentPrompt.cleanOutput(raw)
         val ms = SystemClock.elapsedRealtime() - started
-        val maxOutput = (text.length * 3 + 20).coerceIn(40, AgentPrompt.MAX_OUTPUT_CHARS)
-        if (rewritten.length > maxOutput || AgentPrompt.looksRepetitive(rewritten)) {
+        val maxOutput = AgentPrompt.maxOutputChars(text.length)
+        if (AgentPrompt.outputTooLong(rewritten, text)) {
             Log.d(TAG, "agent rejected ${ms}ms len=${rewritten.length} max=$maxOutput")
             error(callback, requestId, "invalid output")
             return
