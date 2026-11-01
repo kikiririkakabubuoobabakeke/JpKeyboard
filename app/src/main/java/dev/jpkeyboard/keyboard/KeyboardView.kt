@@ -27,27 +27,28 @@ class KeyboardView(
 
     enum class Mode { KANA, ALPHA }
 
+    // 表示に関わる値は、変わったときだけ描き直す（打つたびに同じ値が入る）
     var mode: Mode = Mode.KANA
-        set(value) { field = value; invalidate() }
+        set(value) { if (field != value) { field = value; invalidate() } }
     var shifted: Boolean = false
-        set(value) { field = value; invalidate() }
+        set(value) { if (field != value) { field = value; invalidate() } }
     /** Shift の2回押しで大文字を固定 */
     var capsLock: Boolean = false
-        set(value) { field = value; invalidate() }
+        set(value) { if (field != value) { field = value; invalidate() } }
 
     /** 入力中（変換中）なら、空白キーの表示を「変換」にする */
     var converting: Boolean = false
-        set(value) { field = value; invalidate() }
+        set(value) { if (field != value) { field = value; invalidate() } }
     var enterLabel: String = "改行"
-        set(value) { field = value; invalidate() }
+        set(value) { if (field != value) { field = value; invalidate() } }
 
     /** 1段の高さ（px）。設定で変えられるようにする。 */
     var rowHeightPx: Int = dp(52f).toInt()
-        set(value) { field = value; requestLayout() }
+        set(value) { if (field != value) { field = value; requestLayout() } }
 
     /** フリックの割り当て */
     var flickMap: FlickMap = FlickMap.DEFAULT
-        set(value) { field = value; invalidate() }
+        set(value) { if (field !== value) { field = value; invalidate() } }
 
     /** これ以上指が動いたらフリックとみなす距離（px）。速く打つと意図しないフリックが起きやすいので調整できるようにする */
     var flickThresholdPx: Float = dp(24f)
@@ -65,7 +66,7 @@ class KeyboardView(
     var spaceCursor = true
     /** キーの文字の大きさ（1.0 が標準） */
     var textScale = 1f
-        set(value) { field = value; invalidate() }
+        set(value) { if (field != value) { field = value; invalidate() } }
 
     private val audio = context.getSystemService(AudioManager::class.java)
 

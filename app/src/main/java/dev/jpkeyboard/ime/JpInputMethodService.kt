@@ -25,17 +25,18 @@ import dev.jpkeyboard.agent.ExternalIntents
 import dev.jpkeyboard.agent.IntentCall
 import dev.jpkeyboard.context.BrowserPackages
 import dev.jpkeyboard.context.FieldInfo
+import dev.jpkeyboard.context.FieldKind
 import dev.jpkeyboard.context.InputContextTracker
 import dev.jpkeyboard.context.toFieldInfo
 import dev.jpkeyboard.engine.ConversionEngine
 import dev.jpkeyboard.input.CharForms
 import dev.jpkeyboard.input.Composer
 import dev.jpkeyboard.input.EnglishWords
+import dev.jpkeyboard.input.SymbolReadings
 import dev.jpkeyboard.keyboard.CandidateBar
 import dev.jpkeyboard.keyboard.CandidatePanel
 import dev.jpkeyboard.keyboard.AgentPanel
 import dev.jpkeyboard.keyboard.FlickDirection
-import dev.jpkeyboard.keyboard.FlickMap
 import dev.jpkeyboard.keyboard.KeyAction
 import dev.jpkeyboard.keyboard.KeyboardView
 import dev.jpkeyboard.keyboard.SymbolPanel
@@ -65,7 +66,19 @@ class JpInputMethodService : InputMethodService() {
     /** タグ要求の世代。新しい要求が始まったら、古い結果は使わない */
     private var taggerSerial = 0
     private var taggerRequestedAt = 0L
+    /** 走っているタグ要求。打鍵が来たら止める（LFM3 が CPU を使い続けると、変換が何秒も遅れる） */
+    private var taggerRequestId: Int? = null
     private val taggerRunnable = Runnable { requestTaggerTags() }
+    /**
+     * キーボードを閉じたまましばらくたったら、LFM3（約1.1GB）を読み込んでいるタガーを止めてメモリを返す（設定で常駐させていなければ）。
+     * 次にキーボードを出したときに裏で読み込み直す（読み込みが終わるまでは、タグなしで変換する）
+     */
+    private val taggerIdleStop = Runnable {
+        if (tagger.isBound) {
+            tagger.stop()
+            Log.d(LOG_CONTEXT, "tagger stopped (idle)")
+        }
+    }
 
     private var keyboard: KeyboardView? = null
     private var candidateBar: CandidateBar? = null
@@ -121,6 +134,22 @@ class JpInputMethodService : InputMethodService() {
     private var composingStart = -1
     /** この時刻までに届くカーソルの知らせは、自分で動かしたぶんとみなして範囲に反映しない */
     private var ownSelectionUntil = 0L
+    /**
+     * 入力中の文字の外側の文脈（左、右）。入力中は変わらないので、入力欄から読むのは入力を始めたときの1回だけにする
+     * （読むたびにアプリとの間でやり取りが起きる）。確定したり入力中の状態を捨てたりしたら読み直す
+     */
+    private var outerContext: Pair<String, String>? = null
+    /** 直前の打鍵が入力中の文字を消すものだったか。消したときは候補をすぐ確かめ直す */
+    private var deleted = false
+    /**
+     * 全角（かな）入力で Shift を使って大文字を打ったか。打ったら確定するまで英字のまま入れる
+     * （「Mac」と打ちたいのが「Mあc」にならないように）
+     */
+    private var latinRun = false
+
+    /** 文字種ボタンで切り替えて見せている文字種。null なら変換のまま。Enter で確定する */
+    private enum class FormPreview { KATAKANA, HALF_WIDTH, FULL_WIDTH }
+    private var formPreview: FormPreview? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -141,6 +170,7 @@ class JpInputMethodService : InputMethodService() {
 
     override fun onDestroy() {
         taggerHandler.removeCallbacks(taggerRunnable)
+        taggerHandler.removeCallbacks(taggerIdleStop)
         tagger.stop()
         engine.release()
         super.onDestroy()
@@ -224,11 +254,12 @@ class JpInputMethodService : InputMethodService() {
 
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        taggerHandler.removeCallbacks(taggerIdleStop)
         val kb = keyboard ?: return
         // 設定画面で変えた値を反映する。変換の構成も、変わっていれば読み込み直す
         applyPrefs()
         engine.prepare(prefs.engineConfig)
-        // モデルをダウンロードした直後でも、次にキーボードを出したときに読み込み直す
+        // モデルをダウンロードした直後や、しばらく閉じていて止めたあとでも、キーボードを出したときに読み込み直す
         if (prefs.agentEnabled && Lfm3Model.isDownloaded(this)) {
             if (!tagger.isBound) tagger.start() else tagger.preload()
         } else if (tagger.isBound) {
@@ -260,7 +291,7 @@ class JpInputMethodService : InputMethodService() {
         kb.textScale = prefs.keyTextScalePercent / 100f
         kb.flickThresholdPx = dp(prefs.flickThresholdDp).toFloat()
         kb.flickMinDurationMs = prefs.flickMinDurationMs.toLong()
-        kb.flickMap = FlickMap.parse(prefs.flickMapText)
+        kb.flickMap = prefs.flickMap
         kb.vibrate = prefs.vibrate
         kb.sound = prefs.sound
         kb.previewEnabled = prefs.keyPreview
@@ -297,6 +328,12 @@ class JpInputMethodService : InputMethodService() {
         kb.shifted = caps != 0
     }
 
+    override fun onFinishInputView(finishingInput: Boolean) {
+        super.onFinishInputView(finishingInput)
+        taggerHandler.removeCallbacks(taggerIdleStop)
+        if (!prefs.agentResident) taggerHandler.postDelayed(taggerIdleStop, TAGGER_IDLE_STOP_MS)
+    }
+
     override fun onFinishInput() {
         super.onFinishInput()
         taggerHandler.removeCallbacks(taggerRunnable)
@@ -324,11 +361,7 @@ class JpInputMethodService : InputMethodService() {
             updateEnglishSuggestions()
             return
         }
-        val length = if (prefs.liveConversion && liveSurface != null && activeRange() == null) {
-            liveDisplay().length
-        } else {
-            composer.display.length
-        }
+        val length = shownComposingText().length
         var start = candidatesStart
         if (start < 0 && composingStart >= 0 && newSelStart >= composingStart && newSelEnd <= composingStart + length) {
             // 入力中の文字の中をタップしただけで入力中の状態を解く入力欄がある。同じ場所を入力中に戻す
@@ -349,7 +382,7 @@ class JpInputMethodService : InputMethodService() {
         // 自分で書き換えた直後の知らせと、書き換える前の長さのままの古い知らせは使わない
         // ライブ表示中は、漢字の位置をかなの位置に対応付けられないので範囲選択に使わない
         val liveShown = prefs.liveConversion && liveSurface != null && activeRange() == null
-        if (!liveShown && SystemClock.uptimeMillis() >= ownSelectionUntil && end - start == length) {
+        if (!liveShown && formPreview == null && SystemClock.uptimeMillis() >= ownSelectionUntil && end - start == length) {
             setRange(newSelEnd - start)
         }
     }
@@ -359,6 +392,9 @@ class JpInputMethodService : InputMethodService() {
         rangeEnd = null
         composingStart = -1
         candidateReading = ""
+        outerContext = null
+        latinRun = false
+        formPreview = null
         clearLive()
     }
 
@@ -510,11 +546,20 @@ class JpInputMethodService : InputMethodService() {
 
     private fun handleKey(action: KeyAction) {
         val kb = keyboard ?: return
+        deleted = false
+        // 文字種ボタンで切り替えて見せている途中に Enter 以外を押したら、変換の表示に戻してから続ける
+        if (formPreview != null && action != KeyAction.Enter && action != KeyAction.Shift) {
+            formPreview = null
+            updateComposingText()
+        }
         when (action) {
             is KeyAction.Text -> {
                 val c = if ((kb.shifted || kb.capsLock) && action.c.isLetter()) action.c.uppercaseChar() else action.c
                 if (kb.mode == KeyboardView.Mode.ALPHA) {
                     commitText(c.toString())
+                    // カーソルの知らせ（onUpdateSelection）を待たずに予測を出し直す。Chrome などは、日本語を確定したあと
+                    // 入力をやり直すことがあり、知らせが来ないまま予測が出ないことがあった
+                    updateEnglishSuggestions()
                 } else if (c.isDigit()) {
                     rangeEnd = null
                     liveManualSelection = false
@@ -524,7 +569,8 @@ class JpInputMethodService : InputMethodService() {
                     // 続きを打ったら、範囲は解いて末尾に足す
                     rangeEnd = null
                     liveManualSelection = false
-                    composer.type(c)
+                    if (c in 'A'..'Z') latinRun = true
+                    if (latinRun) composer.typeLiteral(c.toString()) else composer.type(c)
                     refreshComposing()
                 }
                 if (kb.shifted && !kb.capsLock) kb.shifted = false
@@ -550,11 +596,13 @@ class JpInputMethodService : InputMethodService() {
                     clearLive()
                     composer.deleteCharAt(range - 1)
                     rangeEnd = (range - 1).takeIf { it > 0 }
+                    deleted = true
                     refreshComposing(resetCandidates = true)
                 } else if (!composer.isEmpty) {
                     // 削除の直後はひらがなを見せる。次の変換結果でまたライブ表示に戻る
                     clearLive()
                     composer.backspace()
+                    deleted = true
                     refreshComposing()
                 } else {
                     sendEditKey(KeyEvent.KEYCODE_DEL)
@@ -576,6 +624,11 @@ class JpInputMethodService : InputMethodService() {
                 // ライブ変換中はスペースで候補選択に入る。初回は1位を選び、2回目以降は次へ送る。
                 // 確定は Enter（選択中の文節だけ確定する）。
                 when {
+                    // Shift で英字を打っている間は、空白も英字の続きとして入れる（確定は Enter）
+                    !composer.isEmpty && latinRun -> {
+                        composer.typeLiteral(" ")
+                        refreshComposing()
+                    }
                     !composer.isEmpty && prefs.liveConversion && activeRange() == null ->
                         if (!liveManualSelection) beginLiveSelection() else nextLiveCandidate()
                     !composer.isEmpty -> commitConversion(candidateFor(targetReading()) ?: targetReading())
@@ -618,8 +671,13 @@ class JpInputMethodService : InputMethodService() {
                 )
             }
             KeyAction.Enter -> {
+                val form = formText()
                 if (composer.isEmpty) {
                     performEnter()
+                } else if (form != null) {
+                    // 文字種ボタンで選んだ文字種で確定する
+                    formPreview = null
+                    commitConversion(form)
                 } else if (prefs.liveConversion && activeRange() == null) {
                     if (!liveManualSelection) {
                         // スペースを押していないときは、仮表示をすべて正解としてまとめて確定する
@@ -977,11 +1035,39 @@ class JpInputMethodService : InputMethodService() {
         )
     }
 
+    /**
+     * 文字種ボタン。押すたびに入力中の文字の見せ方を切り替え、Enter で確定する。
+     * カナは カナ → 元、EN は 半角英数 → 全角英数 → 元 の順
+     */
     private fun commitCharForm(form: CandidateBar.CharForm) {
         if (composer.isEmpty) return
-        when (form) {
-            CandidateBar.CharForm.KATAKANA -> commitConversion(CharForms.toKatakana(targetReading()))
-            CandidateBar.CharForm.ALPHANUMERIC -> commitConversion(CharForms.toHalfWidthAlnum(targetRomaji()))
+        formPreview = when (form) {
+            CandidateBar.CharForm.KATAKANA -> if (formPreview == FormPreview.KATAKANA) null else FormPreview.KATAKANA
+            CandidateBar.CharForm.ALPHANUMERIC -> when (formPreview) {
+                FormPreview.HALF_WIDTH -> FormPreview.FULL_WIDTH
+                FormPreview.FULL_WIDTH -> null
+                else -> FormPreview.HALF_WIDTH
+            }
+        }
+        updateComposingText()
+    }
+
+    /** 文字種ボタンで選んでいる文字種にした、変換の対象の文字列。選んでいなければ null */
+    private fun formText(): String? = when (formPreview) {
+        FormPreview.KATAKANA -> CharForms.toKatakana(targetReading())
+        FormPreview.HALF_WIDTH -> CharForms.toHalfWidthAlnum(targetRomaji())
+        FormPreview.FULL_WIDTH -> CharForms.toFullWidthAlnum(targetRomaji())
+        null -> null
+    }
+
+    /** 入力欄にいま出している入力中の文字列 */
+    private fun shownComposingText(): String {
+        val form = formText()
+        val range = activeRange()
+        return when {
+            form != null -> if (range == null) form else form + composer.display.substring(range)
+            prefs.liveConversion && liveSurface != null && range == null -> liveDisplay()
+            else -> composer.display
         }
     }
 
@@ -994,7 +1080,10 @@ class JpInputMethodService : InputMethodService() {
         val words = englishWords
         val f = field
         val ic = editTarget()
-        if (words == null || ic == null || f == null || f.isSecret || f.noSuggestions || !prefs.englishPrediction ||
+        // 候補を出さないよう求める欄では出さない。ただし Chrome などのアドレスバー（URL の欄）は、自分の候補を出すために
+        // いつもこの指定をしているので、そこでは出す（辞書だけの予測で、打った語を覚えたりはしない）
+        val noSuggestions = f?.noSuggestions == true && f.kind != FieldKind.URL
+        if (words == null || ic == null || f == null || f.isSecret || noSuggestions || !prefs.englishPrediction ||
             keyboard?.mode != KeyboardView.Mode.ALPHA || !composer.isEmpty
         ) {
             bar.setSuggestions(emptyList())
@@ -1016,7 +1105,7 @@ class JpInputMethodService : InputMethodService() {
         val typed = EnglishWords.currentWord(ic.getTextBeforeCursor(MAX_ENGLISH_WORD, 0) ?: "")
         val kind = field?.kind
         val atEnd = ic.getTextAfterCursor(1, 0).isNullOrEmpty()
-        val noSpace = !atEnd || kind == dev.jpkeyboard.context.FieldKind.EMAIL || kind == dev.jpkeyboard.context.FieldKind.URL
+        val noSpace = !atEnd || kind == FieldKind.EMAIL || kind == FieldKind.URL
         val text = if (noSpace) word else "$word "
         ic.beginBatchEdit()
         if (typed.isNotEmpty()) ic.deleteSurroundingText(typed.length, 0)
@@ -1108,6 +1197,7 @@ class JpInputMethodService : InputMethodService() {
      * ただし変換結果が古い（末尾に未変換のかなやローマ字がある）ときは、確定せず表示だけ置き換える。
      */
     private fun selectCandidate(text: String) {
+        formPreview = null
         val liveNow = prefs.liveConversion && activeRange() == null && !composer.isEmpty
         if (liveNow) {
             // 辞書の文節境界を取り直す。辞書ロード前の全文結果が残っていても、全体確定しないようにする
@@ -1157,6 +1247,9 @@ class JpInputMethodService : InputMethodService() {
         }
         composer.dropPrefix(range)
         rangeEnd = null
+        // 確定した部分が左の文脈に入るので、読み直す
+        outerContext = null
+        latinRun = false
         clearLive()
         ic.beginBatchEdit()
         ic.commitText(text, 1)
@@ -1185,6 +1278,8 @@ class JpInputMethodService : InputMethodService() {
         keyboard?.converting = composing
         candidateBar?.setComposing(composing)
         if (!composing) {
+            latinRun = false
+            formPreview = null
             clearLive()
             engine.cancel()
             showCandidates(emptyList(), reranked = false)
@@ -1194,6 +1289,14 @@ class JpInputMethodService : InputMethodService() {
         val reading = targetReading()
         // パスワード欄など、または推論の準備ができていないときは、読みそのままと文字種ボタンで入力を続ける
         if (field?.isSecret == true || !engine.isReady) {
+            clearLive()
+            engine.cancel()
+            showCandidates(listOf(reading), reranked = false)
+            updateComposingText()
+            return
+        }
+        // Shift で打ち始めた英字だけのとき（「Mac」）は変換せず、そのまま確定できるようにする
+        if (latinOnly()) {
             clearLive()
             engine.cancel()
             showCandidates(listOf(reading), reranked = false)
@@ -1222,6 +1325,18 @@ class JpInputMethodService : InputMethodService() {
         val ic = editTarget() ?: return
         val range = activeRange()
         ownSelectionUntil = SystemClock.uptimeMillis() + OWN_SELECTION_MS
+        val form = formText()
+        if (form != null) {
+            // 文字種ボタンで選んだ文字種で見せる。範囲を決めていれば、その部分に色を付ける
+            val text = SpannableString(shownComposingText())
+            text.setSpan(UnderlineSpan(), 0, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            if (range != null) text.setSpan(BackgroundColorSpan(RANGE_COLOR), 0, form.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            ic.beginBatchEdit()
+            ic.setComposingText(text, 1)
+            if (range != null && composingStart >= 0) ic.setSelection(composingStart + form.length, composingStart + form.length)
+            ic.endBatchEdit()
+            return
+        }
         if (range == null) {
             val display = liveDisplay()
             val live = prefs.liveConversion && liveSurface != null && activeRange() == null
@@ -1229,10 +1344,10 @@ class JpInputMethodService : InputMethodService() {
                 ic.setComposingText(display, 1)
                 return
             }
-            // 全体に入力中の下線、いま確定対象にしている最初の文節に青い背景を付ける
+            // 全体に入力中の下線を付ける。スペースで候補を選び始めたら、確定対象の最初の文節に青い背景も付ける
             val text = SpannableString(display)
             text.setSpan(UnderlineSpan(), 0, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            val focus = liveFocusLength(display)
+            val focus = if (liveManualSelection) liveFocusLength(display) else 0
             if (focus > 0) {
                 text.setSpan(BackgroundColorSpan(RANGE_COLOR), 0, focus, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
@@ -1248,8 +1363,11 @@ class JpInputMethodService : InputMethodService() {
         ic.endBatchEdit()
     }
 
+    /** Shift で打ち始めた英字だけを入力している（かなを含まない） */
+    private fun latinOnly(): Boolean = latinRun && composer.reading.none { it in 'ぁ'..'ゖ' }
+
     private fun requestCandidates() {
-        if (composer.isEmpty || field?.isSecret == true || !engine.isReady) return
+        if (composer.isEmpty || field?.isSecret == true || !engine.isReady || latinOnly()) return
         if (composer.hasPending && activeRange() == null) return
         scheduleTagger()
         val requestedAt = SystemClock.elapsedRealtime()
@@ -1257,20 +1375,23 @@ class JpInputMethodService : InputMethodService() {
         val (left, right) = conversionContext()
         val reading = targetReading()
         val live = prefs.liveConversion && activeRange() == null
-        // 文節の切れ目がまだ分からないときは、文全体の変換候補を出さず、読みのままにする。
-        // 文全体の候補（「ニューラルネットワークは」など）を一度出してから文節候補に切り替えると、
-        // 候補がくっついたり分かれたりして見えるため。
-        val clauseEnd = if (live) engine.firstClauseEnd(composer.kana) else 0
-        val prefixReading = if (clauseEnd in 1 until composer.kanaLength) composer.readingPrefix(clauseEnd) else ""
-        val prefixCandidates = if (prefixReading.isNotEmpty()) engine.dictionaryCandidates(prefixReading, 12) else emptyList()
-        Log.d(LOG_CONTEXT, "live request full=${composer.kana.length} clause=$clauseEnd prefix=${prefixReading.length} candidates=${prefixCandidates.size}")
         val hasVerifier = prefs.engineConfig.verifier != null
-        // 範囲を決めて変換しているときは、後ろにまだ読みが続いているので予測は出さない
-        engine.request(reading, left, right, branches, tags = taggerTags) { result ->
+        // ライブ変換では、最初の文節（辞書で見た切れ目まで）の候補も一緒に求める。辞書を引くのは推論のスレッド
+        val immediate = deleted
+        deleted = false
+        engine.request(
+            reading, left, right, branches, tags = taggerTags, clauseOf = if (live) composer.kana else null, immediate = immediate,
+        ) { result ->
             if (composer.isEmpty || result.reading != targetReading()) return@request
             // ライブ表示は、下書きではなく確かめ直した結果だけを使う（途中で2回書き換えない）
             if (live && !result.reranked && hasVerifier) return@request
-            Log.d(LOG_CONTEXT, "live result ${SystemClock.elapsedRealtime() - requestedAt}ms reranked=${result.reranked} full=${composer.kana.length} prefix=${prefixReading.length}")
+            // 文節の切れ目がまだ分からないときは、文全体の変換候補を出さず、読みのままにする。
+            // 文全体の候補（「ニューラルネットワークは」など）を一度出してから文節候補に切り替えると、
+            // 候補がくっついたり分かれたりして見えるため。
+            val prefixReading = result.clause?.reading.orEmpty()
+            // 読みで出す記号（「みぎ」→「→」）も混ぜる
+            val prefixCandidates = result.clause?.candidates?.let { SymbolReadings.mixIn(it, prefixReading) }.orEmpty()
+            Log.d(LOG_CONTEXT, "live result ${SystemClock.elapsedRealtime() - requestedAt}ms reranked=${result.reranked} full=${composer.kana.length} prefix=${prefixReading.length} candidates=${prefixCandidates.size}")
             // すでに出している文節のほうが長いなら、短い候補に戻さない（打鍵のたびにちらつかないように）
             val keepPrevious = live && LiveText.shouldKeepPrevious(
                 liveReading = liveReading,
@@ -1292,11 +1413,14 @@ class JpInputMethodService : InputMethodService() {
                 else -> emptyList()
             }
             // ライブ中は、モデルが足した末尾の句読点を候補からも外す
-            val fullCandidates = if (live) {
-                result.candidates.map { LiveText.stripUnrequestedPunctuation(it, result.reading) }.distinct()
-            } else {
-                result.candidates
-            }
+            val fullCandidates = SymbolReadings.mixIn(
+                if (live) {
+                    result.candidates.map { LiveText.stripUnrequestedPunctuation(it, result.reading) }.distinct()
+                } else {
+                    result.candidates
+                },
+                result.reading,
+            )
             val candidates = when {
                 livePrefix.isNotEmpty() -> livePrefix
                 // 文節がまだ決まらないときも、変換候補は出す（出さないと変換できない）。
@@ -1321,7 +1445,9 @@ class JpInputMethodService : InputMethodService() {
                 live && livePrefix.isNotEmpty() -> if (keepPrevious) liveReading else prefixReading
                 else -> result.reading
             }
-            showCandidates(candidates, result.reranked, selected = liveIndex, hint = hint)
+            // 選んでいる候補の枠は、スペースなどで候補を選び始めてから出す
+            val selected = if (live && !liveManualSelection) CandidateBar.NO_SELECTION else liveIndex
+            showCandidates(candidates, result.reranked, selected = selected, hint = hint)
             updateComposingText()
         }
     }
@@ -1332,6 +1458,9 @@ class JpInputMethodService : InputMethodService() {
      */
     private fun scheduleTagger() {
         taggerHandler.removeCallbacks(taggerRunnable)
+        // 打ち続けているあいだはタグを作らない。作りかけなら止めて、変換に CPU を空ける
+        taggerRequestId?.let { tagger.cancel(it) }
+        taggerRequestId = null
         if (!prefs.agentEnabled || composer.isEmpty || field?.isSecret == true ||
             agentPanel?.visibility == View.VISIBLE
         ) return
@@ -1351,9 +1480,10 @@ class JpInputMethodService : InputMethodService() {
         val fieldToken = taggerFieldToken
         val serial = ++taggerSerial
         taggerRequestedAt = SystemClock.elapsedRealtime()
-        tagger.analyze(left, reading, TAGGER_TIMEOUT_MS) { tags ->
+        taggerRequestId = tagger.analyze(left, reading, TAGGER_TIMEOUT_MS) { tags ->
             // 入力欄が変わった、または新しい要求が始まったら古い結果は捨てる
             if (fieldToken != taggerFieldToken || serial != taggerSerial) return@analyze
+            taggerRequestId = null
             taggerTags = tags
             Log.d(LOG_CONTEXT, "tagger result tags=${tags != null}")
         }
@@ -1374,6 +1504,13 @@ class JpInputMethodService : InputMethodService() {
             return before.takeLast(InputContextTracker.DEFAULT_MAX_CHARS) to ""
         }
         if (!tracker.isContextEnabled) return "" to ""
+        outerContext?.let { return it }
+        val context = readConversionContext()
+        if (!composer.isEmpty) outerContext = context
+        return context
+    }
+
+    private fun readConversionContext(): Pair<String, String> {
         val ic = currentInputConnection ?: return tracker.context to ""
         val composing = if (prefs.liveConversion && liveSurface != null && activeRange() == null) {
             liveDisplay()
@@ -1467,5 +1604,7 @@ class JpInputMethodService : InputMethodService() {
         private const val TAGGER_MIN_INTERVAL_MS = 2500L
         /** タグが返らなければタグなしで変換を続ける */
         private const val TAGGER_TIMEOUT_MS = 3500L
+        /** キーボードを閉じてから、タガー（LFM3）を止めるまでの時間 */
+        private const val TAGGER_IDLE_STOP_MS = 3 * 60_000L
     }
 }

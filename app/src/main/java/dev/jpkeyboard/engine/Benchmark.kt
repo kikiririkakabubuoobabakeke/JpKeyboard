@@ -49,8 +49,10 @@ internal object Benchmark {
     private fun measure(context: Context, gpu: Boolean, threads: Int) {
         val layers = if (gpu) ConversionEngine.GPU_LAYERS else 0
         var t0 = SystemClock.elapsedRealtime()
-        val xs = NativeConverter.load(ModelFiles.ensure(context, ZenzModel.XSMALL).absolutePath, threads, 16, 1024, layers)
-        val small = NativeConverter.load(ModelFiles.ensure(context, ZenzModel.SMALL).absolutePath, threads, 16, 1024, layers)
+        val seqMax = ConversionEngine.SEQ_MAX
+        val nCtx = ConversionEngine.N_CTX
+        val xs = NativeConverter.load(ModelFiles.ensure(context, ZenzModel.XSMALL).absolutePath, threads, seqMax, nCtx, layers)
+        val small = NativeConverter.load(ModelFiles.ensure(context, ZenzModel.SMALL).absolutePath, threads, seqMax, nCtx, layers)
         Log.i(TAG, "gpu=$gpu load ${SystemClock.elapsedRealtime() - t0}ms ok=${xs != 0L && small != 0L}")
         if (xs == 0L || small == 0L) return
         val dictFile = ModelFiles.ensureDictionary(context)

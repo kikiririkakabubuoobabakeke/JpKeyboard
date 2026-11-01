@@ -164,8 +164,14 @@
         <SwitchPreferenceCompat
             app:key="agent_enabled"
             app:title="エージェントを使う"
-            app:summary="端末内の LFM3 で文章を整える。使うと約1.1GBのメモリを使うことがある。モデルは下の項目からダウンロード"
+            app:summary="端末内の LFM3 で文章を整える。読み込んでいる間は約1.4GBのメモリを使う。モデルは下の項目からダウンロード"
             app:defaultValue="true" />
+        <SwitchPreferenceCompat
+            app:key="agent_resident"
+            app:dependency="agent_enabled"
+            app:title="LFM3 を常駐させる"
+            app:summary="オンにすると、キーボードを閉じてもモデルを読み込んだままにする。オフなら閉じて3分たったら止めてメモリを返し、次にキーボードを出したときに読み込み直す（数秒。その間はタグなしで変換する）"
+            app:defaultValue="false" />
         <Preference
             app:key="agent_model"
             app:title="LFM3 モデル"

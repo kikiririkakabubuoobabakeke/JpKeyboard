@@ -4,7 +4,6 @@ import android.animation.ObjectAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
-import android.graphics.Typeface
 import android.os.SystemClock
 import android.util.TypedValue
 import android.view.Gravity
@@ -35,7 +34,7 @@ class CandidateBar(
 ) : LinearLayout(context) {
 
     /** 文字種ボタン。種類と並びは未決事項なので、まずは2つ。 */
-    enum class CharForm(val label: String) { KATAKANA("カナ"), ALPHANUMERIC("英数") }
+    enum class CharForm(val label: String) { KATAKANA("カナ"), ALPHANUMERIC("EN") }
 
     private val d = resources.displayMetrics.density
     private val textColor = context.getColor(R.color.key_text)
@@ -102,6 +101,10 @@ class CandidateBar(
     private var shown = Shown(emptyList())
     /** 変換候補のセル。選択中の候補を左端までスクロールするのに使う */
     private val candidateViews = ArrayList<View>()
+    /** 候補のセルと区切り線。打つたびに候補が入れ替わるので、作り直さずに使い回す */
+    private val cellPool = ArrayList<TextView>()
+    private val dividerPool = ArrayList<View>()
+    private var hintView: TextView? = null
     private var scrollAnimator: ObjectAnimator? = null
     private var shownAt = 0L
     private var touching = false
@@ -119,7 +122,7 @@ class CandidateBar(
         addView(expandButton, LayoutParams((44 * d).toInt(), LayoutParams.MATCH_PARENT))
         addView(formButtons, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
         for (form in CharForm.entries) {
-            formButtons.addView(textCell(form.label, bold = false, func = true) { onCharForm(form) })
+            formButtons.addView(formCell(form.label) { onCharForm(form) })
         }
         setToolbarButtons(ToolbarButton.DEFAULT)
         setComposing(false)
@@ -188,6 +191,9 @@ class CandidateBar(
     }
 
     private fun setCellSelected(cell: TextView, selected: Boolean) {
+        // 背景は選択の有無が変わったときだけ作り直す（使い回しのセルは前の状態を覚えている）
+        if (cell.tag == selected) return
+        cell.tag = selected
         cell.background = context.getDrawable(
             if (selected) R.drawable.candidate_selected_bg else R.drawable.candidate_ripple,
         )
@@ -256,17 +262,11 @@ class CandidateBar(
         list.removeAllViews()
         candidateViews.clear()
         next.candidates.forEachIndexed { i, c ->
-            if (list.childCount > 0) list.addView(divider())
-            val cell = if (next.english) {
-                textCell(c, bold = false, func = false) { onSuggestion(c) }
-            } else {
-                textCell(
-                    c,
-                    bold = false,
-                    func = false,
-                    selected = i == next.selected,
-                ) { onCandidate(c) }
-            }
+            if (i > 0) list.addView(dividerAt(i - 1))
+            val cell = candidateCell(i)
+            cell.text = c
+            setCellSelected(cell, !next.english && i == next.selected)
+            cell.setOnClickListener { if (next.english) onSuggestion(c) else onCandidate(c) }
             list.addView(cell)
             candidateViews += cell
         }
@@ -352,48 +352,65 @@ class CandidateBar(
         post { pendingRerank?.let { applyRerank(it) } }
     }
 
-    private fun textCell(
-        text: String,
-        bold: Boolean,
-        func: Boolean,
-        color: Int = textColor,
-        selected: Boolean = false,
-        onClick: () -> Unit,
-    ): View = TextView(context).apply {
+    companion object {
+        /** どの候補も選んでいない（枠を出さない） */
+        const val NO_SELECTION = -1
+    }
+
+    /** 文字種ボタン */
+    private fun formCell(text: String, onClick: () -> Unit): View = TextView(context).apply {
         this.text = text
         setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx())
-        setTextColor(color)
-        if (bold) typeface = Typeface.DEFAULT_BOLD
+        setTextColor(textColor)
         gravity = Gravity.CENTER
         minWidth = (44 * d).toInt()
-        background = context.getDrawable(
-            when {
-                selected -> R.drawable.candidate_selected_bg
-                func -> R.drawable.charform_bg
-                else -> R.drawable.candidate_ripple
-            },
-        )
+        background = context.getDrawable(R.drawable.charform_bg)
         // 背景を先に付ける。drawable の余白に上書きされないよう、padding は最後に設定する
-        val pad = if (func) (5 * d).toInt() else cellPad
+        val pad = (5 * d).toInt()
         setPadding(pad, 0, pad, 0)
         setOnClickListener { onClick() }
         layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT)
     }
 
-    /** 文節候補がまだないときの読み。候補と区別するため、枠もタップも付けない */
-    private fun hintCell(text: String): View = TextView(context).apply {
-        this.text = text
-        setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx())
-        setTextColor(context.getColor(R.color.key_hint))
-        gravity = Gravity.CENTER
-        setPadding(cellPad, 0, cellPad, 0)
-        isSingleLine = true
-        layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT)
+    /** index 番目の候補のセル。なければ作る。文字の大きさは候補バーの高さに合わせ直す */
+    private fun candidateCell(index: Int): TextView {
+        while (cellPool.size <= index) {
+            cellPool += TextView(context).apply {
+                setTextColor(textColor)
+                gravity = Gravity.CENTER
+                minWidth = (44 * d).toInt()
+                layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT)
+            }
+        }
+        return cellPool[index].apply { setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx()) }
     }
 
-    private fun divider() = View(context).apply {
-        setBackgroundColor(dividerColor)
-        layoutParams = LayoutParams((1 * d).toInt().coerceAtLeast(1), (layoutParamsHeight() * 0.45f).toInt())
+    /** 文節候補がまだないときの読み。候補と区別するため、枠もタップも付けない */
+    private fun hintCell(text: String): View {
+        val view = hintView ?: TextView(context).apply {
+            setTextColor(context.getColor(R.color.key_hint))
+            gravity = Gravity.CENTER
+            setPadding(cellPad, 0, cellPad, 0)
+            isSingleLine = true
+            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT)
+        }.also { hintView = it }
+        view.text = text
+        view.setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx())
+        return view
+    }
+
+    /** index 番目の区切り線。なければ作る。高さは候補バーの高さに合わせ直す */
+    private fun dividerAt(index: Int): View {
+        while (dividerPool.size <= index) {
+            dividerPool += View(context).apply {
+                setBackgroundColor(dividerColor)
+                layoutParams = LayoutParams((1 * d).toInt().coerceAtLeast(1), 0)
+            }
+        }
+        val view = dividerPool[index]
+        val height = (layoutParamsHeight() * 0.45f).toInt()
+        if (view.layoutParams.height != height) view.layoutParams = view.layoutParams.apply { this.height = height }
+        return view
     }
 
 }

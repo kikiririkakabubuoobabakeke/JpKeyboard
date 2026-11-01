@@ -40,11 +40,12 @@ constexpr float kEarlyExitLogprob = -3.5f;
 struct jpconv_model {
     llama_model *model = nullptr;
     llama_context *ctx = nullptr;
+    // 推論に渡すトークンの入れ物（n_batch 個）。呼び出しのたびに作らない。mutex を持っているときだけ使う
+    llama_batch batch{};
     const llama_vocab *vocab = nullptr;
     int n_vocab = 0;
     int n_seq_max = 0;
     int n_ctx = 0;
-    int n_batch = 0;
     // 候補の終わりを表すトークン（終端トークンと区切り文字）。zenz は EOS ではなく別の終端トークンを出す
     std::vector<bool> is_terminator;
     std::vector<llama_token> terminators;
@@ -96,13 +97,19 @@ float log_sum_exp(const float *logits, int n) {
     return mx + static_cast<float>(std::log(sum));
 }
 
+// logits の大きい順に k 個の番号。k は小さいので、語彙全体を並べ替えずに1回なめて選ぶ（同じ値なら番号の小さい順）
 std::vector<int> top_k(const float *logits, int n, int k) {
-    std::vector<int> idx(n);
-    for (int i = 0; i < n; ++i) idx[i] = i;
     k = std::min(k, n);
-    std::partial_sort(idx.begin(), idx.begin() + k, idx.end(),
-                      [&](int a, int b) { return logits[a] > logits[b]; });
-    idx.resize(k);
+    std::vector<int> idx;
+    if (k <= 0) return idx;
+    idx.reserve(static_cast<size_t>(k) + 1);
+    for (int i = 0; i < n; ++i) {
+        if (static_cast<int>(idx.size()) == k && !(logits[i] > logits[idx.back()])) continue;
+        auto pos = idx.begin();
+        while (pos != idx.end() && !(logits[*pos] < logits[i])) ++pos;
+        idx.insert(pos, i);
+        if (static_cast<int>(idx.size()) > k) idx.pop_back();
+    }
     return idx;
 }
 
@@ -467,6 +474,9 @@ jpconv_model *jpconv_model_load(const char *gguf_path, const jpconv_model_params
     llama_model_params mp = llama_model_default_params();
     mp.n_gpu_layers = params && params->n_gpu_layers > 0 ? params->n_gpu_layers : 0;
     mp.kv_overrides = zenz_tokenizer ? overrides : nullptr;
+    // 重みはファイルを写像せずに読み込む。CPU では llama.cpp が重みを速く計算できる形に並べ替えて別に持つ（CPU_REPACK）ので、
+    // 写像したファイルは読み込み後に使われないまま常駐し続ける（zenz の2つで約75MB、LFM3 で約1GB）。結果は変わらない
+    mp.load_mode = LLAMA_LOAD_MODE_NONE;
     // CPU だけで動かすときは GPU を一切使わせない（層を載せなくても、既定では GPU の初期化が走る）
     ggml_backend_dev_t no_devices[1] = {nullptr};
     if (mp.n_gpu_layers == 0) mp.devices = no_devices;
@@ -478,6 +488,8 @@ jpconv_model *jpconv_model_load(const char *gguf_path, const jpconv_model_params
     cp.n_batch = n_ctx;
     cp.n_ubatch = 512;
     cp.n_seq_max = n_seq_max;
+    // 推論のスレッドは llama.cpp に任せる（推論のたびに作って捨てる）。作ったものを使い回す形（ggml_threadpool）も試したが、
+    // Galaxy S25 Edge では速くならず、ばらつきが大きくなった（候補出しと確かめ直しの合計の中央値 72〜78ms → 65〜122ms）
     cp.n_threads = n_threads;
     cp.n_threads_batch = n_threads;
     // 系列どうしでプロンプトを共有するので、KV キャッシュは1つにまとめる
@@ -493,11 +505,11 @@ jpconv_model *jpconv_model_load(const char *gguf_path, const jpconv_model_params
     auto *m = new jpconv_model();
     m->model = model;
     m->ctx = ctx;
+    m->batch = llama_batch_init(n_ctx, 0, 1);
     m->vocab = llama_model_get_vocab(model);
     m->n_vocab = llama_vocab_n_tokens(m->vocab);
     m->n_seq_max = n_seq_max;
     m->n_ctx = n_ctx;
-    m->n_batch = n_ctx;
     m->zenz_tokenizer = zenz_tokenizer;
     // 汎用モデルの生プロンプトは毎回変わるので、zenz 用のプロンプト再利用はしない
     if (!zenz_tokenizer) m->reuse_prompt = false;
@@ -519,6 +531,7 @@ void jpconv_model_free(jpconv_model *m) {
     if (!m) return;
     jpconv_cancel(m);
     std::lock_guard<std::mutex> lock(m->mutex);
+    llama_batch_free(m->batch);
     llama_free(m->ctx);
     llama_model_free(m->model);
     delete m;
@@ -577,8 +590,7 @@ int jpconv_generate(jpconv_model *m,
     n_branches = std::min(n_branches, fits);
     if (n_branches < 1) return JPCONV_ERR_INVALID;
 
-    llama_batch batch = llama_batch_init(m->n_batch, 0, 1);
-    struct BatchGuard { llama_batch &b; ~BatchGuard() { llama_batch_free(b); } } guard{batch};
+    llama_batch &batch = m->batch;
 
     // プロンプトを流す（各系列の最後の位置だけ logits を取る）。系列0は、前回と同じ先頭部分を流し直さない
     std::vector<int> last_index(prompts.size());
@@ -614,7 +626,7 @@ int jpconv_generate(jpconv_model *m,
         if (with_no_context) {
             const float *lg1 = llama_get_logits_ith(m->ctx, last_index[1]);
             const float lse1 = log_sum_exp(lg1, m->n_vocab);
-            const int t = top_k(lg1, m->n_vocab, 1)[0];
+            const llama_token t = argmax(lg1, m->n_vocab);
             Beam b;
             b.seq = 1;
             b.pos = static_cast<llama_pos>(prompts[1].size());
@@ -670,7 +682,7 @@ int jpconv_generate(jpconv_model *m,
             const float *lg = llama_get_logits_ith(m->ctx, b.batch_index);
             const float lse = log_sum_exp(lg, m->n_vocab);
             const float term_lp = terminator_logprob(m, lg, lse);
-            const int t = top_k(lg, m->n_vocab, 1)[0];
+            const llama_token t = argmax(lg, m->n_vocab);
             if (b.logprob + term_lp > b.best_stop_logprob) {
                 b.best_stop_logprob = b.logprob + term_lp;
                 b.best_stop_text = b.text;
@@ -728,17 +740,15 @@ int jpconv_generate_raw(jpconv_model *m, const char *prompt, int max_tokens, cha
     max_tokens = std::min(max_tokens, room);
     if (max_tokens <= 0) return JPCONV_ERR_INVALID;
 
-    llama_batch batch = llama_batch_init(static_cast<int>(prompt_tokens.size()), 0, 1);
+    llama_batch &batch = m->batch;
+    batch.n_tokens = 0;
     // タガーのように同じ system プロンプトを繰り返すとき、前回と同じ先頭部分は流し直さない
     const size_t kept = reuse_kept_prompt(m, prompt_tokens, true);
     for (size_t i = kept; i < prompt_tokens.size(); ++i) {
         batch_add(batch, prompt_tokens[i], static_cast<llama_pos>(i), 0, i + 1 == prompt_tokens.size());
     }
     int rc = decode(m, batch, abort);
-    if (rc != JPCONV_OK) {
-        llama_batch_free(batch);
-        return rc;
-    }
+    if (rc != JPCONV_OK) return rc;
     m->kept_prompt = prompt_tokens;
 
     size_t written = 0;
@@ -746,24 +756,17 @@ int jpconv_generate_raw(jpconv_model *m, const char *prompt, int max_tokens, cha
         const llama_token t = argmax(llama_get_logits_ith(m->ctx, batch.n_tokens - 1), m->n_vocab);
         if (m->is_terminator[t]) break;
         const std::string &piece = m->pieces[t];
-        if (written + piece.size() + 1 > static_cast<size_t>(out_size)) {
-            llama_batch_free(batch);
-            return JPCONV_ERR_BUFFER;
-        }
+        if (written + piece.size() + 1 > static_cast<size_t>(out_size)) return JPCONV_ERR_BUFFER;
         std::memcpy(out + written, piece.data(), piece.size());
         written += piece.size();
         batch.n_tokens = 0;
         batch_add(batch, t, static_cast<llama_pos>(prompt_tokens.size() + i), 0, true);
         if (i + 1 < max_tokens) {
             rc = decode(m, batch, abort);
-            if (rc != JPCONV_OK) {
-                llama_batch_free(batch);
-                return rc;
-            }
+            if (rc != JPCONV_OK) return rc;
         }
     }
     out[written] = '\0';
-    llama_batch_free(batch);
     return static_cast<int>(written);
 }
 
@@ -791,8 +794,7 @@ int jpconv_score(jpconv_model *m,
     }
     if (total > static_cast<size_t>(m->n_ctx)) return JPCONV_ERR_INVALID;
 
-    llama_batch batch = llama_batch_init(m->n_batch, 0, 1);
-    struct BatchGuard { llama_batch &b; ~BatchGuard() { llama_batch_free(b); } } guard{batch};
+    llama_batch &batch = m->batch;
 
     // プロンプトを1回だけ流し、全候補の系列にコピーする
     batch.n_tokens = 0;
@@ -851,13 +853,10 @@ int jpconv_refine(jpconv_model *drafter, jpconv_model *v,
     // かな漢字変換の結果はふつう読みより短いので、少しの余裕だけ持たせる（jpconv_generate と同じ）
     const size_t max_chars = count_chars(sanitize_field(reading)) + 3;
 
-    llama_batch v_batch = llama_batch_init(v->n_batch, 0, 1);
-    struct BatchGuard { llama_batch &b; ~BatchGuard() { llama_batch_free(b); } } v_guard{v_batch};
-    llama_batch d_batch = llama_batch_init(drafter ? drafter->n_batch : 1, 0, 1);
-    BatchGuard d_guard{d_batch};
+    llama_batch &v_batch = v->batch;
     Track v_track(v, v_abort, prompt, v_batch);
     std::optional<Track> d_track;
-    if (drafter) d_track.emplace(drafter, d_session->abort_state(), prompt, d_batch);
+    if (drafter) d_track.emplace(drafter, d_session->abort_state(), prompt, drafter->batch);
 
     // 検証役が1文字ずつ選んだ結果。下書きと合っている間は、まとめて確かめるだけで伸びる
     std::vector<llama_token> accepted;

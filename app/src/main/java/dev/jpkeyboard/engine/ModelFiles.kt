@@ -32,9 +32,11 @@ internal object ModelFiles {
             tmp.outputStream().use { input.copyTo(it, bufferSize = 1 shl 20) }
         }
         check(tmp.renameTo(dest) || (dest.delete() && tmp.renameTo(dest))) { "failed to place $assetName" }
-        // 古い版のモデルが残っていれば消す
+        // 古い版のモデル・辞書が残っていれば消す。同じ場所にはダウンロードした LFM3 も置くので、それは消さない
         val keep = ZenzModel.entries.map { it.assetName } + DICTIONARY_ASSET
-        dir.listFiles()?.filter { it.name !in keep }?.forEach { it.delete() }
+        dir.listFiles()
+            ?.filter { it.name !in keep && (it.name.startsWith("zenz-") || it.name.contains(".jpdict")) }
+            ?.forEach { it.delete() }
         return dest
     }
 }

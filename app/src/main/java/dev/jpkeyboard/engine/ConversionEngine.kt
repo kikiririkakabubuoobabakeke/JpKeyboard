@@ -29,7 +29,12 @@ class ConversionEngine(private val context: Context) {
         val candidates: List<String>,
         /** 採点役で確かめ直した後の結果なら true */
         val reranked: Boolean,
+        /** [request] の clauseOf に対する、ライブ変換の最初の文節。切れ目がなければ null */
+        val clause: Clause? = null,
     )
+
+    /** ライブ変換の最初の文節：辞書で見た文節の切れ目までの読みと、その読みを辞書だけで変換した候補 */
+    data class Clause(val reading: String, val candidates: List<String>)
 
     var rerankDelayMs: Long = 100
     /**
@@ -61,6 +66,21 @@ class ConversionEngine(private val context: Context) {
             field = value
             worker.execute { applyUserWords(value) }
         }
+
+    /** 結果を決める入力の組。同じなら結果も同じになる */
+    private data class RequestKey(
+        val reading: String, val left: String, val right: String, val branches: Int, val dictionaryFirst: Boolean,
+        val tags: TaggerTags?, val clauseOf: String?, val config: EngineConfig, val useDictionary: Boolean,
+        val typoCorrection: Boolean, val userWords: List<Pair<String, String>>, val dictionaryLoaded: Boolean,
+    )
+
+    /**
+     * 最近の最終結果（画面のスレッドだけで触る）。消して前の読みに戻ったときや、同じ読みを打ち直したときに、
+     * 推論を待たずにすぐ出す（結果は推論し直しても同じ）
+     */
+    private val finished = object : LinkedHashMap<RequestKey, Result>(RESULT_CACHE, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<RequestKey, Result>?) = size > RESULT_CACHE
+    }
 
     @Volatile var isReady: Boolean = false
         private set
@@ -123,6 +143,8 @@ class ConversionEngine(private val context: Context) {
     /**
      * 候補を求める。前の要求はすぐ打ち切る。結果は onResult に最大2回（下書きと確かめ直し後）届く。
      * 打ち切られた要求の結果は届かない。
+     * clauseOf を渡すと、そのかなの最初の文節（[Result.clause]）も辞書で求める。画面のスレッドで辞書を引かずに済むよう、ここで行う。
+     * immediate なら、指が止まるのを待たずにすぐ確かめ直す（文字を消したときなど、続けて打たないことが多いとき）
      */
     fun request(
         reading: String,
@@ -131,9 +153,19 @@ class ConversionEngine(private val context: Context) {
         branches: Int = BRANCHES,
         dictionaryFirst: Boolean = false,
         tags: TaggerTags? = null,
+        clauseOf: String? = null,
+        immediate: Boolean = false,
         onResult: (Result) -> Unit,
     ) {
+        val key = RequestKey(
+            reading, leftContext, rightContext, branches, dictionaryFirst, tags, clauseOf, config, useDictionary,
+            typoCorrection, userWords, dictionary != 0L,
+        )
         val id = cancel()
+        finished[key]?.let { cached ->
+            main.post { if (latest.get() == id) onResult(cached) }
+            return
+        }
         val requestedAt = SystemClock.elapsedRealtime()
         worker.execute {
             if (latest.get() != id) return@execute
@@ -152,6 +184,7 @@ class ConversionEngine(private val context: Context) {
             } else {
                 emptyList()
             }
+            val clause = if (clauseOf != null && dict != 0L) firstClause(dict, clauseOf) else null
 
             val t0 = SystemClock.elapsedRealtime()
             val draftModel = cfg.drafter.model
@@ -179,9 +212,9 @@ class ConversionEngine(private val context: Context) {
             val genMs = SystemClock.elapsedRealtime() - t0
             if (latest.get() != id) return@execute
             Log.d(TAG, "draft ${cfg.drafter.name} ${genMs}ms len=${reading.length} ctx=${leftContext.length} right=${rightContext.length} branches=$branches n=${cands.size} dictFirst=$useDictFirst")
-            deliver(id, Result(reading, cands, reranked = false), onResult)
+            deliver(id, Result(reading, cands, reranked = false, clause = clause), onResult, if (cfg.verifier == null) key else null)
 
-            val wait = rerankDelayMs - (SystemClock.elapsedRealtime() - requestedAt)
+            val wait = if (immediate) 0L else rerankDelayMs - (SystemClock.elapsedRealtime() - requestedAt)
             val verifierModel = cfg.verifier ?: return@execute
             // 下書きが0件でも確かめ直す（1文字の助詞などは xsmall が終端を出さず、候補が出ないことがある）
             val scorer = handles[verifierModel] ?: return@execute
@@ -224,7 +257,7 @@ class ConversionEngine(private val context: Context) {
                 // 辞書の1位から点数が離れたものは、文字の区切りを誤った崩れた候補が多いので出さない
                 val listed = if (systemDict) dictListed(allFromDict, dictScores) else emptyList()
                 val candidates = (kept + listed).distinct()
-                deliver(id, Result(reading, candidates, reranked = true), onResult)
+                deliver(id, Result(reading, candidates, reranked = true, clause = clause), onResult, key)
             }, wait.coerceAtLeast(0), TimeUnit.MILLISECONDS)
         }
     }
@@ -282,18 +315,20 @@ class ConversionEngine(private val context: Context) {
         return if (dict != 0L) NativeConverter.dictFirstClauseEnd(dict, reading) else 0
     }
 
+    /** kana の最初の文節（読み全体より短いときだけ）と、その読みの辞書の候補 */
+    private fun firstClause(dict: Long, kana: String): Clause? {
+        val end = NativeConverter.dictFirstClauseEnd(dict, kana)
+        if (end !in 1 until kana.length) return null
+        val prefix = kana.substring(0, end)
+        val candidates = NativeConverter.dictConvert(dict, prefix, CLAUSE_CANDIDATES, null)?.toList().orEmpty()
+        return Clause(prefix, candidates)
+    }
+
     /** 辞書で見た、読みの最初の語の終わり。切れ目がなければ 0 */
     fun firstWordEnd(reading: String): Int {
         val dict = dictionary
         if (dict == 0L || reading.isEmpty()) return 0
         return NativeConverter.dictWordEnd(dict, reading, 0, IntArray(0), FloatArray(0))
-    }
-
-    /** 辞書だけで変換した候補。ライブ変換の最初の文節の候補に使う */
-    fun dictionaryCandidates(reading: String, maxCandidates: Int): List<String> {
-        val dict = dictionary
-        if (dict == 0L || reading.isEmpty() || maxCandidates <= 0) return emptyList()
-        return NativeConverter.dictConvert(dict, reading, maxCandidates, null)?.toList().orEmpty()
     }
 
     private fun applyUserWords(words: List<Pair<String, String>>) {
@@ -303,18 +338,31 @@ class ConversionEngine(private val context: Context) {
         Log.i(TAG, "user words: $n")
     }
 
-    private fun deliver(id: Long, result: Result, onResult: (Result) -> Unit) {
-        main.post { if (latest.get() == id) onResult(result) }
+    /** 結果を画面のスレッドに返す。key を渡したら最終結果として覚える */
+    private fun deliver(id: Long, result: Result, onResult: (Result) -> Unit, key: RequestKey? = null) {
+        main.post {
+            if (key != null) finished[key] = result
+            if (latest.get() == id) onResult(result)
+        }
     }
 
     companion object {
         private const val TAG = "JpKbd.Engine"
-        private const val SEQ_MAX = 16
-        private const val N_CTX = 1024
+        internal const val SEQ_MAX = 16
+        /**
+         * 全系列で共有する文脈長。KV キャッシュはこの長さぶんを読み込み時に確保する（small で 18MB、xsmall で 6MB）。
+         * 1024 にしても、テスト用の51文で打鍵中（枝分かれ4）の候補は変わらず、KV キャッシュが倍になるだけだった。
+         * 変換一覧を開いたとき（枝分かれ12）は、長い読みで枝分かれが収まる数に減り、下位の候補が少し減る
+         */
+        internal const val N_CTX = 512
         const val BRANCHES = 4
         /** 変換一覧を開いているときの枝分かれの数 */
         const val BRANCHES_EXPANDED = 12
+        /** ライブ変換の最初の文節に出す、辞書の候補の数 */
+        private const val CLAUSE_CANDIDATES = 12
         const val MAX_CANDIDATES = 16
+        /** 覚えておく最近の最終結果の数 */
+        private const val RESULT_CACHE = 64
         /** 採点役が迷った位置から作る別候補の数 */
         private const val ALTERNATIVES = 4
         /** GPU を使うときに載せる層の数（全部） */

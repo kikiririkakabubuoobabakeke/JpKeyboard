@@ -78,6 +78,20 @@ class Prefs(context: Context) {
         get() = FlickMap.load(sp.getString(FLICK_MAP, null)).serialize()
         set(v) = sp.edit().putString(FLICK_MAP, v).apply()
 
+    private var flickMapSaved: String? = null
+    private var flickMapCache: FlickMap? = null
+
+    /** フリックの割り当て。キーボードを出すたびに読むので、保存された文字列が変わったときだけ読み直す */
+    val flickMap: FlickMap
+        get() {
+            val saved = sp.getString(FLICK_MAP, null)
+            flickMapCache?.takeIf { saved == flickMapSaved }?.let { return it }
+            return FlickMap.load(saved).also {
+                flickMapCache = it
+                flickMapSaved = saved
+            }
+        }
+
     // ---- 変換 ----
 
     /** 変換の構成（下書き・確かめ直し・書き直しの割り当て）。「自分で選ぶ」なら個別の設定から組み立てる */
@@ -155,6 +169,9 @@ class Prefs(context: Context) {
 
     /** 端末内の LFM3 を使う */
     val agentEnabled: Boolean get() = sp.getBoolean(AGENT_ENABLED, true)
+
+    /** キーボードを閉じても LFM3 を読み込んだままにする。オフなら閉じてしばらくたったら止める */
+    val agentResident: Boolean get() = sp.getBoolean(AGENT_RESIDENT, false)
 
     /** 入力中の読みをその場で漢字かな交じり文にする */
     val liveConversion: Boolean get() = sp.getBoolean(LIVE_CONVERSION, true)
@@ -244,6 +261,7 @@ class Prefs(context: Context) {
         const val LIVE_CONVERSION = "live_conversion"
         const val ENGLISH_PREDICTION = "english_prediction"
         const val AGENT_ENABLED = "agent_enabled"
+        const val AGENT_RESIDENT = "agent_resident"
         const val RERANK_DELAY = "rerank_delay_ms"
         const val CANDIDATE_HOLD = "candidate_hold_ms"
         const val CONTEXT_EXCLUDED = "context_excluded_packages"
