@@ -81,10 +81,11 @@ class AgentPanel(
             FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER),
         )
     }
-    private val executeButton = button("実行", primary = true).apply {
+    private val executeButton = button("実行", primary = true, size = 16f).apply {
         setOnClickListener { onExecute() }
     }
-    private val closeButton = button("閉じる").apply {
+    private val closeButton = button("✕", size = 18f).apply {
+        contentDescription = "閉じる"
         setOnClickListener { onClose() }
     }
     private var loading = false
@@ -93,7 +94,7 @@ class AgentPanel(
         orientation = VERTICAL
         setBackgroundColor(context.getColor(R.color.keyboard_bg))
         setPadding(dp(12), dp(8), dp(12), dp(8))
-        addView(header(), LayoutParams(LayoutParams.MATCH_PARENT, dp(32)))
+        addView(header(), LayoutParams(LayoutParams.MATCH_PARENT, dp(40)))
         // プレビューは入力欄の上に出す。下に足すと「実行」の位置が動いて押しにくくなる
         addView(statusArea, LayoutParams(LayoutParams.MATCH_PARENT, dp(72)).apply { topMargin = dp(4) })
         addView(inputRow(), LayoutParams(LayoutParams.MATCH_PARENT, dp(44)).apply { topMargin = dp(6) })
@@ -171,7 +172,7 @@ class AgentPanel(
             },
             LayoutParams(0, LayoutParams.MATCH_PARENT, 1f),
         )
-        addView(closeButton, LayoutParams(LayoutParams.WRAP_CONTENT, dp(32)))
+        addView(closeButton, LayoutParams(dp(40), dp(40)))
     }
 
     private fun inputRow(): View = LinearLayout(context).apply {
@@ -216,17 +217,21 @@ class AgentPanel(
         setTextColor(textColor)
         textSize = 14f
         gravity = Gravity.CENTER
+        textAlignment = View.TEXT_ALIGNMENT_CENTER
+        includeFontPadding = false
         setPadding(dp(14), 0, dp(14), 0)
         background = ripple(funcBg, dp(18).toFloat())
         isClickable = true
         isFocusable = true
     }
 
-    private fun button(label: String, primary: Boolean = false): TextView = TextView(context).apply {
+    private fun button(label: String, primary: Boolean = false, size: Float = 14f): TextView = TextView(context).apply {
         text = label
         setTextColor(if (primary) context.getColor(R.color.key_enter_text) else textColor)
-        textSize = 14f
+        textSize = size
         gravity = Gravity.CENTER
+        textAlignment = View.TEXT_ALIGNMENT_CENTER
+        includeFontPadding = false
         background = ripple(if (primary) accent else funcBg, dp(18).toFloat())
         isClickable = true
         isFocusable = true
