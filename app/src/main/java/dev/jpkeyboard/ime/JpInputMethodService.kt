@@ -16,6 +16,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -73,6 +74,11 @@ class JpInputMethodService : InputMethodService() {
     private var agentPanel: AgentPanel? = null
     /** キーボードを含むIME全体のルート。パネルの表示で高さが変わったときに再配置する */
     private var inputRoot: View? = null
+    /**
+     * キーボードの入力先をエージェントパネルの入力欄にしているか。しているあいだは、確定・入力中の文字・削除・
+     * カーソル移動をすべてパネルの欄（[AgentPanel.connection]）に向ける
+     */
+    private var agentEditing = false
     /** 選択テキストやクリップボード由来の固定対象。キーを打つと解除する */
     private var agentOverrideText: String? = null
     /** 直前にパネルへ表示した対象文 */
@@ -160,6 +166,7 @@ class JpInputMethodService : InputMethodService() {
             onExecute = ::submitAgentPanel,
             onPaste = ::pasteAgentClipboard,
             onClose = { setAgentPanel(false) },
+            onInputTap = ::startAgentEditing,
         ).apply { visibility = View.GONE }
         symbolPanel = symbols
         agentPanel = agent
@@ -306,6 +313,11 @@ class JpInputMethodService : InputMethodService() {
         candidatesStart: Int, candidatesEnd: Int,
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        if (agentEditing) {
+            // パネルの欄に打っているあいだに、アプリの入力欄でカーソルが動いた（入力欄をタップした等）。入力先をアプリに戻す
+            if (newSelStart != oldSelStart || newSelEnd != oldSelEnd) stopAgentEditing()
+            return
+        }
         if (agentPanel?.visibility == View.VISIBLE) refreshAgentTarget()
         if (composer.isEmpty) {
             updateAutoCaps()
@@ -450,6 +462,38 @@ class JpInputMethodService : InputMethodService() {
 
     // ---- キー入力 ----
 
+    /** 文字を書き込む先。エージェントパネルの入力欄に打っているあいだはその欄、それ以外はアプリの入力欄 */
+    private fun editTarget(): InputConnection? = if (agentEditing) agentPanel?.connection else currentInputConnection
+
+    /**
+     * 削除・カーソル移動などのキーを送る。エージェントパネルの入力欄に打っているあいだは、その欄の中で行う
+     * （キーイベントはアプリにしか届かないため）
+     */
+    private fun sendEditKey(code: Int) {
+        if (!agentEditing) {
+            sendDownUpKeyEvents(code)
+            return
+        }
+        val ic = agentPanel?.connection ?: return
+        val text = agentPanel?.ownText.orEmpty()
+        val sel = ic.getTextBeforeCursor(text.length, 0)?.length ?: text.length
+        when (code) {
+            KeyEvent.KEYCODE_DEL -> if (!ic.getSelectedText(0).isNullOrEmpty()) ic.commitText("", 1) else ic.deleteSurroundingText(1, 0)
+            KeyEvent.KEYCODE_DPAD_LEFT -> (sel - 1).coerceAtLeast(0).let { ic.setSelection(it, it) }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> (sel + 1).coerceAtMost(text.length).let { ic.setSelection(it, it) }
+            else -> Unit
+        }
+    }
+
+    /** 確定した文字を文脈として覚える。エージェントパネルの入力欄に打った文字は、アプリの文脈に入れない */
+    private fun trackCommit(text: String) {
+        if (!agentEditing) tracker.onCommit(text)
+    }
+
+    private fun trackDelete(count: Int) {
+        if (!agentEditing) tracker.onDeleteBeforeCursor(count)
+    }
+
     private fun onKey(action: KeyAction) {
         handleKey(action)
         if (agentPanel?.visibility == View.VISIBLE) {
@@ -513,8 +557,8 @@ class JpInputMethodService : InputMethodService() {
                     composer.backspace()
                     refreshComposing()
                 } else {
-                    sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
-                    tracker.onDeleteBeforeCursor(1)
+                    sendEditKey(KeyEvent.KEYCODE_DEL)
+                    trackDelete(1)
                     updateAutoCaps()
                 }
             }
@@ -546,7 +590,7 @@ class JpInputMethodService : InputMethodService() {
                     moveRange(action.delta)
                 } else {
                     val code = if (action.delta > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
-                    repeat(kotlin.math.abs(action.delta)) { sendDownUpKeyEvents(code) }
+                    repeat(kotlin.math.abs(action.delta)) { sendEditKey(code) }
                 }
             }
             KeyAction.ImePicker -> getSystemService(InputMethodManager::class.java).showInputMethodPicker()
@@ -564,7 +608,7 @@ class JpInputMethodService : InputMethodService() {
                     return
                 }
                 if (!composer.isEmpty) commitText(flushText())
-                sendDownUpKeyEvents(
+                sendEditKey(
                     when (action.dir) {
                         FlickDirection.LEFT -> KeyEvent.KEYCODE_DPAD_LEFT
                         FlickDirection.RIGHT -> KeyEvent.KEYCODE_DPAD_RIGHT
@@ -624,8 +668,8 @@ class JpInputMethodService : InputMethodService() {
         when (button) {
             ToolbarButton.SYMBOLS -> setSymbolPanel(symbolPanel?.visibility != View.VISIBLE)
             ToolbarButton.AGENT -> setAgentPanel(agentPanel?.visibility != View.VISIBLE)
-            ToolbarButton.CURSOR_LEFT -> if (composer.isEmpty) sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT) else moveRange(-1)
-            ToolbarButton.CURSOR_RIGHT -> if (composer.isEmpty) sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_RIGHT) else moveRange(1)
+            ToolbarButton.CURSOR_LEFT -> if (composer.isEmpty) sendEditKey(KeyEvent.KEYCODE_DPAD_LEFT) else moveRange(-1)
+            ToolbarButton.CURSOR_RIGHT -> if (composer.isEmpty) sendEditKey(KeyEvent.KEYCODE_DPAD_RIGHT) else moveRange(1)
             ToolbarButton.SELECT_ALL -> ic.performContextMenuAction(android.R.id.selectAll)
             ToolbarButton.CUT -> ic.performContextMenuAction(android.R.id.cut)
             ToolbarButton.COPY -> ic.performContextMenuAction(android.R.id.copy)
@@ -682,6 +726,8 @@ class JpInputMethodService : InputMethodService() {
         setExpanded(false)
         agentOverrideText = selected.ifBlank { null }
         pendingIntent = null
+        // 前回パネルの欄に書いた文字は持ち越さない（対象を決める前に消す）
+        panel.setOwnText("")
         val target = currentAgentText()
         lastAgentText = target
         panel.open(target)
@@ -690,8 +736,30 @@ class JpInputMethodService : InputMethodService() {
         if (prefs.agentEnabled && Lfm3Model.isDownloaded(this) && !tagger.isBound) tagger.start()
     }
 
+    /** パネルの入力欄をタップした：キーボードの入力先をパネルの欄にする。アプリで入力中の文字は先に確定する */
+    private fun startAgentEditing() {
+        val panel = agentPanel ?: return
+        if (agentEditing || panel.visibility != View.VISIBLE) return
+        if (!composer.isEmpty) commitText(flushText())
+        agentEditing = true
+        clearComposer()
+        refreshComposing(updateEditor = false)
+        updateEnglishSuggestions()
+    }
+
+    /** キーボードの入力先をアプリの入力欄に戻す。パネルの欄で入力中の文字は、読みのまま欄に残す */
+    private fun stopAgentEditing(refresh: Boolean = true) {
+        if (!agentEditing) return
+        agentPanel?.connection?.finishComposingText()
+        clearComposer()
+        agentEditing = false
+        refreshComposing(updateEditor = false)
+        if (refresh) refreshAgentTarget(force = true)
+    }
+
     private fun hideAgentPanel() {
         val panel = agentPanel ?: return
+        stopAgentEditing(refresh = false)
         panel.visibility = View.GONE
         panel.clearStatus()
         inputRoot?.requestLayout()
@@ -711,8 +779,9 @@ class JpInputMethodService : InputMethodService() {
         return (line.ifEmpty { before.trim() }).takeLast(500)
     }
 
-    /** パネルの対象。選択テキスト → 固定対象（貼り付け等）→ カーソル前の1行 */
+    /** パネルの対象。パネルの欄に書いた文字 → 固定対象（選択テキスト）→ アプリの選択テキスト → カーソル前の1行 */
     private fun currentAgentText(): String {
+        agentPanel?.ownText?.trim()?.takeIf { it.isNotEmpty() }?.let { return it.take(4000) }
         agentOverrideText?.let { return it }
         val ic = currentInputConnection ?: return ""
         val selected = ic.getSelectedText(0)?.toString().orEmpty()
@@ -747,10 +816,13 @@ class JpInputMethodService : InputMethodService() {
             return
         }
         val value = text.take(4000)
+        // パネルの欄に入れて、続けて書き足せるよう入力先もパネルの欄にする
+        startAgentEditing()
+        clearComposer()
+        panel.setOwnText(value)
         agentSerial++
         agentRequestId?.let { tagger.cancel(it) }
         agentRequestId = null
-        agentOverrideText = value
         pendingIntent = null
         lastAgentText = value
         panel.clearStatus()
@@ -921,7 +993,7 @@ class JpInputMethodService : InputMethodService() {
         val bar = candidateBar ?: return
         val words = englishWords
         val f = field
-        val ic = currentInputConnection
+        val ic = editTarget()
         if (words == null || ic == null || f == null || f.isSecret || f.noSuggestions || !prefs.englishPrediction ||
             keyboard?.mode != KeyboardView.Mode.ALPHA || !composer.isEmpty
         ) {
@@ -940,7 +1012,7 @@ class JpInputMethodService : InputMethodService() {
      * （日本語の文の途中や、句読点の前では足さない。メールアドレス・URL の欄でも足さない）
      */
     private fun commitSuggestion(word: String) {
-        val ic = currentInputConnection ?: return
+        val ic = editTarget() ?: return
         val typed = EnglishWords.currentWord(ic.getTextBeforeCursor(MAX_ENGLISH_WORD, 0) ?: "")
         val kind = field?.kind
         val atEnd = ic.getTextAfterCursor(1, 0).isNullOrEmpty()
@@ -950,8 +1022,8 @@ class JpInputMethodService : InputMethodService() {
         if (typed.isNotEmpty()) ic.deleteSurroundingText(typed.length, 0)
         ic.commitText(text, 1)
         ic.endBatchEdit()
-        if (typed.isNotEmpty()) tracker.onDeleteBeforeCursor(typed.length)
-        tracker.onCommit(text)
+        if (typed.isNotEmpty()) trackDelete(typed.length)
+        trackCommit(text)
     }
 
     /** 入力中の文字をすべて確定するときの文字列。範囲を決めていれば、範囲の先頭の候補と残りの読みをつなぐ */
@@ -1078,7 +1150,7 @@ class JpInputMethodService : InputMethodService() {
      */
     private fun commitConversion(text: String) {
         val range = activeRange()
-        val ic = currentInputConnection
+        val ic = editTarget()
         if (range == null || ic == null) {
             commitText(text)
             return
@@ -1090,7 +1162,7 @@ class JpInputMethodService : InputMethodService() {
         ic.commitText(text, 1)
         ic.setComposingText(composer.display, 1)
         ic.endBatchEdit()
-        tracker.onCommit(text)
+        trackCommit(text)
         if (composingStart >= 0) composingStart += text.length
         ownSelectionUntil = SystemClock.uptimeMillis() + OWN_SELECTION_MS
         setExpanded(false)
@@ -1098,9 +1170,9 @@ class JpInputMethodService : InputMethodService() {
     }
 
     private fun commitText(text: String) {
-        val ic = currentInputConnection ?: return
+        val ic = editTarget() ?: return
         ic.commitText(text, 1)
-        tracker.onCommit(text)
+        trackCommit(text)
         clearComposer()
         setExpanded(false)
         refreshComposing(updateEditor = false)
@@ -1147,7 +1219,7 @@ class JpInputMethodService : InputMethodService() {
 
     /** 入力欄の入力中の文字を書き直す。範囲を決めていれば、その部分に色を付けてカーソルを範囲の終わりに置く */
     private fun updateComposingText() {
-        val ic = currentInputConnection ?: return
+        val ic = editTarget() ?: return
         val range = activeRange()
         ownSelectionUntil = SystemClock.uptimeMillis() + OWN_SELECTION_MS
         if (range == null) {
@@ -1294,6 +1366,13 @@ class JpInputMethodService : InputMethodService() {
      * 読むのはいま入力している欄の中だけで、パスワード欄や文脈を使わないアプリでは読まない。
      */
     private fun conversionContext(): Pair<String, String> {
+        if (agentEditing) {
+            // エージェントパネルの入力欄に打っているときは、その欄の入力中の文字より前を文脈にする
+            val own = agentPanel?.ownText.orEmpty()
+            val composing = composer.display
+            val before = if (own.endsWith(composing)) own.dropLast(composing.length) else own
+            return before.takeLast(InputContextTracker.DEFAULT_MAX_CHARS) to ""
+        }
         if (!tracker.isContextEnabled) return "" to ""
         val ic = currentInputConnection ?: return tracker.context to ""
         val composing = if (prefs.liveConversion && liveSurface != null && activeRange() == null) {
@@ -1339,6 +1418,11 @@ class JpInputMethodService : InputMethodService() {
         if (reading in candidates) candidates else candidates + reading
 
     private fun performEnter() {
+        // エージェントパネルの入力欄に打っているときの Enter は「実行」
+        if (agentEditing) {
+            submitAgentPanel()
+            return
+        }
         val info = currentInputEditorInfo
         val action = info.imeOptions and EditorInfo.IME_MASK_ACTION
         val noEnterAction = (info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0

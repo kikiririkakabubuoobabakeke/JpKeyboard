@@ -4,11 +4,15 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Typeface
+import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
-import android.text.TextUtils
+import android.text.Editable
 import android.view.Gravity
 import android.view.View
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.InputConnection
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
@@ -23,6 +27,9 @@ import dev.jpkeyboard.agent.ExternalActionDetector
  * キーボードの上に出すエージェントパネル。
  * 入力中の行（または選択テキスト・貼り付けた内容）を対象に、外部アプリ操作を選ぶ。
  * 文章生成はしない。
+ *
+ * 入力欄はアプリの入力欄とは別に持つ。空のあいだはアプリの入力欄の文字を参照して薄く見せ、
+ * 入力欄をタップするとキーボードの入力先がこの欄になり（[connection] に書き込む）、書いた文字が優先される。
  */
 @SuppressLint("ViewConstructor")
 class AgentPanel(
@@ -31,6 +38,8 @@ class AgentPanel(
     private val onExecute: () -> Unit,
     private val onPaste: () -> Unit,
     private val onClose: () -> Unit,
+    /** 入力欄をタップしたとき（キーボードの入力先をこの欄にする） */
+    private val onInputTap: () -> Unit,
 ) : LinearLayout(context) {
 
     private val d = resources.displayMetrics.density
@@ -39,18 +48,39 @@ class AgentPanel(
     private val accent = context.getColor(R.color.key_enter)
     private val funcBg = context.getColor(R.color.func_key_bg)
 
-    private val inputView = TextView(context).apply {
+    // キーボード自身の画面の中なので、フォーカスは取らせない（取るとシステムの入力の対象になってしまう）。
+    // 文字はキーボードから [connection] で書き込む
+    private val inputView = EditText(context).apply {
         setTextColor(textColor)
         setHintTextColor(hintColor)
         textSize = 14f
         maxLines = 2
-        ellipsize = TextUtils.TruncateAt.END
+        isVerticalScrollBarEnabled = false
         gravity = Gravity.CENTER_VERTICAL or Gravity.START
         setPadding(dp(12), 0, dp(12), 0)
         background = rounded(funcBg, dp(12).toFloat(), stroke = true)
+        showSoftInputOnFocus = false
         isFocusable = false
-        isClickable = false
+        isFocusableInTouchMode = false
+        isClickable = true
+        isLongClickable = false
+        setOnClickListener { onInputTap() }
+        addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) = updateHint()
+        })
     }
+
+    /** この欄に書き込むための入力の口。キーボードの入力先をこの欄にしているあいだ使う */
+    val connection: InputConnection = object : BaseInputConnection(inputView, true) {
+        override fun getEditable(): Editable = inputView.editableText
+    }
+
+    /** この欄に書いた文字（入力中の文字も含む）。空なら、アプリの入力欄の文字が対象になる */
+    val ownText: String get() = inputView.text.toString()
+
+    private var target = ""
     private val actionRow = LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -106,21 +136,41 @@ class AgentPanel(
         loading = false
         statusArea.visibility = View.GONE
         progress.visibility = View.GONE
+        inputView.setText("")
         setTarget(target)
         visibility = View.VISIBLE
         requestLayout()
     }
 
+    /**
+     * 操作の対象を知らせる（この欄に書いた文字があればそれ、なければアプリの入力欄の文字）。
+     * この欄が空のときは、対象を薄く見せる
+     */
     fun setTarget(target: String) {
         val value = target.trim()
-        inputView.text = value
-        inputView.hint = if (value.isEmpty()) "キーボードで入力、または「貼り付け」" else ""
+        this.target = value
+        updateHint()
         val actions = if (value.isEmpty()) emptyList() else ExternalActionDetector.detect(value)
         if (actions != renderedActions) {
             renderedActions = actions
             renderActions(actions)
         }
         updateEnabled()
+    }
+
+    /** キーボードの入力先をこの欄にしているか。しているあいだは枠を強調する */
+    /** この欄の文字を置き換える（貼り付けなど）。カーソルは末尾 */
+    fun setOwnText(text: String) {
+        inputView.setText(text)
+        inputView.setSelection(inputView.length())
+    }
+
+    private fun updateHint() {
+        inputView.hint = when {
+            inputView.length() > 0 -> ""
+            target.isNotEmpty() -> target
+            else -> "ここに入力"
+        }
     }
 
     fun clearStatus() {
@@ -192,22 +242,34 @@ class AgentPanel(
     private fun renderActions(actions: List<ExternalAction>) {
         actionRow.removeAllViews()
         actionButtons.clear()
-        addActionChip("貼り付け") { onPaste() }
+        // 「貼り付け」は対象を入れる操作で、ほかの（対象を使う）操作とは別物なので、枠線だけの見た目にして区切る
+        addActionChip("貼り付け", outlined = true) { onPaste() }
+        if (actions.isNotEmpty()) {
+            actionRow.addView(View(context).apply { setBackgroundColor(context.getColor(R.color.key_pressed)) },
+                LayoutParams(dp(1), dp(24)).apply { marginEnd = dp(8); gravity = Gravity.CENTER_VERTICAL })
+        }
         for (action in actions) {
             addActionChip(action.label) { onAction(action) }
         }
         updateEnabled()
     }
 
-    private fun addActionChip(label: String, onClick: () -> Unit) {
-        val view = chip(label).apply { setOnClickListener { onClick() } }
+    private fun addActionChip(label: String, outlined: Boolean = false, onClick: () -> Unit) {
+        val view = chip(label).apply {
+            if (outlined) {
+                setTextColor(accent)
+                background = RippleDrawable(ColorStateList.valueOf(context.getColor(R.color.key_pressed)),
+                    rounded(Color.TRANSPARENT, dp(18).toFloat(), stroke = true, strokeColor = accent), null)
+            }
+            setOnClickListener { onClick() }
+        }
         actionRow.addView(view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(36)).apply { marginEnd = dp(8) })
         actionButtons += view
     }
 
     private fun updateEnabled() {
         for (button in actionButtons) button.isEnabled = !loading
-        val canExecute = !loading && inputView.text.isNotEmpty()
+        val canExecute = !loading && target.isNotEmpty()
         executeButton.isEnabled = canExecute
         executeButton.alpha = if (canExecute) 1f else 0.4f
     }
@@ -237,11 +299,11 @@ class AgentPanel(
         isFocusable = true
     }
 
-    private fun rounded(color: Int, radius: Float, stroke: Boolean = false): GradientDrawable =
+    private fun rounded(color: Int, radius: Float, stroke: Boolean = false, strokeColor: Int? = null): GradientDrawable =
         GradientDrawable().apply {
             cornerRadius = radius
             setColor(color)
-            if (stroke) setStroke(dp(1), context.getColor(R.color.key_pressed))
+            if (stroke) setStroke(dp(if (strokeColor != null) 2 else 1), strokeColor ?: context.getColor(R.color.key_pressed))
         }
 
     private fun ripple(color: Int, radius: Float): RippleDrawable {
