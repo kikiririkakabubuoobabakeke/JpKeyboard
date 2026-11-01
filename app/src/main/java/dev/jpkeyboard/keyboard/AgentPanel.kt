@@ -7,6 +7,7 @@ import android.graphics.Typeface
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.graphics.drawable.StateListDrawable
 import android.text.Editable
 import android.view.Gravity
 import android.view.View
@@ -257,8 +258,7 @@ class AgentPanel(
         gravity = Gravity.CENTER_VERTICAL
         val paste = chip("貼り付け").apply {
             setTextColor(accent)
-            background = RippleDrawable(ColorStateList.valueOf(context.getColor(R.color.key_pressed)),
-                rounded(Color.TRANSPARENT, dp(18).toFloat(), stroke = true, strokeColor = accent), null)
+            background = pressable(Color.TRANSPARENT, accent)
             setOnClickListener { onPaste() }
         }
         actionButtons += paste
@@ -304,7 +304,7 @@ class AgentPanel(
         textAlignment = View.TEXT_ALIGNMENT_CENTER
         includeFontPadding = false
         setPadding(dp(14), 0, dp(14), 0)
-        background = ripple(funcBg, dp(18).toFloat())
+        background = pressable(funcBg, null)
         isClickable = true
         isFocusable = true
     }
@@ -327,6 +327,24 @@ class AgentPanel(
             setColor(color)
             if (stroke) setStroke(dp(if (strokeColor != null) 2 else 1), strokeColor ?: context.getColor(R.color.key_pressed))
         }
+
+    /**
+     * 操作ボタン（検索・翻訳・貼り付けなど）の背景。押しているあいだは、選んでいる入力欄と同じように
+     * 明るくして枠を太く濃くする（枠の色が決まっているボタンは、その色のまま太くする）
+     */
+    private fun pressable(color: Int, strokeColor: Int?): StateListDrawable {
+        val radius = dp(18).toFloat()
+        return StateListDrawable().apply {
+            addState(
+                intArrayOf(android.R.attr.state_pressed),
+                rounded(context.getColor(R.color.key_bg), radius, stroke = true, strokeColor = strokeColor ?: textColor),
+            )
+            addState(
+                intArrayOf(),
+                if (strokeColor != null) rounded(color, radius, stroke = true, strokeColor = strokeColor) else rounded(color, radius),
+            )
+        }
+    }
 
     private fun ripple(color: Int, radius: Float): RippleDrawable {
         val bg = GradientDrawable().apply {
