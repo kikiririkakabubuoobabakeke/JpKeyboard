@@ -1,0 +1,17 @@
+JpKeyboard（Windows 版）が使っているソフトウェアとモデル
+
+zenz-v3.2（xsmall / small）
+  Miwa-Keita / Apache License 2.0
+  https://huggingface.co/Miwa-Keita
+
+azooKey の辞書（azooKey_dictionary_storage）
+  Miwa / ensan / Apache License 2.0
+  https://github.com/ensan-hcl/azooKey_dictionary_storage
+
+llama.cpp / ggml
+  The ggml authors / MIT License
+  https://github.com/ggml-org/llama.cpp
+
+azooKey / AzooKeyKanaKanjiConverter（辞書の変換と、確かめ直しの流れを参考にした。コードは取り込んでいない）
+  azooKey / MIT License
+  https://github.com/azooKey/AzooKeyKanaKanjiConverter

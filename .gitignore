@@ -18,3 +18,8 @@ core/build-pc/
 *.jks
 app/release/
 
+
+# Windows 版のビルド
+build64/
+build32/
+dist/
