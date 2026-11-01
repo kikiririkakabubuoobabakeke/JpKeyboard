@@ -71,6 +71,9 @@ class JpInputMethodService : InputMethodService() {
     /** エージェントを開いたときの対象文。結果を適用するまで保持する */
     private var agentTarget: String = ""
     private var agentHasSelection: Boolean = false
+    /** エージェント要求の世代。閉じて開き直したときに古い結果を捨てる */
+    private var agentSerial: Int = 0
+    private var agentRequestId: Int? = null
     private var lastSelectionStart: Int = -1
     private var lastSelectionEnd: Int = -1
     /** 変換一覧を開いているか */
@@ -91,6 +94,8 @@ class JpInputMethodService : InputMethodService() {
     private var liveManualSelection: Boolean = false
     /** スペースの初回で、次の候補更新時に1位を選ぶ待ち */
     private var selectFirstPending: Boolean = false
+    /** 候補バーに出している候補が対応している読み。打鍵で読みが変わったら古い候補を使わない */
+    private var candidateReading: String = ""
     private var lastShiftAt = 0L
     /** 英単語の予測に使う単語の一覧。読み込みは別のスレッドで行い、終わるまでは null */
     @Volatile private var englishWords: EnglishWords? = null
@@ -330,6 +335,7 @@ class JpInputMethodService : InputMethodService() {
         composer.clear()
         rangeEnd = null
         composingStart = -1
+        candidateReading = ""
         clearLive()
     }
 
@@ -503,7 +509,7 @@ class JpInputMethodService : InputMethodService() {
                 when {
                     !composer.isEmpty && prefs.liveConversion && activeRange() == null ->
                         if (!liveManualSelection) beginLiveSelection() else nextLiveCandidate()
-                    !composer.isEmpty -> commitConversion(candidateBar?.first ?: targetReading())
+                    !composer.isEmpty -> commitConversion(candidateFor(targetReading()) ?: targetReading())
                     kb.mode == KeyboardView.Mode.KANA && prefs.fullWidthSpace -> commitText("\u3000")
                     else -> commitText(" ")
                 }
@@ -551,20 +557,23 @@ class JpInputMethodService : InputMethodService() {
                         Log.d(LOG_CONTEXT, "enter commit all full=${composer.kana.length}")
                         commitText(liveDisplay())
                     } else {
-                        // スペースで選んだ文節だけを確定し、残りは入力中で続ける
+                        // スペースで選んだ候補を確定する。全文候補を選んでいれば全文、
+                        // 最初の文節を選んでいればその文節だけを確定する
                         val prefix = conversionReading()
+                        val surface = liveSurface
                         Log.d(LOG_CONTEXT, "enter live=${liveReading.length} prefix=${prefix.length} full=${composer.kana.length}")
-                        if (prefix.length in 1 until composer.kana.length) {
-                            val surface = liveSurface
-                            val text = if (liveReading == prefix && surface != null) {
-                                surface
-                            } else {
-                                composer.readingPrefix(prefix.length)
+                        when {
+                            surface != null && liveReading == composer.kana -> commitText(liveDisplay())
+                            prefix.length in 1 until composer.kana.length -> {
+                                val text = if (liveReading == prefix && surface != null) {
+                                    surface
+                                } else {
+                                    composer.readingPrefix(prefix.length)
+                                }
+                                rangeEnd = prefix.length
+                                commitConversion(text)
                             }
-                            rangeEnd = prefix.length
-                            commitConversion(text)
-                        } else {
-                            commitConversion(flushText())
+                            else -> commitConversion(flushText())
                         }
                     }
                 } else {
@@ -631,8 +640,12 @@ class JpInputMethodService : InputMethodService() {
         val kb = keyboard ?: return
         if (!open) {
             panel.visibility = View.GONE
+            agentSerial++
+            agentRequestId?.let { tagger.cancel(it) }
+            agentRequestId = null
             return
         }
+        agentSerial++
         if (field?.isSecret == true) return
         if (prefs.agentEnabled && Lfm3Model.isDownloaded(this) && !tagger.isBound) tagger.start()
         val ic = currentInputConnection ?: return
@@ -644,6 +657,13 @@ class JpInputMethodService : InputMethodService() {
         agentTarget = if (selected.isNotEmpty()) selected else currentLineBeforeCursor(ic)
         panel.layoutParams = panel.layoutParams.apply { height = kb.height }
         panel.visibility = View.VISIBLE
+        if (agentTarget.length > AgentPrompt.MAX_TARGET_CHARS) {
+            agentTarget = ""
+            agentHasSelection = false
+            panel.open("", false)
+            panel.showError("対象が長すぎます（${AgentPrompt.MAX_TARGET_CHARS}文字まで）")
+            return
+        }
         panel.open(agentTarget, agentHasSelection)
         when {
             !prefs.agentEnabled -> panel.showError("設定の「エージェント」でオンにしてください。")
@@ -685,10 +705,16 @@ class JpInputMethodService : InputMethodService() {
             panel.showError("エージェントのモデルを準備中です。少し待ってからもう一度お試しください。")
             return
         }
+        if (agentTarget.length > AgentPrompt.MAX_TARGET_CHARS) {
+            panel.showError("対象が長すぎます（${AgentPrompt.MAX_TARGET_CHARS}文字まで）")
+            return
+        }
         panel.showLoading()
+        val serial = ++agentSerial
         val fieldToken = taggerFieldToken
-        tagger.agent(instruction, agentTarget, TaggerClient.DEFAULT_AGENT_TIMEOUT_MS) { call ->
-            if (fieldToken != taggerFieldToken || panel.visibility != View.VISIBLE) return@agent
+        agentRequestId = tagger.agent(instruction, agentTarget, TaggerClient.DEFAULT_AGENT_TIMEOUT_MS) { call ->
+            if (serial != agentSerial || fieldToken != taggerFieldToken || panel.visibility != View.VISIBLE) return@agent
+            agentRequestId = null
             when {
                 call == null -> panel.showError("生成できませんでした。もう一度お試しください。")
                 call.tool == Lfm3ToolCall.FINISH ->
@@ -796,12 +822,18 @@ class JpInputMethodService : InputMethodService() {
     /** 入力中の文字をすべて確定するときの文字列。範囲を決めていれば、範囲の先頭の候補と残りの読みをつなぐ */
     private fun flushText(): String {
         val range = activeRange()
+        val reading = targetReading()
+        val first = candidateFor(reading) ?: reading
         if (range == null) {
             if (prefs.liveConversion && liveSurface != null) return liveDisplay()
-            return candidateBar?.first ?: composer.reading
+            return first
         }
-        return (candidateBar?.first ?: composer.readingPrefix(range)) + composer.reading.drop(range)
+        return first + composer.reading.drop(range)
     }
+
+    /** 候補バーの1位が reading に対応しているときだけ返す。古い候補で確定しないため */
+    private fun candidateFor(reading: String): String? =
+        candidateBar?.first?.takeIf { candidateReading == reading }
 
     /** スペースの初回。候補があれば1位を明示的に選び、なければ届いたときに選ぶ */
     private fun beginLiveSelection() {
@@ -1065,7 +1097,8 @@ class JpInputMethodService : InputMethodService() {
             }
             // 候補が本当にないときだけ、読みを薄い色で出す
             val hint = if (live && candidates.isEmpty()) composer.kana else null
-            // スペースの初回で文節候補がまだ無いときは、文全体の1位を選んでおく
+            // スペースの初回で文節候補がまだ無いときは、文全体の1位を選んでおく。
+            // 文節候補がある場合は上の applyLivePrefix が先に1位を選ぶので、ここには来ない
             if (live && selectFirstPending && candidates.isNotEmpty()) {
                 selectFirstPending = false
                 liveCandidates = candidates
@@ -1073,6 +1106,12 @@ class JpInputMethodService : InputMethodService() {
                 liveIndex = 0
                 liveSurface = candidates[0]
                 liveManualSelection = true
+            }
+            // 候補バーに出す候補が、いまの読みに対応しているかを覚えておく。
+            // 打鍵直後に古い候補で確定して、新しいかなを消さないため
+            candidateReading = when {
+                live && livePrefix.isNotEmpty() -> if (keepPrevious) liveReading else prefixReading
+                else -> result.reading
             }
             showCandidates(candidates, result.reranked, selected = liveIndex, hint = hint)
             updateComposingText()
@@ -1149,6 +1188,7 @@ class JpInputMethodService : InputMethodService() {
         selected: Int = 0,
         hint: String? = null,
     ) {
+        if (list.isEmpty()) candidateReading = ""
         currentCandidates = list
         if (reranked) {
             candidateBar?.setReranked(list, selected, hint)

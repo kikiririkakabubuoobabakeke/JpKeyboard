@@ -46,8 +46,13 @@ object Lfm3Prompt {
         text = THINK_BLOCK.replace(text, "")
         text = THINKING_BLOCK.replace(text, "")
         text = START_THINKING_BLOCK.replace(text, "")
-        // 閉じていない思考ブロックが残っていたら、そこから後ろは出力として使わない
-        val open = THINK_OPEN.find(text) ?: THINKING_OPEN.find(text) ?: START_THINKING.find(text)
+        // 閉じていない思考ブロックが残っていたら、そこから後ろは出力として使わない。
+        // 種類が混在していても、最も早い開始位置で打ち切る
+        val open = listOfNotNull(
+            THINK_OPEN.find(text),
+            THINKING_OPEN.find(text),
+            START_THINKING.find(text),
+        ).minByOrNull { it.range.first }
         if (open != null) text = text.substring(0, open.range.first)
         // 特殊トークンが混ざった場合の後始末（閉じタグだけが漏れることがある）
         for (token in SPECIAL_TOKENS) text = text.replace(token, "", ignoreCase = true)

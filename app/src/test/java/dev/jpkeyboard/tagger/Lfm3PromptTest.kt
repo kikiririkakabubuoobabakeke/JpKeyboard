@@ -41,6 +41,12 @@ class Lfm3PromptTest {
     }
 
     @Test
+    fun stripThinkingUsesEarliestUnclosedBlock() {
+        val raw = "前置き[Start thinking]a  thinkingb"
+        assertEquals("前置き", Lfm3Prompt.stripThinking(raw))
+    }
+
+    @Test
     fun stripThinkingHandlesThinkingTag() {
         val raw = "<thinking>reasoning</thinking>\n{\"tool\":\"reply\"}"
         assertEquals("{\"tool\":\"reply\"}", Lfm3Prompt.stripThinking(raw))

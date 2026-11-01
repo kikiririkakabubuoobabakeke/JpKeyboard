@@ -103,6 +103,13 @@ class TaggerClient(private val context: Context) {
             .onFailure { Log.w(TAG, "preload failed", it) }
     }
 
+    /** 指定した要求だけを取り消す。結果は届かない */
+    fun cancel(requestId: Int) {
+        runCatching { service?.cancel(requestId) }
+        val p = synchronized(pending) { pending.remove(requestId) }
+        if (p != null) main.removeCallbacks(p.timeout)
+    }
+
     /**
      * タグを作る。結果はメインスレッドの onResult に1回だけ届く。
      * サービス未接続・モデル未準備・タイムアウト・JSON 不正は null。
@@ -178,6 +185,6 @@ class TaggerClient(private val context: Context) {
         const val DEFAULT_TIMEOUT_MS = 3500L
 
         /** エージェントは明示操作なので、少し長めに待つ */
-        const val DEFAULT_AGENT_TIMEOUT_MS = 10_000L
+        const val DEFAULT_AGENT_TIMEOUT_MS = 15_000L
     }
 }

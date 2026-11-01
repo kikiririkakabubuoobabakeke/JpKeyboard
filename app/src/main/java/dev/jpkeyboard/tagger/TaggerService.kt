@@ -159,6 +159,10 @@ class TaggerService : Service() {
             error(callback, requestId, "not ready")
             return
         }
+        if (text.length > AgentPrompt.MAX_TARGET_CHARS) {
+            error(callback, requestId, "target too long")
+            return
+        }
         val prompt = AgentPrompt.build(instruction, text)
         val started = SystemClock.elapsedRealtime()
         val raw = try {

@@ -10,7 +10,9 @@ package dev.jpkeyboard.tagger
 object AgentPrompt {
 
     private const val MAX_INSTRUCTION_CHARS = 500
-    private const val MAX_TEXT_CHARS = 4000
+    /** エージェントに渡す本文の上限。置換で長文を失わないよう、モデルが扱える長さに抑える */
+    const val MAX_TARGET_CHARS = 100
+    private const val MAX_OUTPUT_CHARS = 300
 
     private val SYSTEM = """
         あなたは日本語の文章を直すアシスタントです。指示に従って文章を書き換え、書き換えた文章だけを出力してください。
@@ -33,7 +35,7 @@ object AgentPrompt {
 
     fun build(instruction: String, text: String): String {
         val ins = instruction.take(MAX_INSTRUCTION_CHARS).trim()
-        val target = text.take(MAX_TEXT_CHARS).trim().ifBlank { "なし" }
+        val target = text.take(MAX_TARGET_CHARS).trim().ifBlank { "なし" }
         return Lfm3Prompt.chat(
             listOf(
                 Lfm3Prompt.system(SYSTEM),
@@ -73,7 +75,7 @@ object AgentPrompt {
                 break
             }
         }
-        return text.take(MAX_TEXT_CHARS).trim()
+        return text.take(MAX_OUTPUT_CHARS).trim()
     }
 
     private fun afterLastMarker(text: String, vararg markers: String): String {
