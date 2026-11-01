@@ -20,7 +20,6 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import dev.jpkeyboard.agent.ExternalAction
-import dev.jpkeyboard.agent.ExternalActionDetector
 import dev.jpkeyboard.agent.ExternalIntents
 import dev.jpkeyboard.agent.IntentCall
 import dev.jpkeyboard.context.BrowserPackages
@@ -72,8 +71,12 @@ class JpInputMethodService : InputMethodService() {
     private var candidatePanel: CandidatePanel? = null
     private var symbolPanel: SymbolPanel? = null
     private var agentPanel: AgentPanel? = null
-    /** エージェントを開いたときの対象文。結果を適用するまで保持する */
-    private var agentTarget: String = ""
+    /** キーボードを含むIME全体のルート。パネルの表示で高さが変わったときに再配置する */
+    private var inputRoot: View? = null
+    /** 選択テキストやクリップボード由来の固定対象。キーを打つと解除する */
+    private var agentOverrideText: String? = null
+    /** 直前にパネルへ表示した対象文 */
+    private var lastAgentText: String = ""
     /** エージェント要求の世代。閉じて開き直したときに古い結果を捨てる */
     private var agentSerial: Int = 0
     private var agentRequestId: Int? = null
@@ -154,8 +157,8 @@ class JpInputMethodService : InputMethodService() {
         val agent = AgentPanel(
             this,
             onAction = ::runExternalAction,
-            onCommand = ::runCommand,
-            onExecute = ::executePendingIntent,
+            onExecute = ::submitAgentPanel,
+            onPaste = ::pasteAgentClipboard,
             onClose = { setAgentPanel(false) },
         ).apply { visibility = View.GONE }
         symbolPanel = symbols
@@ -170,10 +173,11 @@ class JpInputMethodService : InputMethodService() {
             addView(kb, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
             addView(panel, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, 0))
             addView(symbols, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, 0))
-            addView(agent, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, 0))
         }
-        return LinearLayout(this).apply {
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            // エージェントはキーボードの上に出す。キーボードは隠さないので、開いたまま入力できる
+            addView(agent, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
             addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(prefs.candidateHeightDp)))
             addView(keyArea, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
             // Android 15 以降はキーボードも画面の下端まで描かれる。3ボタンのナビゲーションバーに重ならないよう、その分だけ持ち上げる
@@ -184,6 +188,8 @@ class JpInputMethodService : InputMethodService() {
                 insets
             }
         }
+        inputRoot = root
+        return root
     }
 
     override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
@@ -191,12 +197,14 @@ class JpInputMethodService : InputMethodService() {
         val f = attribute.toFieldInfo()
         val reset = tracker.onStartInput(f, restarting)
         field = f
+        agentOverrideText = null
+        pendingIntent = null
         // 入力欄が変わったら、前の欄のタグは使わない
         taggerFieldToken++
         taggerSerial++
         taggerTags = null
         taggerHandler.removeCallbacks(taggerRunnable)
-        agentPanel?.visibility = View.GONE
+        hideAgentPanel()
         clearComposer()
         // LINE などで「トークを切り替えると入力欄が作り直されるか」を実機で確かめるためのログ。
         // adb logcat -s JpKbd.Context で見られる。シークレット欄でも中身は出さない。
@@ -298,6 +306,7 @@ class JpInputMethodService : InputMethodService() {
         candidatesStart: Int, candidatesEnd: Int,
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        if (agentPanel?.visibility == View.VISIBLE) refreshAgentTarget()
         if (composer.isEmpty) {
             updateAutoCaps()
             updateEnglishSuggestions()
@@ -442,6 +451,20 @@ class JpInputMethodService : InputMethodService() {
     // ---- キー入力 ----
 
     private fun onKey(action: KeyAction) {
+        handleKey(action)
+        if (agentPanel?.visibility == View.VISIBLE) {
+            // 文字を変えるキーを打ったら、クリップボード等の固定対象ではなく現在の入力を対象にする
+            when (action) {
+                is KeyAction.Text, is KeyAction.Symbol, is KeyAction.Arrow, is KeyAction.CursorMove,
+                KeyAction.Backspace, KeyAction.Space, KeyAction.Enter, KeyAction.ToggleMode ->
+                    agentOverrideText = null
+                else -> Unit
+            }
+            refreshAgentTarget()
+        }
+    }
+
+    private fun handleKey(action: KeyAction) {
         val kb = keyboard ?: return
         when (action) {
             is KeyAction.Text -> {
@@ -595,6 +618,9 @@ class JpInputMethodService : InputMethodService() {
 
     private fun onToolbar(button: ToolbarButton) {
         val ic = currentInputConnection ?: return
+        if (button != ToolbarButton.AGENT && agentPanel?.visibility == View.VISIBLE) {
+            hideAgentPanel()
+        }
         when (button) {
             ToolbarButton.SYMBOLS -> setSymbolPanel(symbolPanel?.visibility != View.VISIBLE)
             ToolbarButton.AGENT -> setAgentPanel(agentPanel?.visibility != View.VISIBLE)
@@ -636,22 +662,16 @@ class JpInputMethodService : InputMethodService() {
         prefs.addRecentSymbol(s)
     }
 
-    /** 外部アプリパネルを開く・閉じる。開くときは、選択範囲かカーソル前の1行を対象にする */
+    /** エージェントパネルを開く・閉じる。キーボードは隠さず、上に入力欄を出す */
     private fun setAgentPanel(open: Boolean) {
         val panel = agentPanel ?: return
-        val kb = keyboard ?: return
         if (!open) {
-            panel.visibility = View.GONE
-            agentSerial++
-            agentRequestId?.let { tagger.cancel(it) }
-            agentRequestId = null
-            pendingIntent = null
+            hideAgentPanel()
             return
         }
         agentSerial++
         if (field?.isSecret == true) {
-            panel.visibility = View.GONE
-            pendingIntent = null
+            hideAgentPanel()
             return
         }
         val ic = currentInputConnection ?: return
@@ -660,13 +680,27 @@ class JpInputMethodService : InputMethodService() {
         if (!composer.isEmpty) commitText(flushText())
         setSymbolPanel(false)
         setExpanded(false)
-        agentTarget = if (selected.isNotEmpty()) selected else currentLineBeforeCursor(ic)
+        agentOverrideText = selected.ifBlank { null }
         pendingIntent = null
-        panel.layoutParams = panel.layoutParams.apply { height = kb.height }
-        panel.visibility = View.VISIBLE
-        panel.open(agentTarget, ExternalActionDetector.detect(agentTarget))
+        val target = currentAgentText()
+        lastAgentText = target
+        panel.open(target)
+        inputRoot?.requestLayout()
         // 固定アクションはモデル不要。コマンドに備えて、設定済みなら裏で読み込む
         if (prefs.agentEnabled && Lfm3Model.isDownloaded(this) && !tagger.isBound) tagger.start()
+    }
+
+    private fun hideAgentPanel() {
+        val panel = agentPanel ?: return
+        panel.visibility = View.GONE
+        panel.clearStatus()
+        inputRoot?.requestLayout()
+        agentSerial++
+        agentRequestId?.let { tagger.cancel(it) }
+        agentRequestId = null
+        pendingIntent = null
+        agentOverrideText = null
+        lastAgentText = ""
     }
 
     /** カーソルより前の最後の行（改行がなければ直前の500文字） */
@@ -677,11 +711,63 @@ class JpInputMethodService : InputMethodService() {
         return (line.ifEmpty { before.trim() }).takeLast(500)
     }
 
+    /** パネルの対象。選択テキスト → 固定対象（貼り付け等）→ カーソル前の1行 */
+    private fun currentAgentText(): String {
+        agentOverrideText?.let { return it }
+        val ic = currentInputConnection ?: return ""
+        val selected = ic.getSelectedText(0)?.toString().orEmpty()
+        return if (selected.isNotEmpty()) selected.take(4000) else currentLineBeforeCursor(ic)
+    }
+
+    /** 入力が変わったら、パネルの表示と使える操作を更新する */
+    private fun refreshAgentTarget(force: Boolean = false) {
+        val panel = agentPanel ?: return
+        if (panel.visibility != View.VISIBLE) return
+        val text = currentAgentText()
+        if (!force && text == lastAgentText) return
+        if (!force) {
+            agentSerial++
+            agentRequestId?.let { tagger.cancel(it) }
+            agentRequestId = null
+            pendingIntent = null
+            panel.clearStatus()
+        }
+        lastAgentText = text
+        panel.setTarget(text)
+        inputRoot?.requestLayout()
+    }
+
+    private fun pasteAgentClipboard() {
+        val panel = agentPanel ?: return
+        if (panel.visibility != View.VISIBLE) return
+        val clip = getSystemService(ClipboardManager::class.java).primaryClip
+        val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
+        if (text.isEmpty()) {
+            panel.showError("クリップボードが空です。")
+            return
+        }
+        val value = text.take(4000)
+        agentSerial++
+        agentRequestId?.let { tagger.cancel(it) }
+        agentRequestId = null
+        agentOverrideText = value
+        pendingIntent = null
+        lastAgentText = value
+        panel.clearStatus()
+        panel.setTarget(value)
+        inputRoot?.requestLayout()
+    }
+
     private fun runExternalAction(action: ExternalAction) {
         val panel = agentPanel ?: return
         if (panel.visibility != View.VISIBLE) return
+        val text = currentAgentText()
+        if (text.isBlank()) {
+            panel.showError("文章がありません。入力するか「貼り付け」を押してください。")
+            return
+        }
         pendingIntent = null
-        val intent = ExternalIntents.build(this, action, agentTarget)
+        val intent = ExternalIntents.build(this, action, text)
         if (intent == null) {
             panel.showError("この操作に必要な情報が見つかりません。")
             return
@@ -697,9 +783,18 @@ class JpInputMethodService : InputMethodService() {
     private fun launchExternal(intent: Intent) {
         val panel = agentPanel ?: return
         if (ExternalIntents.launch(this, intent)) {
-            setAgentPanel(false)
+            hideAgentPanel()
         } else {
             panel.showError("対応するアプリが見つかりません。")
+        }
+    }
+
+    /** 実行ボタン。プレビュー中はその操作、それ以外は自然文コマンドとして解釈する */
+    private fun submitAgentPanel() {
+        if (pendingIntent != null) {
+            executePendingIntent()
+        } else {
+            runCommand()
         }
     }
 
@@ -707,11 +802,12 @@ class JpInputMethodService : InputMethodService() {
     private fun runCommand() {
         val panel = agentPanel ?: return
         if (panel.visibility != View.VISIBLE) return
-        if (agentTarget.isBlank()) {
-            panel.showError("対象の文章がありません。文章を選択するか、入力してから開いてください。")
+        val command = currentAgentText()
+        if (command.isBlank()) {
+            panel.showError("文章がありません。入力するか「貼り付け」を押してください。")
             return
         }
-        if (agentTarget.length > IntentPrompt.MAX_COMMAND_CHARS) {
+        if (command.length > IntentPrompt.MAX_COMMAND_CHARS) {
             panel.showError("コマンドが長すぎます（${IntentPrompt.MAX_COMMAND_CHARS}文字まで）")
             return
         }
@@ -731,7 +827,7 @@ class JpInputMethodService : InputMethodService() {
         panel.showLoading("コマンドを解釈中…")
         val serial = ++agentSerial
         val fieldToken = taggerFieldToken
-        agentRequestId = tagger.command(agentTarget, TaggerClient.DEFAULT_COMMAND_TIMEOUT_MS) { call ->
+        agentRequestId = tagger.command(command, TaggerClient.DEFAULT_COMMAND_TIMEOUT_MS) { call ->
             if (serial != agentSerial || fieldToken != taggerFieldToken || panel.visibility != View.VISIBLE) {
                 return@command
             }
@@ -741,6 +837,7 @@ class JpInputMethodService : InputMethodService() {
                 return@command
             }
             if (call is IntentCall.None) {
+                pendingIntent = null
                 panel.showStatus(call.message)
                 return@command
             }
@@ -1007,6 +1104,7 @@ class JpInputMethodService : InputMethodService() {
         clearComposer()
         setExpanded(false)
         refreshComposing(updateEditor = false)
+        refreshAgentTarget()
     }
 
     private fun refreshComposing(updateEditor: Boolean = true, resetCandidates: Boolean = false) {

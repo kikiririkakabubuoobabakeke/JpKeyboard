@@ -23,6 +23,7 @@ import androidx.preference.PreferenceScreen
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import dev.jpkeyboard.BuildConfig
 import dev.jpkeyboard.R
+import dev.jpkeyboard.agent.ExternalAppSettings
 import dev.jpkeyboard.tagger.Lfm3Model
 import java.util.concurrent.CancellationException
 
@@ -103,6 +104,12 @@ class SettingsFragment : PreferenceFragmentCompat(), PreferenceFragmentCompat.On
 
     /** 外部アプリ連携。カスタムURL・URIは「カスタム」を選んだときだけ出す */
     private fun setupExternalApps() {
+        // 旧「Google」は「Google（標準）」と同じなので、保存値を移行する
+        findPreference<androidx.preference.ListPreference>(Prefs.EXTERNAL_SEARCH_MODE)?.let { search ->
+            if (search.value == ExternalAppSettings.SEARCH_GOOGLE) {
+                search.value = ExternalAppSettings.SEARCH_SYSTEM
+            }
+        }
         for ((modeKey, valueKey) in externalAppPairs) {
             val mode = findPreference<androidx.preference.ListPreference>(modeKey) ?: continue
             val value = findPreference<androidx.preference.EditTextPreference>(valueKey) ?: continue

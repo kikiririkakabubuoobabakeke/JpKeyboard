@@ -94,17 +94,15 @@
         <item>custom</item>
     </string-array>
     <string-array name="external_search_mode_labels">
-        <item>システム</item>
+        <item>Google（標準）</item>
         <item>Baidu</item>
         <item>Bing</item>
-        <item>Google</item>
         <item>カスタムURL</item>
     </string-array>
     <string-array name="external_search_mode_values">
         <item>system</item>
         <item>baidu</item>
         <item>bing</item>
-        <item>google</item>
         <item>custom</item>
     </string-array>
 </resources>

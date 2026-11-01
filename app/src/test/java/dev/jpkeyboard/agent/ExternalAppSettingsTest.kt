@@ -72,8 +72,11 @@ class ExternalAppSettingsTest {
     }
 
     @Test
-    fun systemSearchHasNoTemplate() {
-        assertNull(ExternalAppSettings.searchTemplate(ExternalAppSettings.SEARCH_SYSTEM, "https://example.com/?q={query}"))
+    fun systemSearchUsesGoogleTemplate() {
+        assertEquals(
+            "https://www.google.com/search?q={query}",
+            ExternalAppSettings.searchTemplate(ExternalAppSettings.SEARCH_SYSTEM, "https://example.com/?q={query}"),
+        )
     }
 
     @Test

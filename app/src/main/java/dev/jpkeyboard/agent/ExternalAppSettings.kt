@@ -57,11 +57,11 @@ data class ExternalAppSettings(
             else -> null
         }
 
-        /** 検索プリセットの URL テンプレート。システム検索は URL を使わないので null */
+        /** 検索プリセットの URL テンプレート。ブラウザに確実に検索語を渡すため、常に URL を使う */
         fun searchTemplate(mode: String, customUrl: String): String? = when (mode.trim().lowercase()) {
+            SEARCH_SYSTEM, SEARCH_GOOGLE -> "https://www.google.com/search?q={query}"
             SEARCH_BAIDU -> "https://www.baidu.com/s?wd={query}"
             SEARCH_BING -> "https://www.bing.com/search?q={query}"
-            SEARCH_GOOGLE -> "https://www.google.com/search?q={query}"
             SEARCH_CUSTOM -> customUrl
             else -> null
         }

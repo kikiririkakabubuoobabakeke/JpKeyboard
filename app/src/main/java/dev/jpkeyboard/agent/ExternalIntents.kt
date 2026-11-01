@@ -1,6 +1,5 @@
 package dev.jpkeyboard.agent
 
-import android.app.SearchManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -97,12 +96,9 @@ object ExternalIntents {
 
     private fun search(context: Context, text: String, settings: ExternalAppSettings): Intent {
         val template = ExternalAppSettings.searchTemplate(settings.searchMode, settings.searchUrl)
-        if (template != null) {
-            ExternalAppSettings.render(template, text)?.let { return openUrl(it) }
-        }
-        val web = Intent(Intent.ACTION_WEB_SEARCH).putExtra(SearchManager.QUERY, text)
-        if (hasHandler(context, web)) return web
-        return openUrl(GOOGLE_SEARCH + enc(text))
+            ?: Prefs.DEFAULT_EXTERNAL_SEARCH_URL
+        val url = ExternalAppSettings.render(template, text) ?: (GOOGLE_SEARCH + enc(text))
+        return openUrl(url)
     }
 
     private fun dial(number: String): Intent =
