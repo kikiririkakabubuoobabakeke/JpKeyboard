@@ -86,6 +86,10 @@ class AgentPanel(
         gravity = Gravity.CENTER_VERTICAL
     }
     private val actionButtons = ArrayList<TextView>()
+    private val actionDivider = View(context).apply {
+        setBackgroundColor(context.getColor(R.color.key_pressed))
+        visibility = View.GONE
+    }
     private var renderedActions: List<ExternalAction> = emptyList()
     private val statusView = TextView(context).apply {
         setTextColor(textColor)
@@ -128,7 +132,7 @@ class AgentPanel(
         // プレビューは入力欄の上に出す。下に足すと「実行」の位置が動いて押しにくくなる
         addView(statusArea, LayoutParams(LayoutParams.MATCH_PARENT, dp(72)).apply { topMargin = dp(4) })
         addView(inputRow(), LayoutParams(LayoutParams.MATCH_PARENT, dp(44)).apply { topMargin = dp(6) })
-        addView(actionScroll(), LayoutParams(LayoutParams.MATCH_PARENT, dp(44)).apply { topMargin = dp(4) })
+        addView(actionBar(), LayoutParams(LayoutParams.MATCH_PARENT, dp(44)).apply { topMargin = dp(4) })
         renderActions(emptyList())
     }
 
@@ -232,37 +236,43 @@ class AgentPanel(
         addView(executeButton, LayoutParams(dp(64), LayoutParams.MATCH_PARENT))
     }
 
-    private fun actionScroll(): View = HorizontalScrollView(context).apply {
-        isHorizontalScrollBarEnabled = false
-        isVerticalScrollBarEnabled = false
-        overScrollMode = View.OVER_SCROLL_NEVER
-        addView(actionRow)
+    /**
+     * 「貼り付け」は左に固定し、そのあとの操作（URLを開く・翻訳など）だけを横にスライドさせる。
+     * 「貼り付け」は対象を入れる操作で、ほかの（対象を使う）操作とは別物なので、枠線だけの見た目にして区切る
+     */
+    private fun actionBar(): View = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        val paste = chip("貼り付け").apply {
+            setTextColor(accent)
+            background = RippleDrawable(ColorStateList.valueOf(context.getColor(R.color.key_pressed)),
+                rounded(Color.TRANSPARENT, dp(18).toFloat(), stroke = true, strokeColor = accent), null)
+            setOnClickListener { onPaste() }
+        }
+        actionButtons += paste
+        addView(paste, LayoutParams(LayoutParams.WRAP_CONTENT, dp(36)).apply { marginEnd = dp(8) })
+        addView(actionDivider, LayoutParams(dp(1), dp(24)).apply { marginEnd = dp(8) })
+        addView(HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(actionRow)
+        }, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
     }
 
     private fun renderActions(actions: List<ExternalAction>) {
         actionRow.removeAllViews()
-        actionButtons.clear()
-        // 「貼り付け」は対象を入れる操作で、ほかの（対象を使う）操作とは別物なので、枠線だけの見た目にして区切る
-        addActionChip("貼り付け", outlined = true) { onPaste() }
-        if (actions.isNotEmpty()) {
-            actionRow.addView(View(context).apply { setBackgroundColor(context.getColor(R.color.key_pressed)) },
-                LayoutParams(dp(1), dp(24)).apply { marginEnd = dp(8); gravity = Gravity.CENTER_VERTICAL })
-        }
+        // 先頭の「貼り付け」は固定なので残す
+        while (actionButtons.size > 1) actionButtons.removeAt(actionButtons.lastIndex)
+        actionDivider.visibility = if (actions.isEmpty()) View.GONE else View.VISIBLE
         for (action in actions) {
             addActionChip(action.label) { onAction(action) }
         }
         updateEnabled()
     }
 
-    private fun addActionChip(label: String, outlined: Boolean = false, onClick: () -> Unit) {
-        val view = chip(label).apply {
-            if (outlined) {
-                setTextColor(accent)
-                background = RippleDrawable(ColorStateList.valueOf(context.getColor(R.color.key_pressed)),
-                    rounded(Color.TRANSPARENT, dp(18).toFloat(), stroke = true, strokeColor = accent), null)
-            }
-            setOnClickListener { onClick() }
-        }
+    private fun addActionChip(label: String, onClick: () -> Unit) {
+        val view = chip(label).apply { setOnClickListener { onClick() } }
         actionRow.addView(view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(36)).apply { marginEnd = dp(8) })
         actionButtons += view
     }
