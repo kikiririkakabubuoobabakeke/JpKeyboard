@@ -61,6 +61,9 @@ class AgentPanel(
         visibility = View.GONE
         setOnClickListener { onExecute() }
     }
+    private val commandButton = button("コマンド").apply {
+        setOnClickListener { onCommand() }
+    }
     private val closeButton = button("閉じる").apply {
         setOnClickListener { onClose() }
     }
@@ -85,10 +88,6 @@ class AgentPanel(
                 LayoutParams(LayoutParams.WRAP_CONTENT, dp(36)).apply { marginEnd = dp(8) },
             )
         }
-        actionRow.addView(
-            chip("コマンド").apply { setOnClickListener { onCommand() } },
-            LayoutParams(LayoutParams.WRAP_CONTENT, dp(36)),
-        )
         statusView.text = if (actions.isEmpty()) {
             "文章を選択するか、入力してから開いてください"
         } else {
@@ -96,6 +95,7 @@ class AgentPanel(
         }
         progress.visibility = View.GONE
         executeButton.visibility = View.GONE
+        setActionsEnabled(true)
         visibility = View.VISIBLE
     }
 
@@ -134,6 +134,7 @@ class AgentPanel(
             },
             LayoutParams(0, LayoutParams.MATCH_PARENT, 1f),
         )
+        addView(commandButton, LayoutParams(LayoutParams.WRAP_CONTENT, dp(34)).apply { marginEnd = dp(8) })
         addView(button("閉じる").apply { setOnClickListener { onClose() } }, LayoutParams(LayoutParams.WRAP_CONTENT, dp(34)))
     }
 
@@ -161,6 +162,7 @@ class AgentPanel(
     }
 
     private fun setActionsEnabled(enabled: Boolean) {
+        commandButton.isEnabled = enabled
         for (i in 0 until actionRow.childCount) actionRow.getChildAt(i).isEnabled = enabled
     }
 
