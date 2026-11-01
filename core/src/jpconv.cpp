@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
-#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <optional>
@@ -67,9 +66,6 @@ struct jpconv_model {
 };
 
 namespace {
-
-// 予測変換で語の候補を複数出すときに、1文字目で枝分かれさせる数
-constexpr int kWordBranches = 4;
 
 struct AbortState {
     const jpconv_model *m;
@@ -488,14 +484,6 @@ jpconv_model *jpconv_model_load(const char *gguf_path, const jpconv_model_params
     cp.kv_unified = true;
     cp.no_perf = true;
     if (mp.n_gpu_layers == 0) cp.offload_kqv = false;
-    // JPCONV_KV_F32=1 で、KV キャッシュを f32 にして flash attention を切る。zenz-v2.5-medium は2層目の K が大きく（最大400ほど）、
-    // f16 の KV キャッシュだと Q と掛けたときに f16 の範囲を超えて NaN になる（どの入力でも同じ出力になる）。
-    // 読み込むときに見るので、モデルごとに切り替えられる
-    if (const char *kv = std::getenv("JPCONV_KV_F32"); kv && std::strcmp(kv, "1") == 0) {
-        cp.type_k = GGML_TYPE_F32;
-        cp.type_v = GGML_TYPE_F32;
-        cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
-    }
     llama_context *ctx = llama_init_from_model(model, cp);
     if (!ctx) {
         llama_model_free(model);
@@ -819,244 +807,6 @@ int jpconv_score(jpconv_model *m,
     return JPCONV_OK;
 }
 
-int jpconv_predict_reading(jpconv_model *m,
-                           const jpconv_conditions *cond_in,
-                           const char *reading,
-                           int max_chars,
-                           char *out, int out_size) {
-    return jpconv_predict_reading_from(m, cond_in, reading, nullptr, 0, max_chars, out, out_size, nullptr);
-}
-
-int jpconv_predict_reading_from(jpconv_model *m,
-                                const jpconv_conditions *cond_in,
-                                const char *reading,
-                                const char *const *first_options, int n_options,
-                                int max_chars,
-                                char *out, int out_size,
-                                float *confidence) {
-    if (!m || !reading || !*reading || !out || out_size <= 0 || max_chars <= 0) return JPCONV_ERR_INVALID;
-    if (n_options < 0 || (n_options > 0 && !first_options)) return JPCONV_ERR_INVALID;
-    const uint64_t started_at = m->generation.load();
-    std::lock_guard<std::mutex> lock(m->mutex);
-    Session session(m, started_at);
-    const AbortState &abort = session.abort_state();
-
-    // 変換のプロンプトから最後の「出力」タグを除いたもの。zenz は読みの続きも覚えているので、続きを読みとして書かせる
-    std::string text = build_prompt(to_conditions(cond_in, reading), reading);
-    std::string tag;
-    append_utf8(tag, kTagOutput);
-    if (text.size() < tag.size() || text.compare(text.size() - tag.size(), tag.size(), tag) != 0) return JPCONV_ERR_INVALID;
-    text.resize(text.size() - tag.size());
-    const auto prompt = tokenize(m, text);
-    if (prompt.empty() || prompt.size() + max_chars > static_cast<size_t>(m->n_ctx)) return JPCONV_ERR_INVALID;
-
-    llama_batch batch = llama_batch_init(m->n_batch, 0, 1);
-    struct BatchGuard { llama_batch &b; ~BatchGuard() { llama_batch_free(b); } } guard{batch};
-    batch.n_tokens = 0;
-    for (size_t i = reuse_kept_prompt(m, prompt, true); i < prompt.size(); ++i) {
-        batch_add(batch, prompt[i], static_cast<llama_pos>(i), 0, i + 1 == prompt.size());
-    }
-    if (int rc = decode(m, batch, abort); rc != JPCONV_OK) return rc;
-    m->kept_prompt = prompt;
-
-    // 続きの書き出しの候補（打ちかけのローマ字から入りうるかな）。トークンの並びにしておき、
-    // 書いた並びが候補の途中（「キ」のあと「キャ」「キュ」…のどれか）の間は、候補に沿う文字の中から選ぶ
-    std::vector<std::vector<llama_token>> options;
-    for (int i = 0; i < n_options; ++i) {
-        if (!first_options[i] || !*first_options[i]) continue;
-        auto tokens = tokenize(m, hiragana_to_katakana(sanitize_field(first_options[i])));
-        if (!tokens.empty()) options.push_back(std::move(tokens));
-    }
-    std::vector<llama_token> written;
-    auto allowed_next = [&](std::vector<llama_token> &allowed) {
-        allowed.clear();
-        for (const auto &o : options) {
-            if (o.size() < written.size() || !std::equal(written.begin(), written.end(), o.begin())) continue;
-            if (o.size() == written.size()) return false;  // 候補の1つを書き終えた。ここからは自由に書く
-            allowed.push_back(o[written.size()]);
-        }
-        return !allowed.empty();
-    };
-    std::vector<llama_token> allowed;
-
-    std::string more;
-    llama_pos pos = static_cast<llama_pos>(prompt.size());
-    for (int step = 0; step < max_chars; ++step) {
-        const float *lg = llama_get_logits_ith(m->ctx, batch.n_tokens - 1);
-        const float lse = log_sum_exp(lg, m->n_vocab);
-        llama_token t;
-        if (!options.empty() && allowed_next(allowed)) {
-            t = allowed[0];
-            for (llama_token a : allowed) if (lg[a] > lg[t]) t = a;
-        } else {
-            t = argmax(lg, m->n_vocab);
-        }
-        written.push_back(t);
-        // カタカナ1文字（と長音）のトークンだけを続きとして受け取る。句読点・タグ・終端が来たらそこまで
-        const std::string &piece = m->pieces[t];
-        size_t p = 0;
-        char32_t cp = 0;
-        if (m->is_terminator[t] || !next_codepoint(piece, p, cp) || p != piece.size() ||
-            !((cp >= 0x30A1 && cp <= 0x30F6) || cp == 0x30FC)) break;
-        more += piece;
-        // その文字をどれだけ確信して選んだか。語の中では高く、語の切れ目のあと（次に何が来るか決まらない所）で下がる
-        if (confidence) confidence[step] = std::exp(lg[t] - lse);
-        if (step + 1 == max_chars) break;
-        batch.n_tokens = 0;
-        batch_add(batch, t, pos++, 0, true);
-        if (int rc = decode(m, batch, abort); rc != JPCONV_OK) return rc;
-        // 予想した読みの計算結果も残す。続けて「読み＋予想した読み」を変換するとき、ここまでを流し直さずに済む
-        m->kept_prompt.push_back(t);
-    }
-    if (static_cast<int>(more.size()) + 1 > out_size) return JPCONV_ERR_BUFFER;
-    std::memcpy(out, more.c_str(), more.size() + 1);
-    return static_cast<int>(count_chars(more));
-}
-
-int jpconv_predict_words(jpconv_model *m,
-                         const jpconv_conditions *cond_in,
-                         const char *reading,
-                         const char *const *first_options, int n_options,
-                         int n_words, int max_chars,
-                         char *out, int out_size,
-                         float *scores, float *end_prob) {
-    if (!m || !reading || !*reading || !out || out_size <= 0 || max_chars <= 0 || n_words <= 0) return JPCONV_ERR_INVALID;
-    if (n_options < 0 || (n_options > 0 && !first_options)) return JPCONV_ERR_INVALID;
-    const uint64_t started_at = m->generation.load();
-    std::lock_guard<std::mutex> lock(m->mutex);
-    Session session(m, started_at);
-    const AbortState &abort = session.abort_state();
-
-    // 変換のプロンプトから最後の「出力」タグを除いたもの（jpconv_predict_reading_from と同じ）
-    std::string text = build_prompt(to_conditions(cond_in, reading), reading);
-    std::string tag;
-    append_utf8(tag, kTagOutput);
-    if (text.size() < tag.size() || text.compare(text.size() - tag.size(), tag.size(), tag) != 0) return JPCONV_ERR_INVALID;
-    text.resize(text.size() - tag.size());
-    const auto prompt = tokenize(m, text);
-    const int n_branch = std::min({kWordBranches, m->n_seq_max - 1});
-    if (prompt.empty() || n_branch <= 0 || prompt.size() + max_chars > static_cast<size_t>(m->n_ctx)) return JPCONV_ERR_INVALID;
-
-    llama_batch batch = llama_batch_init(std::max<int>(m->n_batch, n_branch), 0, 1);
-    struct BatchGuard { llama_batch &b; ~BatchGuard() { llama_batch_free(b); } } guard{batch};
-    batch.n_tokens = 0;
-    for (size_t i = reuse_kept_prompt(m, prompt, true); i < prompt.size(); ++i) {
-        batch_add(batch, prompt[i], static_cast<llama_pos>(i), 0, i + 1 == prompt.size());
-    }
-    if (int rc = decode(m, batch, abort); rc != JPCONV_OK) return rc;
-    m->kept_prompt = prompt;
-
-    // 書き出しの候補（打ちかけのローマ字から入りうるかな）。トークンの並びにしておく
-    std::vector<std::vector<llama_token>> options;
-    for (int i = 0; i < n_options; ++i) {
-        if (!first_options[i] || !*first_options[i]) continue;
-        auto tokens = tokenize(m, hiragana_to_katakana(sanitize_field(first_options[i])));
-        if (!tokens.empty()) options.push_back(std::move(tokens));
-    }
-    // written のあとに書いてよいトークン。候補の途中なら候補に沿うものだけ（空なら制限なし）
-    auto allowed_after = [&](const std::vector<llama_token> &written, std::vector<llama_token> &allowed) {
-        allowed.clear();
-        for (const auto &o : options) {
-            if (o.size() < written.size() || !std::equal(written.begin(), written.end(), o.begin())) continue;
-            if (o.size() == written.size()) { allowed.clear(); return false; }
-            allowed.push_back(o[written.size()]);
-        }
-        return !allowed.empty();
-    };
-    auto is_kana = [&](llama_token t) {
-        const std::string &piece = m->pieces[t];
-        size_t p = 0;
-        char32_t cp = 0;
-        return !m->is_terminator[t] && next_codepoint(piece, p, cp) && p == piece.size() &&
-               ((cp >= 0x30A1 && cp <= 0x30F6) || cp == 0x30FC);
-    };
-
-    // 1文字目：確率の高い順に、枝分かれさせる文字を選ぶ。「ここで終わり」の確率も返す（打った読みで語が完結している度合い）
-    struct Branch { std::vector<llama_token> tokens; float logprob; bool done; };
-    std::vector<Branch> branches;
-    {
-        const float *lg = llama_get_logits_ith(m->ctx, batch.n_tokens - 1);
-        const float lse = log_sum_exp(lg, m->n_vocab);
-        if (end_prob) *end_prob = std::exp(terminator_logprob(m, lg, lse));
-        std::vector<llama_token> allowed;
-        std::vector<int> order;
-        if (!options.empty() && allowed_after({}, allowed)) {
-            order.assign(allowed.begin(), allowed.end());
-            std::sort(order.begin(), order.end());
-            order.erase(std::unique(order.begin(), order.end()), order.end());
-            std::sort(order.begin(), order.end(), [&](int a, int b) { return lg[a] > lg[b]; });
-        } else {
-            order = top_k(lg, m->n_vocab, n_branch * 4);
-        }
-        for (int t : order) {
-            if (static_cast<int>(branches.size()) >= n_branch) break;
-            if (!is_kana(t)) continue;
-            branches.push_back({{static_cast<llama_token>(t)}, lg[t] - lse, false});
-        }
-    }
-    if (branches.empty()) {
-        out[0] = '\0';
-        return 0;
-    }
-    // 枝ごとに系列を分け、1文字ずつまとめて書き進める。語の終わり（終端）が来たら止める
-    llama_memory_t mem = llama_get_memory(m->ctx);
-    for (size_t b = 0; b < branches.size(); ++b) llama_memory_seq_cp(mem, 0, static_cast<llama_seq_id>(b + 1), -1, -1);
-    std::vector<int> row(branches.size(), -1);
-    for (int step = 1; step <= max_chars; ++step) {
-        if (cancelled(abort)) return JPCONV_CANCELLED;
-        batch.n_tokens = 0;
-        for (size_t b = 0; b < branches.size(); ++b) {
-            row[b] = -1;
-            if (branches[b].done) continue;
-            if (static_cast<int>(branches[b].tokens.size()) >= max_chars) { branches[b].done = true; continue; }
-            row[b] = batch.n_tokens;
-            batch_add(batch, branches[b].tokens.back(), static_cast<llama_pos>(prompt.size() + branches[b].tokens.size() - 1),
-                      static_cast<llama_seq_id>(b + 1), true);
-        }
-        if (batch.n_tokens == 0) break;
-        if (int rc = decode(m, batch, abort); rc != JPCONV_OK) return rc;
-        std::vector<llama_token> allowed;
-        for (size_t b = 0; b < branches.size(); ++b) {
-            if (row[b] < 0) continue;
-            const float *lg = llama_get_logits_ith(m->ctx, row[b]);
-            const float lse = log_sum_exp(lg, m->n_vocab);
-            Branch &br = branches[b];
-            if (!options.empty() && allowed_after(br.tokens, allowed)) {
-                llama_token t = allowed[0];
-                for (llama_token a : allowed) if (lg[a] > lg[t]) t = a;
-                br.tokens.push_back(t);
-                br.logprob += lg[t] - lse;
-                continue;
-            }
-            const llama_token t = argmax(lg, m->n_vocab);
-            if (!is_kana(t)) {
-                br.logprob += terminator_logprob(m, lg, lse);
-                br.done = true;
-                continue;
-            }
-            br.tokens.push_back(t);
-            br.logprob += lg[t] - lse;
-        }
-    }
-    std::stable_sort(branches.begin(), branches.end(), [](const Branch &a, const Branch &b) { return a.logprob > b.logprob; });
-
-    std::unordered_set<std::string> seen;
-    int count = 0;
-    int written_bytes = 0;
-    for (const Branch &br : branches) {
-        if (count >= n_words) break;
-        const std::string word = to_text(m, br.tokens);
-        if (word.empty() || !seen.insert(word).second) continue;
-        const int need = static_cast<int>(word.size()) + 1;
-        if (written_bytes + need > out_size) return JPCONV_ERR_BUFFER;
-        std::memcpy(out + written_bytes, word.c_str(), need);
-        written_bytes += need;
-        if (scores) scores[count] = br.logprob;
-        ++count;
-    }
-    return count;
-}
-
 // 下書きを検証役でまとめて確かめ、最初に食い違った位置で検証役の文字に置き換えて、続きを書き直す。
 // 流れは azooKey の Zenzai（AzooKeyKanaKanjiConverter、MIT。zenzai.swift と ZenzCandidateEvaluator.swift）を参考にした。
 // コードは取り込んでいない。Zenzai は辞書の変換結果を下書きにするが、ここでは小さいモデルが下書きを書く。
@@ -1199,7 +949,7 @@ int jpconv_refine(jpconv_model *drafter, jpconv_model *v,
         if (std::find(others.begin(), others.end(), tokens) != others.end()) return;
         others.push_back(std::move(tokens));
     };
-    for (int i = 0; i < n_drafts && !params->drafts_as_hint_only; ++i) {
+    for (int i = 0; i < n_drafts; ++i) {
         if (drafts[i] && *drafts[i]) add_other(tokenize(v, drafts[i]));
     }
     // 採点に使える系列の数と文脈長に収める。drafts が多くても、迷った位置から作る候補の枠は残す

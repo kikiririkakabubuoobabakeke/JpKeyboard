@@ -95,10 +95,7 @@ class ConversionEngine(private val context: Context) {
                     if (handles.containsKey(model)) continue
                     val t0 = SystemClock.elapsedRealtime()
                     val file = ModelFiles.ensure(context, model)
-                    if (model.kvF32) NativeConverter.setEnv("JPCONV_KV_F32", "1")
-                    val nCtx = if (model.nCtx > 0) model.nCtx else N_CTX
-                    val h = NativeConverter.load(file.absolutePath, threads, SEQ_MAX, nCtx, if (gpu) GPU_LAYERS else 0)
-                    if (model.kvF32) NativeConverter.setEnv("JPCONV_KV_F32", "")
+                    val h = NativeConverter.load(file.absolutePath, threads, SEQ_MAX, N_CTX, if (gpu) GPU_LAYERS else 0)
                     check(h != 0L) { "failed to load ${model.name}" }
                     handles[model] = h
                     Log.i(TAG, "loaded ${model.name} in ${SystemClock.elapsedRealtime() - t0}ms gpu=$gpu")

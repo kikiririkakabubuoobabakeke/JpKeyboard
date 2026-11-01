@@ -1,10 +1,7 @@
 package dev.jpkeyboard.engine
 
-/**
- * zenz のモデル。ファイルは assets に同梱する。
- * kvF32：KV キャッシュを f32 にして読み込む（f16 だと計算が壊れるモデル）。nCtx：文脈長（0 なら既定）
- */
-enum class ZenzModel(val assetName: String, val kvF32: Boolean = false, val nCtx: Int = 0) {
+/** zenz のモデル。ファイルは assets に同梱する。 */
+enum class ZenzModel(val assetName: String) {
     XSMALL("zenz-v3.2-xsmall-Q5_K_M.gguf"),
     SMALL("zenz-v3.2-small-Q5_K_M.gguf"),
 }

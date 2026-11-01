@@ -877,23 +877,6 @@ int jpconv_dict_word_end_at(jpconv_dict *d, const char *reading, int from,
     return end;
 }
 
-int jpconv_dict_last_clause_end(jpconv_dict *d, const char *reading) {
-    if (!d || !reading) return JPCONV_ERR_INVALID;
-    std::lock_guard<std::mutex> lock(d->mutex);
-    Lattice L;
-    build_lattice(d, reading, L);
-    const int n = static_cast<int>(L.chars.size());
-    if (n == 0) return 0;
-    const std::vector<Candidate> candidates = search(d, L);
-    if (candidates.empty()) return 0;
-    const Candidate &c = candidates[0];
-    int last = 0;
-    for (size_t k = 0; k + 1 < c.ends.size(); ++k) {
-        if (is_clause_boundary(c.rcids[k], c.lcids[k + 1])) last = c.ends[k];
-    }
-    return last;
-}
-
 int jpconv_dict_first_clause_end(jpconv_dict *d, const char *reading) {
     if (!d || !reading) return JPCONV_ERR_INVALID;
     std::lock_guard<std::mutex> lock(d->mutex);

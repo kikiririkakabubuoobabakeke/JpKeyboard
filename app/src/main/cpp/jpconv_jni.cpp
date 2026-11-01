@@ -203,89 +203,6 @@ Java_dev_jpkeyboard_engine_NativeConverter_score(JNIEnv *env, jobject, jlong h,
     return out;
 }
 
-// 戻り値：打ちかけの読みの続きとして予想した読み（カタカナ）。予想できなければ空文字列、失敗・打ち切りなら null
-JNIEXPORT jstring JNICALL
-Java_dev_jpkeyboard_engine_NativeConverter_predictReading(JNIEnv *env, jobject, jlong h,
-                                                           jstring profile, jstring left, jstring right, jstring reading,
-                                                           jobjectArray firstOptions, jint maxChars, jfloatArray confidenceOut) {
-    const std::string p = to_utf8(env, profile), l = to_utf8(env, left), r = to_utf8(env, right), rd = to_utf8(env, reading);
-    jpconv_conditions cond{p.c_str(), l.c_str(), r.c_str()};
-    const int n = firstOptions ? env->GetArrayLength(firstOptions) : 0;
-    std::vector<std::string> opts(n);
-    std::vector<const char *> ptrs(n);
-    for (int i = 0; i < n; ++i) {
-        auto js = static_cast<jstring>(env->GetObjectArrayElement(firstOptions, i));
-        opts[i] = to_utf8(env, js);
-        env->DeleteLocalRef(js);
-        ptrs[i] = opts[i].c_str();
-    }
-    char out[512];
-    std::vector<float> confidence(maxChars > 0 ? maxChars : 0);
-    const int k = jpconv_predict_reading_from(handle(h), &cond, rd.c_str(), ptrs.data(), n, maxChars, out, sizeof(out),
-                                              confidence.data());
-    if (k < 0) return nullptr;
-    if (confidenceOut != nullptr) {
-        const jsize room = env->GetArrayLength(confidenceOut);
-        env->SetFloatArrayRegion(confidenceOut, 0, std::min<jsize>(k, room), confidence.data());
-    }
-    return from_utf8(env, out);
-}
-
-// 戻り値：語の残りの候補（カタカナ、確率の高い順）。scoresOut に対数確率、
-// endProbOut[0] に「打った読みのままで語が終わる確率」を入れる。失敗・打ち切りなら null
-JNIEXPORT jobjectArray JNICALL
-Java_dev_jpkeyboard_engine_NativeConverter_predictWords(JNIEnv *env, jobject, jlong h,
-                                                         jstring profile, jstring left, jstring right, jstring reading,
-                                                         jobjectArray firstOptions, jint nWords, jint maxChars,
-                                                         jfloatArray scoresOut, jfloatArray endProbOut) {
-    const std::string p = to_utf8(env, profile), l = to_utf8(env, left), r = to_utf8(env, right), rd = to_utf8(env, reading);
-    jpconv_conditions cond{p.c_str(), l.c_str(), r.c_str()};
-    const int n = firstOptions ? env->GetArrayLength(firstOptions) : 0;
-    std::vector<std::string> opts(n);
-    std::vector<const char *> ptrs(n);
-    for (int i = 0; i < n; ++i) {
-        auto js = static_cast<jstring>(env->GetObjectArrayElement(firstOptions, i));
-        opts[i] = to_utf8(env, js);
-        env->DeleteLocalRef(js);
-        ptrs[i] = opts[i].c_str();
-    }
-    char buf[1024];
-    std::vector<float> scores(nWords > 0 ? nWords : 0);
-    float end_prob = 0;
-    const int k = jpconv_predict_words(handle(h), &cond, rd.c_str(), ptrs.data(), n, nWords, maxChars, buf, sizeof(buf),
-                                       scores.data(), &end_prob);
-    if (k < 0) return nullptr;
-    if (scoresOut) env->SetFloatArrayRegion(scoresOut, 0, std::min<jsize>(k, env->GetArrayLength(scoresOut)), scores.data());
-    if (endProbOut && env->GetArrayLength(endProbOut) > 0) env->SetFloatArrayRegion(endProbOut, 0, 1, &end_prob);
-    jobjectArray out = env->NewObjectArray(k, env->FindClass("java/lang/String"), nullptr);
-    for (int i = 0, off = 0; i < k; ++i) {
-        std::string s(buf + off);
-        off += static_cast<int>(s.size()) + 1;
-        jstring js = from_utf8(env, s);
-        env->SetObjectArrayElement(out, i, js);
-        env->DeleteLocalRef(js);
-    }
-    return out;
-}
-
-// 戻り値：hint（すでにある変換結果）を下書きにして reading を変換した結果。下書きと合っている部分はまとめて確かめるので、
-// 一から書くより速い。予測変換で、伸ばした読みを変換するときに使う。失敗・打ち切りなら null
-JNIEXPORT jstring JNICALL
-Java_dev_jpkeyboard_engine_NativeConverter_convertWithHint(JNIEnv *env, jobject, jlong h,
-                                                            jstring profile, jstring left, jstring right, jstring reading,
-                                                            jstring hint, jint maxTokens) {
-    const std::string p = to_utf8(env, profile), l = to_utf8(env, left), r = to_utf8(env, right), rd = to_utf8(env, reading);
-    const std::string hn = to_utf8(env, hint);
-    jpconv_conditions cond{p.c_str(), l.c_str(), r.c_str()};
-    jpconv_refine_params rp{maxTokens, 0, 0, 0, nullptr, 0, 0, 1};
-    const char *drafts[1] = {hn.c_str()};
-    char out[1024];
-    float score;
-    const int n = jpconv_refine(handle(h), handle(h), &cond, rd.c_str(), drafts, hn.empty() ? 0 : 1, &rp, out, sizeof(out), &score, 1);
-    if (n <= 0) return nullptr;
-    return from_utf8(env, out);
-}
-
 // 戻り値：確かめ直した候補の配列（検証役の確率の高い順）。scoresOut に各候補の対数確率を入れる。打ち切り・失敗なら null
 JNIEXPORT jobjectArray JNICALL
 Java_dev_jpkeyboard_engine_NativeConverter_refine(JNIEnv *env, jobject, jlong drafter, jlong verifier,
@@ -409,11 +326,6 @@ Java_dev_jpkeyboard_engine_NativeConverter_dictWordEnd(JNIEnv *env, jobject, jlo
     }
     return jpconv_dict_word_end_at(reinterpret_cast<jpconv_dict *>(h), to_utf8(env, reading).c_str(), from,
                                    reinterpret_cast<const int *>(cs.data()), cc.data(), static_cast<int>(n));
-}
-
-JNIEXPORT jint JNICALL
-Java_dev_jpkeyboard_engine_NativeConverter_dictLastClauseEnd(JNIEnv *env, jobject, jlong h, jstring reading) {
-    return jpconv_dict_last_clause_end(reinterpret_cast<jpconv_dict *>(h), to_utf8(env, reading).c_str());
 }
 
 JNIEXPORT jint JNICALL

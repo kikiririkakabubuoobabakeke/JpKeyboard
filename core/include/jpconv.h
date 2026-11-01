@@ -98,47 +98,6 @@ int jpconv_score(jpconv_model *model,
                  const char *const *candidates, int n_candidates,
                  float *scores);
 
-/*
- * 予測変換のために、打ちかけの読みの続きを予想する。zenz は読みの続きも覚えているので、それを最大 max_chars 文字書かせる。
- * out に続きの読み（カタカナ）を入れ、その文字数を返す（予想できなければ 0）。
- * 予想した読みは、jpconv_dict_word_end で語の終わりまでに区切ってから、読みの後ろにつないで変換する
- */
-int jpconv_predict_reading(jpconv_model *model,
-                           const jpconv_conditions *cond,
-                           const char *reading,
-                           int max_chars,
-                           char *out, int out_size);
-
-/*
- * jpconv_predict_reading と同じだが、続きの書き出しを first_options（かな、ひらがなでもカタカナでもよい）のどれかに限る。
- * 打ちかけのローマ字（「りょうr」の r）があるとき、入りうるかな（ら・り・る・れ・ろ・りゃ…・っ）を渡すと、
- * その中から最も確率の高いもので書き出す（「料理」の「リ」）。out の続きには書き出しの部分も含む。
- * confidence を渡すと（max_chars 個ぶん）、続きの各文字を選んだときの確率が入る。語の中では高く、語の切れ目の直後で下がるので、
- * jpconv_dict_word_end_at で予測をどこで区切るかの手がかりにする
- */
-int jpconv_predict_reading_from(jpconv_model *model,
-                                const jpconv_conditions *cond,
-                                const char *reading,
-                                const char *const *first_options, int n_options,
-                                int max_chars,
-                                char *out, int out_size,
-                                float *confidence);
-
-/*
- * 予測変換用（語の残りを書くように学習したモデルで使う）。打ちかけの読みの続きを、1文字目で枝分かれさせて
- * それぞれ語の終わり（モデルが終端を出す所）まで書き、確率の高い順に最大 n_words 個返す（「ハイ」→「ケイ」「ゴ」）。
- * out は「続き\0続き\0…」（カタカナ）、scores はそれぞれの対数確率（語の終わりまで含む）。
- * end_prob には、打った読みのままで語が終わる確率が入る（高ければ、もう語を打ち終えている）。
- * first_options は jpconv_predict_reading_from と同じ（打ちかけのローマ字から入りうるかな）。戻り値は語の数
- */
-int jpconv_predict_words(jpconv_model *model,
-                         const jpconv_conditions *cond,
-                         const char *reading,
-                         const char *const *first_options, int n_options,
-                         int n_words, int max_chars,
-                         char *out, int out_size,
-                         float *scores, float *end_prob);
-
 /* 下書きを検証して直すときの指定 */
 typedef struct {
     int max_tokens;       /* 1候補の最大トークン数 */
@@ -149,11 +108,6 @@ typedef struct {
     struct jpconv_dict *dict;  /* 候補を並べるときに辞書の点数も使う */
     float dict_weight;         /* 辞書の点数の重み。検証役の対数確率に「重み×（辞書の点数－候補の中で最高の辞書の点数）」を足す */
     float user_word_bonus;     /* 利用者が登録した語を含む候補に足す点 */
-    /*
-     * 1 なら drafts は下書きにだけ使い、候補には入れない（採点もしない）。
-     * 予測変換で、すでにある変換結果を下書きにして、伸ばした読みを速く変換するときに使う
-     */
-    int drafts_as_hint_only;
 } jpconv_refine_params;
 
 /*
@@ -216,18 +170,13 @@ int jpconv_dict_word_end(jpconv_dict *dict, const char *reading, int from);
 
 /*
  * jpconv_dict_word_end と同じだが、cuts（語の切れ目らしい位置。zenz が次の文字を決めかねた位置）も使う。
- * cut_confidence[i] は、その位置の次の文字を zenz が選んだときの確率（jpconv_predict_reading_from の confidence）。
+ * cut_confidence[i] は、その位置の次の文字を zenz が選んだときの確率。
  * 辞書で決めた終わりより手前に、辞書で見ても区切って不自然でない cuts があれば、そこで止める
  * （確率が低いほど、辞書の点数の悪化を広く許す）。from と同じ位置が選ばれたら from を返す（打った読みで語が完結している）
  */
 int jpconv_dict_word_end_at(jpconv_dict *dict, const char *reading, int from,
                             const int *cuts, const float *cut_confidence, int n_cuts);
 
-/*
- * reading を辞書で区切ったとき、最後の文節の手前の切れ目の位置（文字数）。切れ目がなければ 0。
- * 予測した読みが文字数の上限で途中で切れたとき、最後の不完全な文節を落とすのに使う
- */
-int jpconv_dict_last_clause_end(jpconv_dict *dict, const char *reading);
 
 /*
  * 先頭から数えて最初の文節の終わり（読みの文字数）。文節の切れ目がなければ 0。
