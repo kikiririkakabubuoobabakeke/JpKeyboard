@@ -19,6 +19,11 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import dev.jpkeyboard.agent.ExternalAction
+import dev.jpkeyboard.agent.ExternalActionDetector
+import dev.jpkeyboard.agent.ExternalIntents
+import dev.jpkeyboard.agent.IntentCall
 import dev.jpkeyboard.context.BrowserPackages
 import dev.jpkeyboard.context.FieldInfo
 import dev.jpkeyboard.context.InputContextTracker
@@ -38,11 +43,11 @@ import dev.jpkeyboard.keyboard.SymbolPanel
 import dev.jpkeyboard.keyboard.ToolbarButton
 import dev.jpkeyboard.settings.Prefs
 import dev.jpkeyboard.settings.SettingsActivity
-import dev.jpkeyboard.tagger.AgentPrompt
+import dev.jpkeyboard.tagger.IntentPrompt
 import dev.jpkeyboard.tagger.Lfm3Model
-import dev.jpkeyboard.tagger.Lfm3ToolCall
 import dev.jpkeyboard.tagger.TaggerClient
 import dev.jpkeyboard.tagger.TaggerTags
+import java.time.LocalDateTime
 
 class JpInputMethodService : InputMethodService() {
 
@@ -70,12 +75,11 @@ class JpInputMethodService : InputMethodService() {
     private var agentPanel: AgentPanel? = null
     /** エージェントを開いたときの対象文。結果を適用するまで保持する */
     private var agentTarget: String = ""
-    private var agentHasSelection: Boolean = false
     /** エージェント要求の世代。閉じて開き直したときに古い結果を捨てる */
     private var agentSerial: Int = 0
     private var agentRequestId: Int? = null
-    private var lastSelectionStart: Int = -1
-    private var lastSelectionEnd: Int = -1
+    /** コマンドのプレビュー後に実行するIntent */
+    private var pendingIntent: Intent? = null
     /** 変換一覧を開いているか */
     private var expanded = false
     /** いま出している候補（変換一覧にも使う） */
@@ -150,8 +154,9 @@ class JpInputMethodService : InputMethodService() {
         ).apply { visibility = View.GONE }
         val agent = AgentPanel(
             this,
-            onAction = ::runAgent,
-            onApply = ::applyAgentResult,
+            onAction = ::runExternalAction,
+            onCommand = ::runCommand,
+            onExecute = ::executePendingIntent,
             onClose = { setAgentPanel(false) },
         ).apply { visibility = View.GONE }
         symbolPanel = symbols
@@ -294,8 +299,6 @@ class JpInputMethodService : InputMethodService() {
         candidatesStart: Int, candidatesEnd: Int,
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
-        lastSelectionStart = newSelStart
-        lastSelectionEnd = newSelEnd
         if (composer.isEmpty) {
             updateAutoCaps()
             updateEnglishSuggestions()
@@ -634,7 +637,7 @@ class JpInputMethodService : InputMethodService() {
         prefs.addRecentSymbol(s)
     }
 
-    /** エージェントを開く・閉じる。開くときは、選択範囲かカーソル前の1行を対象にする */
+    /** 外部アプリパネルを開く・閉じる。開くときは、選択範囲かカーソル前の1行を対象にする */
     private fun setAgentPanel(open: Boolean) {
         val panel = agentPanel ?: return
         val kb = keyboard ?: return
@@ -643,38 +646,31 @@ class JpInputMethodService : InputMethodService() {
             agentSerial++
             agentRequestId?.let { tagger.cancel(it) }
             agentRequestId = null
+            pendingIntent = null
             return
         }
         agentSerial++
-        if (field?.isSecret == true) return
-        if (prefs.agentEnabled && Lfm3Model.isDownloaded(this) && !tagger.isBound) tagger.start()
+        if (field?.isSecret == true) {
+            panel.visibility = View.GONE
+            pendingIntent = null
+            return
+        }
         val ic = currentInputConnection ?: return
+        // 変換中でも、選択テキストは確定より先に読む（確定で選択が消えるため）
+        val selected = ic.getSelectedText(0)?.toString().orEmpty()
         if (!composer.isEmpty) commitText(flushText())
         setSymbolPanel(false)
         setExpanded(false)
-        val selected = ic.getSelectedText(0)?.toString().orEmpty()
-        agentHasSelection = selected.isNotEmpty()
         agentTarget = if (selected.isNotEmpty()) selected else currentLineBeforeCursor(ic)
+        pendingIntent = null
         panel.layoutParams = panel.layoutParams.apply { height = kb.height }
         panel.visibility = View.VISIBLE
-        if (agentTarget.length > AgentPrompt.MAX_TARGET_CHARS) {
-            agentTarget = ""
-            agentHasSelection = false
-            panel.open("", false)
-            panel.showError("対象が長すぎます（${AgentPrompt.MAX_TARGET_CHARS}文字まで）")
-            return
-        }
-        panel.open(agentTarget, agentHasSelection)
-        when {
-            !prefs.agentEnabled -> panel.showError("設定の「エージェント」でオンにしてください。")
-            !Lfm3Model.isDownloaded(this) ->
-                panel.showError("LFM3 モデルがありません。設定の「エージェント」からダウンロードしてください。")
-            !tagger.isReady() ->
-                panel.showError("エージェントのモデルを準備中です。少し待ってからもう一度お試しください。")
-        }
+        panel.open(agentTarget, ExternalActionDetector.detect(agentTarget))
+        // 固定アクションはモデル不要。コマンドに備えて、設定済みなら裏で読み込む
+        if (prefs.agentEnabled && Lfm3Model.isDownloaded(this) && !tagger.isBound) tagger.start()
     }
 
-    /** カーソルより前の最後の行（改行がなければ直前の500文字）。返信案などの対象に使う */
+    /** カーソルより前の最後の行（改行がなければ直前の500文字） */
     private fun currentLineBeforeCursor(ic: android.view.inputmethod.InputConnection): String {
         val before = ic.getTextBeforeCursor(2000, 0)?.toString().orEmpty()
         if (before.isBlank()) return ""
@@ -682,15 +678,45 @@ class JpInputMethodService : InputMethodService() {
         return (line.ifEmpty { before.trim() }).takeLast(500)
     }
 
-    private fun runAgent(instruction: String) {
+    private fun runExternalAction(action: ExternalAction) {
+        val panel = agentPanel ?: return
+        if (panel.visibility != View.VISIBLE) return
+        val intent = ExternalIntents.build(this, action, agentTarget)
+        if (intent == null) {
+            panel.showError("この操作に必要な情報が見つかりません。")
+            return
+        }
+        if (ExternalIntents.needsConfirmation(action)) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle(action.label)
+                .setMessage(agentTarget.take(300))
+                .setPositiveButton("開く") { _, _ -> launchExternal(intent) }
+                .setNegativeButton("キャンセル", null)
+                .show()
+        } else {
+            launchExternal(intent)
+        }
+    }
+
+    private fun launchExternal(intent: Intent) {
+        val panel = agentPanel ?: return
+        if (ExternalIntents.launch(this, intent)) {
+            setAgentPanel(false)
+        } else {
+            panel.showError("対応するアプリが見つかりません。")
+        }
+    }
+
+    /** 自然文のコマンドを LFM3 に解釈させ、実行前にプレビューする */
+    private fun runCommand() {
         val panel = agentPanel ?: return
         if (panel.visibility != View.VISIBLE) return
         if (agentTarget.isBlank()) {
             panel.showError("対象の文章がありません。文章を選択するか、入力してから開いてください。")
             return
         }
-        if (!AgentPrompt.isJapanese(agentTarget)) {
-            panel.showError("日本語の文章を対象にしてください。")
+        if (agentTarget.length > IntentPrompt.MAX_COMMAND_CHARS) {
+            panel.showError("コマンドが長すぎます（${IntentPrompt.MAX_COMMAND_CHARS}文字まで）")
             return
         }
         if (!prefs.agentEnabled) {
@@ -702,40 +728,56 @@ class JpInputMethodService : InputMethodService() {
             return
         }
         if (!tagger.isReady()) {
-            panel.showError("エージェントのモデルを準備中です。少し待ってからもう一度お試しください。")
+            if (!tagger.isBound) tagger.start()
+            panel.showError("モデルを準備中です。少し待ってからもう一度お試しください。")
             return
         }
-        if (agentTarget.length > AgentPrompt.MAX_TARGET_CHARS) {
-            panel.showError("対象が長すぎます（${AgentPrompt.MAX_TARGET_CHARS}文字まで）")
-            return
-        }
-        panel.showLoading()
+        panel.showLoading("コマンドを解釈中…")
         val serial = ++agentSerial
         val fieldToken = taggerFieldToken
-        agentRequestId = tagger.agent(instruction, agentTarget, TaggerClient.DEFAULT_AGENT_TIMEOUT_MS) { call ->
-            if (serial != agentSerial || fieldToken != taggerFieldToken || panel.visibility != View.VISIBLE) return@agent
-            agentRequestId = null
-            when {
-                call == null -> panel.showError("生成できませんでした。もう一度お試しください。")
-                call.tool == Lfm3ToolCall.FINISH ->
-                    panel.showError(call.args.optString("message").ifBlank { "変更しません" })
-                else -> panel.showResult(call.text())
+        agentRequestId = tagger.command(agentTarget, TaggerClient.DEFAULT_COMMAND_TIMEOUT_MS) { call ->
+            if (serial != agentSerial || fieldToken != taggerFieldToken || panel.visibility != View.VISIBLE) {
+                return@command
             }
+            agentRequestId = null
+            if (call == null) {
+                panel.showError("コマンドを解釈できませんでした。")
+                return@command
+            }
+            if (call is IntentCall.None) {
+                panel.showStatus(call.message)
+                return@command
+            }
+            val start = if (call is IntentCall.Calendar) parseDateTime(call.start) else null
+            val end = if (call is IntentCall.Calendar) parseDateTime(call.end) else null
+            if (call is IntentCall.Calendar &&
+                (call.start != null && start == null || call.end != null && end == null)
+            ) {
+                panel.showError("日時の形式を解釈できませんでした。")
+                return@command
+            }
+            val intent = when (call) {
+                is IntentCall.External -> ExternalIntents.build(this, call.action, call.text)
+                is IntentCall.Calendar -> ExternalIntents.calendar(this, call.title, start, end)
+                is IntentCall.None -> null
+            }
+            if (intent == null) {
+                panel.showError("この操作に必要な情報が見つかりません。")
+                return@command
+            }
+            pendingIntent = intent
+            panel.showPreview(IntentPrompt.describe(call) + "\n\n実行しますか？")
         }
     }
 
-    private fun applyAgentResult(text: String, replace: Boolean) {
-        val ic = currentInputConnection ?: return
-        if (!replace) {
-            // 選択範囲があるときは、その末尾にカーソルを移してから挿入する
-            if (agentHasSelection && lastSelectionStart >= 0 && lastSelectionEnd >= 0) {
-                val end = maxOf(lastSelectionStart, lastSelectionEnd)
-                ic.setSelection(end, end)
-            }
-        }
-        ic.commitText(text, 1)
-        setAgentPanel(false)
+    private fun executePendingIntent() {
+        val intent = pendingIntent ?: return
+        pendingIntent = null
+        launchExternal(intent)
     }
+
+    private fun parseDateTime(value: String?): LocalDateTime? =
+        value?.let { runCatching { LocalDateTime.parse(it) }.getOrNull() }
 
     /** 変換一覧を開く・閉じる。開くときは候補を多めに出し直す */
     private fun setExpanded(open: Boolean) {

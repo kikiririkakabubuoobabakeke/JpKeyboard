@@ -20,10 +20,10 @@ interface ITaggerService {
     void analyze(int requestId, String leftContext, String reading, ITaggerCallback callback);
 
     /**
-     * 文章を直すエージェント。instruction と text から、ツール呼び出しの JSON を作る。
-     * 結果は analyze と同じ callback に返る（検証済みの {"tool":...,"args":...}）。
+     * 自然文のコマンドを外部アプリ操作の JSON に変換する。
+     * 結果は callback に検証済みの {"action":...,...} として返る。
      */
-    void agent(int requestId, String instruction, String text, ITaggerCallback callback);
+    void intent(int requestId, String command, ITaggerCallback callback);
 
     /** 走っている生成を止める。requestId が最新のものと一致するときだけ効く */
     void cancel(int requestId);

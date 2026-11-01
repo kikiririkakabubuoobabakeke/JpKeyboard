@@ -5,8 +5,8 @@ import android.content.Intent
 import android.os.IBinder
 import android.os.SystemClock
 import android.util.Log
+import dev.jpkeyboard.agent.IntentCall
 import dev.jpkeyboard.engine.NativeConverter
-import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -42,11 +42,11 @@ class TaggerService : Service() {
             worker.execute { runAnalysis(requestId, leftContext, reading, callback) }
         }
 
-        override fun agent(requestId: Int, instruction: String, text: String, callback: ITaggerCallback) {
+        override fun intent(requestId: Int, command: String, callback: ITaggerCallback) {
             latestRequest.set(requestId)
             val h = handle
             if (h != 0L) NativeConverter.cancel(h)
-            worker.execute { runAgent(requestId, instruction, text, callback) }
+            worker.execute { runIntent(requestId, command, callback) }
         }
 
         override fun cancel(requestId: Int) {
@@ -151,7 +151,7 @@ class TaggerService : Service() {
         }
     }
 
-    private fun runAgent(requestId: Int, instruction: String, text: String, callback: ITaggerCallback) {
+    private fun runIntent(requestId: Int, command: String, callback: ITaggerCallback) {
         if (latestRequest.get() != requestId) return
         val h = handle
         if (h == 0L) {
@@ -159,17 +159,16 @@ class TaggerService : Service() {
             error(callback, requestId, "not ready")
             return
         }
-        if (text.length > AgentPrompt.MAX_TARGET_CHARS) {
-            error(callback, requestId, "target too long")
+        if (command.isBlank() || command.length > IntentPrompt.MAX_COMMAND_CHARS) {
+            error(callback, requestId, "invalid command")
             return
         }
-        val prompt = AgentPrompt.build(instruction, text)
-        val maxTokens = (text.length * 2 + 24).coerceIn(48, MAX_AGENT_TOKENS)
+        val prompt = IntentPrompt.build(command)
         val started = SystemClock.elapsedRealtime()
         val raw = try {
-            NativeConverter.generateRaw(h, prompt, maxTokens)
+            NativeConverter.generateRaw(h, prompt, MAX_INTENT_TOKENS)
         } catch (e: Exception) {
-            Log.e(TAG, "agent generateRaw failed", e)
+            Log.e(TAG, "intent generateRaw failed", e)
             null
         }
         if (latestRequest.get() != requestId) return
@@ -177,30 +176,23 @@ class TaggerService : Service() {
             error(callback, requestId, "generation failed")
             return
         }
-        val rewritten = AgentPrompt.cleanOutput(raw)
+        val call = IntentCall.parse(raw)
         val ms = SystemClock.elapsedRealtime() - started
-        val maxOutput = AgentPrompt.maxOutputChars(text.length)
-        if (AgentPrompt.outputTooLong(rewritten, text)) {
-            Log.d(TAG, "agent rejected ${ms}ms len=${rewritten.length} max=$maxOutput")
-            error(callback, requestId, "invalid output")
+        if (call == null) {
+            Log.d(TAG, "intent rejected ${ms}ms len=${raw.length}")
+            error(callback, requestId, "invalid intent")
             return
         }
-        if (rewritten.isBlank()) {
-            val finish = Lfm3ToolCall(Lfm3ToolCall.FINISH, JSONObject().put("message", "変更しません"))
-            Log.d(TAG, "agent finish ${ms}ms")
-            try {
-                callback.onResult(requestId, finish.toJson())
-            } catch (e: Exception) {
-                Log.w(TAG, "agent callback failed", e)
-            }
-            return
+        val action = when (call) {
+            is IntentCall.External -> call.action.name
+            is IntentCall.Calendar -> "calendar"
+            is IntentCall.None -> "none"
         }
-        val call = Lfm3ToolCall(Lfm3ToolCall.REPLACE_TEXT, JSONObject().put("text", rewritten))
-        Log.d(TAG, "agent ok ${ms}ms tool=${call.tool} len=${rewritten.length}")
+        Log.d(TAG, "intent ok ${ms}ms action=$action")
         try {
             callback.onResult(requestId, call.toJson())
         } catch (e: Exception) {
-            Log.w(TAG, "agent callback failed", e)
+            Log.w(TAG, "intent callback failed", e)
         }
     }
 
@@ -221,6 +213,6 @@ class TaggerService : Service() {
         private const val SEQ_MAX = 1
         private const val N_CTX = 768
         private const val MAX_TOKENS = 80
-        private const val MAX_AGENT_TOKENS = 192
+        private const val MAX_INTENT_TOKENS = 96
     }
 }

@@ -1,6 +1,7 @@
 package dev.jpkeyboard.settings
 
 import android.content.Context
+import dev.jpkeyboard.agent.ExternalAppSettings
 import dev.jpkeyboard.engine.Drafter
 import dev.jpkeyboard.engine.EngineConfig
 import dev.jpkeyboard.engine.ZenzModel
@@ -116,6 +117,40 @@ class Prefs(context: Context) {
     /** 英字入力で、打ちかけの英単語の続きを候補バーに出すか */
     val englishPrediction: Boolean get() = sp.getBoolean(ENGLISH_PREDICTION, true)
 
+    // ---- 外部アプリ ----
+
+    /** 翻訳を開く方法（選択・Google 翻訳・URL） */
+    var externalTranslateMode: String
+        get() = sp.getString(EXTERNAL_TRANSLATE_MODE, ExternalAppSettings.TRANSLATE_CHOOSER)
+            ?: ExternalAppSettings.TRANSLATE_CHOOSER
+        set(v) = sp.edit().putString(EXTERNAL_TRANSLATE_MODE, v).apply()
+
+    /** 翻訳のURL。{text} に選択テキストが入る */
+    var externalTranslateUrl: String
+        get() = sp.getString(EXTERNAL_TRANSLATE_URL, DEFAULT_EXTERNAL_TRANSLATE_URL) ?: DEFAULT_EXTERNAL_TRANSLATE_URL
+        set(v) = sp.edit().putString(EXTERNAL_TRANSLATE_URL, v).apply()
+
+    /** 地図を開く方法（端末のアプリ・URI） */
+    var externalMapMode: String
+        get() = sp.getString(EXTERNAL_MAP_MODE, ExternalAppSettings.MAP_SYSTEM) ?: ExternalAppSettings.MAP_SYSTEM
+        set(v) = sp.edit().putString(EXTERNAL_MAP_MODE, v).apply()
+
+    /** 地図のURI。{query} に選択テキストが入る */
+    var externalMapUri: String
+        get() = sp.getString(EXTERNAL_MAP_URI, DEFAULT_EXTERNAL_MAP_URI) ?: DEFAULT_EXTERNAL_MAP_URI
+        set(v) = sp.edit().putString(EXTERNAL_MAP_URI, v).apply()
+
+    /** 検索を開く方法（端末の検索・URL） */
+    var externalSearchMode: String
+        get() = sp.getString(EXTERNAL_SEARCH_MODE, ExternalAppSettings.SEARCH_SYSTEM)
+            ?: ExternalAppSettings.SEARCH_SYSTEM
+        set(v) = sp.edit().putString(EXTERNAL_SEARCH_MODE, v).apply()
+
+    /** 検索のURL。{query} に選択テキストが入る */
+    var externalSearchUrl: String
+        get() = sp.getString(EXTERNAL_SEARCH_URL, DEFAULT_EXTERNAL_SEARCH_URL) ?: DEFAULT_EXTERNAL_SEARCH_URL
+        set(v) = sp.edit().putString(EXTERNAL_SEARCH_URL, v).apply()
+
     // ---- エージェント ----
 
     /** 端末内の LFM3 を使う */
@@ -212,5 +247,14 @@ class Prefs(context: Context) {
         const val RERANK_DELAY = "rerank_delay_ms"
         const val CANDIDATE_HOLD = "candidate_hold_ms"
         const val CONTEXT_EXCLUDED = "context_excluded_packages"
+        const val EXTERNAL_TRANSLATE_MODE = "external_translate_mode"
+        const val EXTERNAL_TRANSLATE_URL = "external_translate_url"
+        const val EXTERNAL_MAP_MODE = "external_map_mode"
+        const val EXTERNAL_MAP_URI = "external_map_uri"
+        const val EXTERNAL_SEARCH_MODE = "external_search_mode"
+        const val EXTERNAL_SEARCH_URL = "external_search_url"
+        const val DEFAULT_EXTERNAL_TRANSLATE_URL = "https://translate.google.com/?text={text}"
+        const val DEFAULT_EXTERNAL_MAP_URI = "geo:0,0?q={query}"
+        const val DEFAULT_EXTERNAL_SEARCH_URL = "https://www.google.com/search?q={query}"
     }
 }

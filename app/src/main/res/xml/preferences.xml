@@ -172,6 +172,48 @@
             app:summary="未ダウンロード（約1.1GB）" />
     </PreferenceCategory>
 
+    <PreferenceScreen
+        app:key="external_apps"
+        app:title="外部アプリ連携"
+        app:summary="翻訳・地図・検索で使うアプリやURLを選ぶ">
+        <ListPreference
+            app:key="external_translate_mode"
+            app:title="翻訳"
+            app:entries="@array/external_translate_mode_labels"
+            app:entryValues="@array/external_translate_mode_values"
+            app:defaultValue="chooser"
+            app:useSimpleSummaryProvider="true" />
+        <EditTextPreference
+            app:key="external_translate_url"
+            app:title="翻訳のカスタムURL"
+            app:dialogTitle="翻訳のカスタムURL"
+            app:defaultValue="https://translate.google.com/?text={text}" />
+        <ListPreference
+            app:key="external_map_mode"
+            app:title="地図"
+            app:entries="@array/external_map_mode_labels"
+            app:entryValues="@array/external_map_mode_values"
+            app:defaultValue="system"
+            app:useSimpleSummaryProvider="true" />
+        <EditTextPreference
+            app:key="external_map_uri"
+            app:title="地図のカスタムURI"
+            app:dialogTitle="地図のカスタムURI"
+            app:defaultValue="geo:0,0?q={query}" />
+        <ListPreference
+            app:key="external_search_mode"
+            app:title="検索"
+            app:entries="@array/external_search_mode_labels"
+            app:entryValues="@array/external_search_mode_values"
+            app:defaultValue="system"
+            app:useSimpleSummaryProvider="true" />
+        <EditTextPreference
+            app:key="external_search_url"
+            app:title="検索のカスタムURL"
+            app:dialogTitle="検索のカスタムURL"
+            app:defaultValue="https://www.google.com/search?q={query}" />
+    </PreferenceScreen>
+
     <!-- 通常は触らない設定。項目を増やしすぎないよう、別画面にまとめる -->
     <PreferenceScreen
         app:key="advanced"

@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.Log
+import dev.jpkeyboard.agent.IntentCall
 
 /**
  * IME 側からタガー・エージェントを使うためのクライアント。
@@ -127,13 +128,12 @@ class TaggerClient(private val context: Context) {
      * エージェントに文章を直させる。結果は検証済みのツール呼び出し。
      * タイムアウト・JSON 不正・知らないツールは null。
      */
-    fun agent(
-        instruction: String,
+    fun command(
         text: String,
-        timeoutMs: Long = DEFAULT_AGENT_TIMEOUT_MS,
-        onResult: (Lfm3ToolCall?) -> Unit,
-    ): Int? = start(timeoutMs, onResult = { json -> onResult(json?.let { Lfm3ToolCall.parse(it) }) }) { svc, id, cb ->
-        svc.agent(id, instruction, text, cb)
+        timeoutMs: Long = DEFAULT_COMMAND_TIMEOUT_MS,
+        onResult: (IntentCall?) -> Unit,
+    ): Int? = start(timeoutMs, onResult = { json -> onResult(json?.let { IntentCall.parse(it) }) }) { svc, id, cb ->
+        svc.intent(id, text, cb)
     }
 
     private fun start(
@@ -185,6 +185,6 @@ class TaggerClient(private val context: Context) {
         const val DEFAULT_TIMEOUT_MS = 3500L
 
         /** エージェントは明示操作なので、少し長めに待つ */
-        const val DEFAULT_AGENT_TIMEOUT_MS = 15_000L
+        const val DEFAULT_COMMAND_TIMEOUT_MS = 10_000L
     }
 }

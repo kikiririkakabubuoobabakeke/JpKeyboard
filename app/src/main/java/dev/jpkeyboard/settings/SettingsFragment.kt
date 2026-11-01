@@ -34,6 +34,11 @@ class SettingsFragment : PreferenceFragmentCompat(), PreferenceFragmentCompat.On
     private var progressBar: ProgressBar? = null
     private var progressText: TextView? = null
     private var lastProgressAt = 0L
+    private val externalAppPairs = listOf(
+        Prefs.EXTERNAL_TRANSLATE_MODE to Prefs.EXTERNAL_TRANSLATE_URL,
+        Prefs.EXTERNAL_MAP_MODE to Prefs.EXTERNAL_MAP_URI,
+        Prefs.EXTERNAL_SEARCH_MODE to Prefs.EXTERNAL_SEARCH_URL,
+    )
 
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         preferenceManager.sharedPreferencesName = Prefs.NAME
@@ -83,6 +88,7 @@ class SettingsFragment : PreferenceFragmentCompat(), PreferenceFragmentCompat.On
             findPreference<Preference>(Prefs.ENGINE_REWRITER)?.isEnabled = value != Prefs.NONE
             true
         }
+        setupExternalApps()
     }
 
     /** 個別の選択は「自分で選ぶ」のときだけ出す。確かめ直さないなら書き直しは使わない */
@@ -94,6 +100,36 @@ class SettingsFragment : PreferenceFragmentCompat(), PreferenceFragmentCompat.On
         val verifier = findPreference<androidx.preference.ListPreference>(Prefs.ENGINE_VERIFIER)?.value
         findPreference<Preference>(Prefs.ENGINE_REWRITER)?.isEnabled = verifier != Prefs.NONE
     }
+
+    /** 外部アプリ連携。カスタムURL・URIは「カスタム」を選んだときだけ出す */
+    private fun setupExternalApps() {
+        for ((modeKey, valueKey) in externalAppPairs) {
+            val mode = findPreference<androidx.preference.ListPreference>(modeKey) ?: continue
+            val value = findPreference<androidx.preference.EditTextPreference>(valueKey) ?: continue
+            mode.setOnPreferenceChangeListener { _, newValue ->
+                value.isVisible = newValue == CUSTOM_MODE
+                true
+            }
+            value.setOnPreferenceChangeListener { pref, newValue ->
+                pref.summary = externalSummary(newValue)
+                true
+            }
+        }
+        updateExternalAppFields()
+    }
+
+    /** 画面に戻ったときも、選択中のモードと現在のURLを合わせる */
+    private fun updateExternalAppFields() {
+        for ((modeKey, valueKey) in externalAppPairs) {
+            val mode = findPreference<androidx.preference.ListPreference>(modeKey) ?: continue
+            val value = findPreference<androidx.preference.EditTextPreference>(valueKey) ?: continue
+            value.isVisible = mode.value == CUSTOM_MODE
+            value.summary = externalSummary(value.text)
+        }
+    }
+
+    private fun externalSummary(value: Any?): String =
+        (value as? String)?.takeIf { it.isNotBlank() } ?: "未設定"
 
     /** 入れ子の設定画面（「詳細」）を開く */
     override fun onPreferenceStartScreen(caller: PreferenceFragmentCompat, pref: PreferenceScreen): Boolean {
@@ -113,6 +149,7 @@ class SettingsFragment : PreferenceFragmentCompat(), PreferenceFragmentCompat.On
         super.onResume()
         updateSetupState()
         updateAgentModelSummary()
+        updateExternalAppFields()
     }
 
     override fun onViewCreated(view: android.view.View, savedInstanceState: Bundle?) {
@@ -319,5 +356,6 @@ class SettingsFragment : PreferenceFragmentCompat(), PreferenceFragmentCompat.On
     private companion object {
         const val PROGRESS_MAX = 1000
         const val PROGRESS_INTERVAL_MS = 200L
+        const val CUSTOM_MODE = "custom"
     }
 }

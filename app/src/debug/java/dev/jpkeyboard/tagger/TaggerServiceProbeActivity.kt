@@ -67,13 +67,12 @@ class TaggerServiceProbeActivity : Activity() {
 
     private fun analyzeAgent() {
         val t0 = SystemClock.elapsedRealtime()
-        client.agent(
-            "敬語にしてください。",
-            "明日の会議、行けません。",
+        client.command(
+            "東京都千代田区を地図で開いて",
             timeoutMs = 15_000,
         ) { call ->
             val ms = SystemClock.elapsedRealtime() - t0
-            val agentText = if (call == null) "ツール呼び出しなし（${ms}ms）" else "ツール（${ms}ms）\n${call.toJson()}"
+            val agentText = if (call == null) "コマンド解釈なし（${ms}ms）" else "コマンド（${ms}ms）\n${call.toJson()}"
             finishWith("${view.text}\n\n$agentText")
         }
     }

@@ -1,14 +1,11 @@
 package dev.jpkeyboard.keyboard
 
 import android.annotation.SuppressLint
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
-import android.text.method.LinkMovementMethod
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
@@ -18,18 +15,19 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import dev.jpkeyboard.R
+import dev.jpkeyboard.agent.ExternalAction
 
 /**
- * オンデバイス LFM3 のエージェント。キーボードの場所に重ねて出す。
- *
- * 対象の文章（選択範囲、またはカーソル前の文）を渡し、敬語・短く・返信案などの
- * 指示を選ぶと、結果をプレビューして置換・挿入・コピーできる。
+ * 選択テキストを外部アプリへ渡すパネル。
+ * 翻訳・地図・検索・電話・共有などの固定操作と、LFM3 が自然文を解釈する「コマンド」を出す。
+ * 文章生成はしない。
  */
 @SuppressLint("ViewConstructor")
 class AgentPanel(
     context: Context,
-    private val onAction: (instruction: String) -> Unit,
-    private val onApply: (text: String, replace: Boolean) -> Unit,
+    private val onAction: (ExternalAction) -> Unit,
+    private val onCommand: () -> Unit,
+    private val onExecute: () -> Unit,
     private val onClose: () -> Unit,
 ) : LinearLayout(context) {
 
@@ -39,53 +37,29 @@ class AgentPanel(
     private val accent = context.getColor(R.color.key_enter)
     private val funcBg = context.getColor(R.color.func_key_bg)
 
-    private val actions = listOf(
-        "敬語" to "敬語にしてください。",
-        "短く" to "短くしてください。",
-        "カジュアル" to "カジュアルな表現にしてください。",
-        "返信案" to "返信案を作ってください。",
-        "要約" to "要約してください。",
-    )
-
-    private var target = ""
-    private var hasSelection = false
-    private var result: String? = null
-
     private val targetView = TextView(context).apply {
         setTextColor(hintColor)
         textSize = 12f
         maxLines = 3
         ellipsize = android.text.TextUtils.TruncateAt.END
     }
-    private val resultView = TextView(context).apply {
+    private val actionRow = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
+    private val statusView = TextView(context).apply {
         setTextColor(textColor)
         textSize = 16f
         setTextIsSelectable(true)
-        movementMethod = LinkMovementMethod.getInstance()
         setPadding(dp(4), dp(8), dp(4), dp(8))
     }
     private val progress = ProgressBar(context).apply {
         indeterminateTintList = ColorStateList.valueOf(accent)
         visibility = View.GONE
     }
-    private val actionRow = LinearLayout(context).apply {
-        orientation = HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-    }
-
-    private val replaceButton = button("置換", primary = true).apply {
+    private val executeButton = button("実行", primary = true).apply {
         visibility = View.GONE
-        setOnClickListener { applyResult(replace = true) }
-    }
-    private val insertButton = button("挿入").apply {
-        setOnClickListener { applyResult(replace = false) }
-    }
-    private val copyButton = button("コピー").apply {
-        setOnClickListener {
-            val text = result ?: return@setOnClickListener
-            context.getSystemService(ClipboardManager::class.java)
-                .setPrimaryClip(ClipData.newPlainText("エージェント", text))
-        }
+        setOnClickListener { onExecute() }
     }
     private val closeButton = button("閉じる").apply {
         setOnClickListener { onClose() }
@@ -95,98 +69,82 @@ class AgentPanel(
         orientation = VERTICAL
         setBackgroundColor(context.getColor(R.color.keyboard_bg))
         setPadding(dp(16), dp(10), dp(16), dp(10))
-
         addView(header(), LayoutParams(LayoutParams.MATCH_PARENT, dp(36)))
+        addView(targetView, LayoutParams(LayoutParams.MATCH_PARENT, dp(44)))
         addView(actionScroll(), LayoutParams(LayoutParams.MATCH_PARENT, dp(46)))
-        addView(targetView, LayoutParams(LayoutParams.MATCH_PARENT, dp(46)))
-        addView(resultBody(), LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        addView(body(), LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         addView(footer(), LayoutParams(LayoutParams.MATCH_PARENT, dp(46)))
     }
 
-    /** 開く。対象が空なら、その旨を出す */
-    fun open(newTarget: String, newHasSelection: Boolean) {
-        target = newTarget
-        hasSelection = newHasSelection
-        result = null
-        targetView.text = if (target.isBlank()) "対象の文章がありません。文章を選択するか、入力してから開いてください。"
-        else "対象: " + target.replace('\n', ' ')
-        resultView.text = if (target.isBlank()) "" else "動作を選んでください"
+    fun open(target: String, actions: List<ExternalAction>) {
+        targetView.text = if (target.isBlank()) "対象の文章がありません" else "対象: " + target.replace('\n', ' ')
+        actionRow.removeAllViews()
+        for (action in actions) {
+            actionRow.addView(
+                chip(action.label).apply { setOnClickListener { onAction(action) } },
+                LayoutParams(LayoutParams.WRAP_CONTENT, dp(36)).apply { marginEnd = dp(8) },
+            )
+        }
+        actionRow.addView(
+            chip("コマンド").apply { setOnClickListener { onCommand() } },
+            LayoutParams(LayoutParams.WRAP_CONTENT, dp(36)),
+        )
+        statusView.text = if (actions.isEmpty()) {
+            "文章を選択するか、入力してから開いてください"
+        } else {
+            "操作を選ぶか、自然文でコマンドを実行してください"
+        }
         progress.visibility = View.GONE
-        setActionsEnabled(target.isNotBlank())
-        replaceButton.visibility = View.GONE
-        insertButton.visibility = View.GONE
-        copyButton.visibility = View.GONE
+        executeButton.visibility = View.GONE
         visibility = View.VISIBLE
     }
 
-    fun showLoading() {
-        result = null
+    fun showLoading(message: String) {
+        statusView.text = message
         progress.visibility = View.VISIBLE
-        resultView.text = "生成中…"
+        executeButton.visibility = View.GONE
         setActionsEnabled(false)
-        replaceButton.visibility = View.GONE
-        insertButton.visibility = View.GONE
-        copyButton.visibility = View.GONE
     }
 
-    fun showResult(text: String) {
-        result = text
+    fun showPreview(message: String) {
+        statusView.text = message
         progress.visibility = View.GONE
-        resultView.text = text
+        executeButton.visibility = View.VISIBLE
         setActionsEnabled(true)
-        replaceButton.visibility = if (hasSelection) View.VISIBLE else View.GONE
-        insertButton.visibility = View.VISIBLE
-        copyButton.visibility = View.VISIBLE
     }
 
-    fun showError(message: String) {
-        result = null
+    fun showStatus(message: String) {
+        statusView.text = message
         progress.visibility = View.GONE
-        resultView.text = message
+        executeButton.visibility = View.GONE
         setActionsEnabled(true)
-        replaceButton.visibility = View.GONE
-        insertButton.visibility = View.GONE
-        copyButton.visibility = View.GONE
     }
 
-    private fun applyResult(replace: Boolean) {
-        val text = result ?: return
-        if (text.isBlank()) return
-        onApply(text, replace && hasSelection)
-    }
+    fun showError(message: String) = showStatus(message)
 
     private fun header(): View = LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         addView(
             TextView(context).apply {
-                text = "エージェント"
+                text = "外部アプリ"
                 setTextColor(textColor)
                 textSize = 16f
                 setTypeface(typeface, Typeface.BOLD)
             },
             LayoutParams(0, LayoutParams.MATCH_PARENT, 1f),
         )
-        addView(
-            button("閉じる").apply { setOnClickListener { onClose() } },
-            LayoutParams(LayoutParams.WRAP_CONTENT, dp(34)),
-        )
+        addView(button("閉じる").apply { setOnClickListener { onClose() } }, LayoutParams(LayoutParams.WRAP_CONTENT, dp(34)))
     }
 
     private fun actionScroll(): View = HorizontalScrollView(context).apply {
         isHorizontalScrollBarEnabled = false
         addView(actionRow)
-        actions.forEach { (label, instruction) ->
-            actionRow.addView(
-                chip(label).apply { setOnClickListener { onAction(instruction) } },
-                LayoutParams(LayoutParams.WRAP_CONTENT, dp(36)).apply { marginEnd = dp(8) },
-            )
-        }
     }
 
-    private fun resultBody(): View = FrameLayout(context).apply {
+    private fun body(): View = FrameLayout(context).apply {
         addView(
-            ScrollView(context).apply { addView(resultView) },
+            ScrollView(context).apply { addView(statusView) },
             FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
         )
         addView(
@@ -198,9 +156,7 @@ class AgentPanel(
     private fun footer(): View = LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        addView(replaceButton, LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(6) })
-        addView(insertButton, LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(6) })
-        addView(copyButton, LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(6) })
+        addView(executeButton, LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(6) })
         addView(closeButton, LayoutParams(0, dp(40), 1f))
     }
 

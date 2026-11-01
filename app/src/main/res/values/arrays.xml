@@ -73,4 +73,38 @@
         <item>SETTINGS</item>
         <item>HIDE</item>
     </string-array>
+
+    <!-- settings/preferences.xml の外部アプリ連携と同じ並び -->
+    <string-array name="external_translate_mode_labels">
+        <item>毎回選択</item>
+        <item>Google翻訳</item>
+        <item>カスタムURL</item>
+    </string-array>
+    <string-array name="external_translate_mode_values">
+        <item>chooser</item>
+        <item>google</item>
+        <item>custom</item>
+    </string-array>
+    <string-array name="external_map_mode_labels">
+        <item>システム</item>
+        <item>カスタムURI</item>
+    </string-array>
+    <string-array name="external_map_mode_values">
+        <item>system</item>
+        <item>custom</item>
+    </string-array>
+    <string-array name="external_search_mode_labels">
+        <item>システム</item>
+        <item>Baidu</item>
+        <item>Bing</item>
+        <item>Google</item>
+        <item>カスタムURL</item>
+    </string-array>
+    <string-array name="external_search_mode_values">
+        <item>system</item>
+        <item>baidu</item>
+        <item>bing</item>
+        <item>google</item>
+        <item>custom</item>
+    </string-array>
 </resources>
