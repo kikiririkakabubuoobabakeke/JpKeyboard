@@ -800,6 +800,7 @@ class JpInputMethodService : InputMethodService() {
         if (agentEditing || panel.visibility != View.VISIBLE) return
         if (!composer.isEmpty) commitText(flushText())
         agentEditing = true
+        panel.setEditing(true)
         clearComposer()
         refreshComposing(updateEditor = false)
         updateEnglishSuggestions()
@@ -811,6 +812,7 @@ class JpInputMethodService : InputMethodService() {
         agentPanel?.connection?.finishComposingText()
         clearComposer()
         agentEditing = false
+        agentPanel?.setEditing(false)
         refreshComposing(updateEditor = false)
         if (refresh) refreshAgentTarget(force = true)
     }

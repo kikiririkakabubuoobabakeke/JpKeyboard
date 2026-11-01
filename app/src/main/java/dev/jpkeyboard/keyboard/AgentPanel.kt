@@ -141,6 +141,7 @@ class AgentPanel(
         statusArea.visibility = View.GONE
         progress.visibility = View.GONE
         inputView.setText("")
+        setEditing(false)
         setTarget(target)
         visibility = View.VISIBLE
         requestLayout()
@@ -162,7 +163,18 @@ class AgentPanel(
         updateEnabled()
     }
 
-    /** キーボードの入力先をこの欄にしているか。しているあいだは枠を強調する */
+    /**
+     * キーボードの入力先をこの欄にしているか。しているあいだは、欄を明るくして枠を太く濃くする
+     * （青は「実行」などの操作の色なので使わない）
+     */
+    fun setEditing(on: Boolean) {
+        inputView.background = if (on) {
+            rounded(context.getColor(R.color.key_bg), dp(12).toFloat(), stroke = true, strokeColor = textColor)
+        } else {
+            rounded(funcBg, dp(12).toFloat(), stroke = true)
+        }
+    }
+
     /** この欄の文字を置き換える（貼り付けなど）。カーソルは末尾 */
     fun setOwnText(text: String) {
         inputView.setText(text)
