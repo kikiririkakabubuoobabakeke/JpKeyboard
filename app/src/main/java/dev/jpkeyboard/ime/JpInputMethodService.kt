@@ -456,6 +456,13 @@ class JpInputMethodService : InputMethodService() {
     private fun targetReading(): String = activeRange()?.let { composer.readingPrefix(it) } ?: composer.reading
 
     /**
+     * 変換に渡す読み。ライブ変換でローマ字を打ちかけているとき（「…かk」）は、打ちかけを除いたかなまでを変換する。
+     * 打ちかけのまま止まっても（打ち間違いの子音が残っても）、そこまでは変換され続ける
+     */
+    private fun requestReading(): String =
+        if (prefs.liveConversion && activeRange() == null && composer.hasPending) composer.kana else targetReading()
+
+    /**
      * ライブ変換でエンジンに渡す読み。最初の文節だけを変換し、残りは入力中として表示する。
      * 文節の切れ目が分からなければ、これまで通り文全体。
      */
@@ -1201,6 +1208,15 @@ class JpInputMethodService : InputMethodService() {
     private fun selectCandidate(text: String) {
         formPreview = null
         val liveNow = prefs.liveConversion && activeRange() == null && !composer.isEmpty
+        // 候補バーの候補は、出したときの読み（candidateReading）に対応している。その読みの部分だけを確定し、
+        // 後ろは入力中のまま続ける。打ち続けて読みが伸びたあとに前の文節の候補を押しても、後ろを消さない
+        val reading = candidateReading
+        if (liveNow && text in currentCandidates && reading.isNotEmpty() && composer.kana.startsWith(reading)) {
+            Log.d(LOG_CONTEXT, "select candidate reading=${reading.length} full=${composer.kana.length} pending=${composer.hasPending}")
+            if (reading.length < composer.display.length) rangeEnd = reading.length
+            commitConversion(text)
+            return
+        }
         if (liveNow) {
             // 辞書の文節境界を取り直す。辞書ロード前の全文結果が残っていても、全体確定しないようにする
             val prefixReading = conversionReading()
@@ -1224,7 +1240,15 @@ class JpInputMethodService : InputMethodService() {
                 return
             }
         }
+        if (liveNow && text in currentCandidates) {
+            // どの読みに対する候補か分からなくなっている（打ち続けて候補を出し直している途中など）。入力中の文字全体を
+            // この候補に置き換えると後ろが消えるので、何もせず候補を取り直す
+            Log.d(LOG_CONTEXT, "select ignored reading=${candidateReading.length} full=${composer.kana.length}")
+            requestCandidates()
+            return
+        }
         if (liveNow) {
+            // 変換一覧の文字種（カタカナなど）は、入力中の読み全体に対するもの
             if (text !in liveCandidates) liveCandidates = liveCandidates + text
             liveIndex = liveCandidates.indexOf(text).coerceAtLeast(0)
             liveReading = composer.kana
@@ -1305,19 +1329,20 @@ class JpInputMethodService : InputMethodService() {
             updateComposingText()
             return
         }
-        // ローマ字の途中（「かk」など）は変換しない。前の候補を出したままにして、候補がちらつかないようにする
-        // 走っている推論は、結果がもう使えないのですぐ打ち切る
-        if (composer.hasPending && activeRange() == null) {
-            engine.cancel()
-            return
-        }
-        // 範囲を変えた直後に前の範囲の候補で確定してしまわないよう、新しい候補が出るまでは読みだけにする
+        // 範囲を変えた直後や一部を確定した直後に、前の候補で確定してしまわないよう、新しい候補が出るまでは読みだけにする。
+        // ローマ字の途中でも先に消す（消さないと、確定した部分の候補が残ったままになる）
         if (resetCandidates) {
             if (prefs.liveConversion) {
                 showCandidates(emptyList(), reranked = false, hint = reading)
             } else {
                 showCandidates(listOf(reading), reranked = false)
             }
+        }
+        // ローマ字の途中（「かk」など）は、ライブ変換なら打ちかけを除いたかなまでを変換する（[requestReading]）。
+        // ライブ変換でなければ変換しない。前の候補を出したままにして、候補がちらつかないようにする
+        if (composer.hasPending && activeRange() == null && (!prefs.liveConversion || composer.kana.isEmpty())) {
+            engine.cancel()
+            return
         }
         requestCandidates()
     }
@@ -1370,12 +1395,12 @@ class JpInputMethodService : InputMethodService() {
 
     private fun requestCandidates() {
         if (composer.isEmpty || field?.isSecret == true || !engine.isReady || latinOnly()) return
-        if (composer.hasPending && activeRange() == null) return
+        if (composer.hasPending && activeRange() == null && (!prefs.liveConversion || composer.kana.isEmpty())) return
         scheduleTagger()
         val requestedAt = SystemClock.elapsedRealtime()
         val branches = if (expanded) ConversionEngine.BRANCHES_EXPANDED else ConversionEngine.BRANCHES
         val (left, right) = conversionContext()
-        val reading = targetReading()
+        val reading = requestReading()
         val live = prefs.liveConversion && activeRange() == null
         val hasVerifier = prefs.engineConfig.verifier != null
         // ライブ変換では、最初の文節（辞書で見た切れ目まで）の候補も一緒に求める。辞書を引くのは推論のスレッド
@@ -1384,7 +1409,7 @@ class JpInputMethodService : InputMethodService() {
         engine.request(
             reading, left, right, branches, tags = taggerTags, clauseOf = if (live) composer.kana else null, immediate = immediate,
         ) { result ->
-            if (composer.isEmpty || result.reading != targetReading()) return@request
+            if (composer.isEmpty || result.reading != requestReading()) return@request
             // ライブ表示は、下書きではなく確かめ直した結果だけを使う（途中で2回書き換えない）
             if (live && !result.reranked && hasVerifier) return@request
             // 文節の切れ目がまだ分からないときは、文全体の変換候補を出さず、読みのままにする。
