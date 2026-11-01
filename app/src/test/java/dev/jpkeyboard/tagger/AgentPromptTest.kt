@@ -53,6 +53,18 @@ class AgentPromptTest {
     }
 
     @Test
+    fun detectsRepeatingOutput() {
+        val loop = "明日の会議、行けません。".repeat(6)
+        org.junit.Assert.assertTrue(AgentPrompt.looksRepetitive(loop))
+    }
+
+    @Test
+    fun acceptsNormalParagraph() {
+        val text = "明日の会議には参加できません。代わりに資料を送りますので、ご確認ください。"
+        org.junit.Assert.assertFalse(AgentPrompt.looksRepetitive(text))
+    }
+
+    @Test
     fun cleanOutputKeepsInnerQuotes() {
         assertEquals("彼は「行く」と言った。", AgentPrompt.cleanOutput("彼は「行く」と言った。"))
     }

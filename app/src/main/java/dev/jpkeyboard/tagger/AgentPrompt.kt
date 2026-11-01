@@ -12,7 +12,7 @@ object AgentPrompt {
     private const val MAX_INSTRUCTION_CHARS = 500
     /** エージェントに渡す本文の上限。置換で長文を失わないよう、モデルが扱える長さに抑える */
     const val MAX_TARGET_CHARS = 100
-    private const val MAX_OUTPUT_CHARS = 300
+    const val MAX_OUTPUT_CHARS = 300
 
     private val SYSTEM = """
         あなたは日本語の文章を直すアシスタントです。指示に従って文章を書き換え、書き換えた文章だけを出力してください。
@@ -75,7 +75,21 @@ object AgentPrompt {
                 break
             }
         }
-        return text.take(MAX_OUTPUT_CHARS).trim()
+        return text.trim()
+    }
+
+    /** 同じ語句を繰り返すループ出力か。置換すると文章が壊れるので拒否する */
+    fun looksRepetitive(text: String): Boolean {
+        if (text.length < 40) return false
+        val window = 8
+        val counts = HashMap<String, Int>()
+        for (i in 0..text.length - window) {
+            val gram = text.substring(i, i + window)
+            val n = (counts[gram] ?: 0) + 1
+            if (n >= 3) return true
+            counts[gram] = n
+        }
+        return false
     }
 
     private fun afterLastMarker(text: String, vararg markers: String): String {

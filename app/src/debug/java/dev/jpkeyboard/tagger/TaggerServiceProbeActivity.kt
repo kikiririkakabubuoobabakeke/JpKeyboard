@@ -22,6 +22,10 @@ class TaggerServiceProbeActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // ロック中でも adb から検証できるようにする（デバッグ専用）
+        setShowWhenLocked(true)
+        setTurnScreenOn(true)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         view = TextView(this).apply {
             textSize = 13f
             setPadding(32, 32, 32, 32)

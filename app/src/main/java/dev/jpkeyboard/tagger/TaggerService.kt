@@ -164,9 +164,10 @@ class TaggerService : Service() {
             return
         }
         val prompt = AgentPrompt.build(instruction, text)
+        val maxTokens = (text.length * 2 + 24).coerceIn(48, MAX_AGENT_TOKENS)
         val started = SystemClock.elapsedRealtime()
         val raw = try {
-            NativeConverter.generateRaw(h, prompt, MAX_AGENT_TOKENS)
+            NativeConverter.generateRaw(h, prompt, maxTokens)
         } catch (e: Exception) {
             Log.e(TAG, "agent generateRaw failed", e)
             null
@@ -178,6 +179,12 @@ class TaggerService : Service() {
         }
         val rewritten = AgentPrompt.cleanOutput(raw)
         val ms = SystemClock.elapsedRealtime() - started
+        val maxOutput = (text.length * 3 + 20).coerceIn(40, AgentPrompt.MAX_OUTPUT_CHARS)
+        if (rewritten.length > maxOutput || AgentPrompt.looksRepetitive(rewritten)) {
+            Log.d(TAG, "agent rejected ${ms}ms len=${rewritten.length} max=$maxOutput")
+            error(callback, requestId, "invalid output")
+            return
+        }
         if (rewritten.isBlank()) {
             val finish = Lfm3ToolCall(Lfm3ToolCall.FINISH, JSONObject().put("message", "変更しません"))
             Log.d(TAG, "agent finish ${ms}ms")
@@ -214,6 +221,6 @@ class TaggerService : Service() {
         private const val SEQ_MAX = 1
         private const val N_CTX = 768
         private const val MAX_TOKENS = 80
-        private const val MAX_AGENT_TOKENS = 160
+        private const val MAX_AGENT_TOKENS = 192
     }
 }
