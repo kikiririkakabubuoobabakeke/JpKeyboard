@@ -266,7 +266,10 @@ class Composer {
     private fun flushPending() {
         val p = pending.toString()
         if (p.isNotEmpty()) {
-            chunks.add(Chunk(finalizePending(p), p, alts = takeAlts(p.length)))
+            // 打ちかけの英字は、あとに入れた文字を消したらローマ字の途中に戻せるようにしておく
+            // （「k」のあとに間違えて Shift で「A」→ A を消す → k が途中に戻り、a で「か」になる）
+            val letters = p != "n" && p.all { it in 'a'..'z' }
+            chunks.add(Chunk(finalizePending(p), p, tentative = letters, alts = takeAlts(p.length)))
             pending.clear()
         }
     }

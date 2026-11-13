@@ -158,4 +158,22 @@ class ComposerTest {
         assertFalse(d.pendingIsFinalN)
         assertEquals("か", d.kanaWithFinalN)
     }
+
+    @Test fun pendingLetterReturnsAfterDeletingALiteral() {
+        // 「k」のあとに間違えて Shift で「A」を打った。A を消せば k は打ちかけに戻り、a で「か」になる
+        val c = typed("sak")
+        c.typeLiteral("A")
+        assertEquals("さkA", c.display)
+        c.backspace()
+        assertEquals("さk", c.display)
+        c.type('a')
+        assertEquals("さか", c.display)
+
+        // 「ん」になった n は戻さない（「かん」のまま）
+        val d = typed("kan")
+        d.typeLiteral("B")
+        d.backspace()
+        d.type('o')
+        assertEquals("かんお", d.display)
+    }
 }

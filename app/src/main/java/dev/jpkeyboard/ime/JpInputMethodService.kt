@@ -33,6 +33,7 @@ import dev.jpkeyboard.context.toFieldInfo
 import dev.jpkeyboard.engine.ConversionEngine
 import dev.jpkeyboard.input.CharForms
 import dev.jpkeyboard.input.Composer
+import dev.jpkeyboard.input.LatinRun
 import dev.jpkeyboard.input.PinnedWords
 import dev.jpkeyboard.input.EnglishWords
 import dev.jpkeyboard.input.SymbolReadings
@@ -192,10 +193,10 @@ class JpInputMethodService : InputMethodService() {
     /** 直前の打鍵が入力中の文字を消すものだったか。消したときは候補をすぐ確かめ直す */
     private var deleted = false
     /**
-     * 全角（かな）入力で Shift を使って大文字を打ったか。打ったら確定するまで英字のまま入れる
-     * （「Mac」と打ちたいのが「Mあc」にならないように）
+     * 全角（かな）入力で Shift を使って大文字を打ったら、確定するまで英字のまま入れる
+     * （「Mac」と打ちたいのが「Mあc」にならないように）。打ち始めの大文字まで消したら、かな入力に戻す
      */
-    private var latinRun = false
+    private val latinRun = LatinRun()
 
     /** 文字種ボタンで切り替えて見せている文字種。null なら変換のまま。Enter で確定する */
     private enum class FormPreview { KATAKANA, HALF_WIDTH, FULL_WIDTH }
@@ -510,7 +511,7 @@ class JpInputMethodService : InputMethodService() {
         composingStart = -1
         candidateReading = ""
         outerContext = null
-        latinRun = false
+        latinRun.end()
         formPreview = null
         liveSuspended = false
         dropHeldFinalN()
@@ -751,9 +752,9 @@ class JpInputMethodService : InputMethodService() {
                     rangeEnd = null
                     liveManualSelection = false
                     liveSuspended = false
-                    if (c in 'A'..'Z') latinRun = true
+                    if (c in 'A'..'Z') latinRun.begin(composer.display.length)
                     // 隣のキーの候補も覚えておき、打ち間違いの補正に使う
-                    if (latinRun) composer.typeLiteral(c.toString()) else composer.type(c, kb.lastTapAlternatives)
+                    if (latinRun.active) composer.typeLiteral(c.toString()) else composer.type(c, kb.lastTapAlternatives)
                     refreshComposing()
                 }
                 if (kb.shifted && !kb.capsLock) kb.shifted = false
@@ -779,6 +780,7 @@ class JpInputMethodService : InputMethodService() {
                     // 範囲を決めているときは、範囲の最後の文字を消す
                     clearLive()
                     composer.deleteCharAt(range - 1)
+                    latinRun.onDeleted(range - 1, composer.display.length)
                     rangeEnd = (range - 1).takeIf { it > 0 }
                     deleted = true
                     liveSuspended = !composer.isEmpty
@@ -788,6 +790,8 @@ class JpInputMethodService : InputMethodService() {
                     // （すぐ変換し直すと、どこまで消したのかが分かりにくい）
                     clearLive()
                     composer.backspace()
+                    // 間違えて Shift で打った大文字まで消したら、かな入力に戻す
+                    latinRun.onDeleted(composer.display.length, composer.display.length)
                     deleted = true
                     liveSuspended = !composer.isEmpty
                     refreshComposing()
@@ -813,7 +817,7 @@ class JpInputMethodService : InputMethodService() {
                 // 確定は Enter（選択中の文節だけ確定する）。
                 when {
                     // Shift で英字を打っている間は、空白も英字の続きとして入れる（確定は Enter）
-                    !composer.isEmpty && latinRun -> {
+                    !composer.isEmpty && latinRun.active -> {
                         composer.typeLiteral(" ")
                         refreshComposing()
                     }
@@ -1627,7 +1631,7 @@ class JpInputMethodService : InputMethodService() {
         rangeEnd = null
         // 確定した部分が左の文脈に入るので、読み直す
         outerContext = null
-        latinRun = false
+        latinRun.end()
         clearLive()
         if (tail != null) {
             // 残りは、新しい変換結果が出るまで、いままでの変換のまま見せる（一度かなに戻すと、確定のたびにちらつく）
@@ -1688,7 +1692,7 @@ class JpInputMethodService : InputMethodService() {
         keyboard?.converting = composing
         candidateBar?.setComposing(composing)
         if (!composing) {
-            latinRun = false
+            latinRun.end()
             formPreview = null
             clearLive()
             engine.cancel()
@@ -1777,7 +1781,7 @@ class JpInputMethodService : InputMethodService() {
     }
 
     /** Shift で打ち始めた英字だけを入力している（かなを含まない） */
-    private fun latinOnly(): Boolean = latinRun && composer.reading.none { it in 'ぁ'..'ゖ' }
+    private fun latinOnly(): Boolean = latinRun.active && composer.reading.none { it in 'ぁ'..'ゖ' }
 
     private fun requestCandidates() {
         // 新しく変換を頼むので、待たせていた結果はもう使わない
