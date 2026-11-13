@@ -1808,8 +1808,9 @@ class JpInputMethodService : InputMethodService() {
             // 打ちかけの「n」を「ん」として変換した結果は、続けて母音を打つと使えなくなる（「の」「に」「な」）。
             // すぐ表示に使うと、「…ん」の変換が一瞬出たあと全体がかなに戻り、また変換されて、な行を打つたびにちらつく。
             // 指が止まったと分かるまで反映を待つ（それまでは、いままでの変換のあとに n を見せる）。
-            // 待っている間に空白か改行が来たら、その場で反映する（[useHeldFinalN]）
-            if (!held && live && composer.pendingIsFinalN) {
+            // 待っている間に空白か改行が来たら、その場で反映する（[useHeldFinalN]）。
+            // 待つのは打っている間だけ。空白などを押したあとに届いた結果はすぐ使う（待つと、候補を選び始めるのが遅れる）
+            if (!held && live && composer.pendingIsFinalN && lastKeyTyped) {
                 val wait = FINAL_N_SHOW_MS - (SystemClock.uptimeMillis() - lastKeyAt)
                 if (wait > 0) {
                     dropHeldFinalN()
@@ -1855,6 +1856,19 @@ class JpInputMethodService : InputMethodService() {
                 }
                 liveTail = tail?.first
                 liveTailReading = tail?.second.orEmpty()
+            } else if (keepPrevious) {
+                // 残した文節は前の結果のもの。後ろの部分は、いまの文全体の変換とは合わないので使わない
+                liveTail = null
+                liveTailReading = ""
+            } else if (live && !liveManualSelection) {
+                // 文節の切れ目がない（読み全体で1つの文節）。前に出した文節は、いまの変換では語の途中で切れるので捨てる。
+                // 選んでいる最中は変えない
+                liveSurface = null
+                liveReading = ""
+                liveCandidates = emptyList()
+                liveIndex = 0
+                liveTail = null
+                liveTailReading = ""
             } else if (result.clause == null) {
                 liveTail = null
                 liveTailReading = ""

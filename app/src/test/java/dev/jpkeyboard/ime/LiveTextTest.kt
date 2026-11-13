@@ -94,8 +94,16 @@ class LiveTextTest {
         assertEquals(0, LiveText.focusLength("今日は", null, hasProvisional = false))
     }
 
-    @Test fun keepsPreviousClauseWhileItStaysAPrefix() {
+    @Test fun keepsPreviousClauseWhenTheNewOneIsShorter() {
+        // 新しい文節が短くなっても、すでに出した文節を残す
         assertTrue(
+            LiveText.shouldKeepPrevious("きょうは", "きょうはいい", 6, "きょう", true),
+        )
+    }
+
+    @Test fun doesNotKeepPreviousForTheSameClause() {
+        // 同じ文節なら新しい結果に入れ替える（候補の先頭と、文節より後ろの部分は、打ち進めるたびに変わる）
+        assertFalse(
             LiveText.shouldKeepPrevious(
                 liveReading = "きょうは",
                 kana = "きょうはいい天気",
@@ -104,9 +112,12 @@ class LiveTextTest {
                 hasLiveCandidates = true,
             ),
         )
-        // 新しい文節が短くなっても、すでに出した文節を残す
-        assertTrue(
-            LiveText.shouldKeepPrevious("きょうは", "きょうはいい", 6, "きょう", true),
+    }
+
+    @Test fun doesNotKeepPreviousWhenThereIsNoClauseBoundary() {
+        // 「にほ」のときの文節「に」は、「にほん」（切れ目なし）になったら残さない
+        assertFalse(
+            LiveText.shouldKeepPrevious("に", "にほん", 3, "", true),
         )
     }
 
