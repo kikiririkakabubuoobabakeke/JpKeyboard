@@ -30,6 +30,8 @@ android {
                 project.findProperty("glslc")?.let { arguments += "-DJPCONV_GLSLC=$it" }
                 arguments += listOf(
                     "-DCMAKE_BUILD_TYPE=Release",
+                    // Android 15 以降の 16 KB ページの端末でも読み込めるようにする（NDK r27 では既定でないので明示する）
+                    "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
                     // 両端末（Snapdragon 8 Elite / 7+ Gen 3）とも対応している命令まで使う
                     "-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16",
                 )
@@ -68,6 +70,11 @@ android {
         }
     }
 
+    packaging {
+        // JavaMail の 2 つの jar に同じ名前の説明ファイルが入っている
+        resources.excludes += setOf("META-INF/NOTICE.md", "META-INF/LICENSE.md")
+    }
+
     buildFeatures {
         buildConfig = true
         aidl = true
@@ -93,6 +100,9 @@ dependencies {
     // 絵文字・記号の一覧
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("com.google.android.material:material:1.13.0")
+    // 認証コードを Gmail から読む（IMAP）
+    implementation("com.sun.mail:android-mail:1.6.7")
+    implementation("com.sun.mail:android-activation:1.6.7")
     testImplementation("junit:junit:4.13.2")
     // 単体テストでも Android と同じ org.json を使えるようにする
     testImplementation("org.json:json:20240303")

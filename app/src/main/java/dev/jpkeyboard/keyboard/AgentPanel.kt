@@ -42,12 +42,14 @@ class AgentPanel(
     /** 入力欄をタップしたとき（キーボードの入力先をこの欄にする） */
     private val onInputTap: () -> Unit,
 ) : LinearLayout(context) {
+    // 候補バーまわりの色（設定でキーボードと分けられる）
+    private val theme = KeyboardTheme.current(context).bar
 
     private val d = resources.displayMetrics.density
-    private val textColor = context.getColor(R.color.key_text)
-    private val hintColor = context.getColor(R.color.key_hint)
-    private val accent = context.getColor(R.color.key_enter)
-    private val funcBg = context.getColor(R.color.func_key_bg)
+    private val textColor = theme.text
+    private val hintColor = theme.hint
+    private val accent = theme.accent
+    private val funcBg = theme.funcKey
 
     // キーボード自身の画面の中なので、フォーカスは取らせない（取るとシステムの入力の対象になってしまう）。
     // 文字はキーボードから [connection] で書き込む
@@ -88,7 +90,7 @@ class AgentPanel(
     }
     private val actionButtons = ArrayList<TextView>()
     private val actionDivider = View(context).apply {
-        setBackgroundColor(context.getColor(R.color.key_pressed))
+        setBackgroundColor(theme.pressed)
         visibility = View.GONE
     }
     private var renderedActions: List<ExternalAction> = emptyList()
@@ -127,7 +129,7 @@ class AgentPanel(
 
     init {
         orientation = VERTICAL
-        setBackgroundColor(context.getColor(R.color.keyboard_bg))
+        setBackgroundColor(theme.background)
         setPadding(dp(12), dp(8), dp(12), dp(8))
         addView(header(), LayoutParams(LayoutParams.MATCH_PARENT, dp(40)))
         // プレビューは入力欄の上に出す。下に足すと「実行」の位置が動いて押しにくくなる
@@ -170,7 +172,7 @@ class AgentPanel(
      */
     fun setEditing(on: Boolean) {
         inputView.background = if (on) {
-            rounded(context.getColor(R.color.key_bg), dp(12).toFloat(), stroke = true, strokeColor = textColor)
+            rounded(theme.key, dp(12).toFloat(), stroke = true, strokeColor = textColor)
         } else {
             rounded(funcBg, dp(12).toFloat(), stroke = true)
         }
@@ -311,7 +313,7 @@ class AgentPanel(
 
     private fun button(label: String, primary: Boolean = false, size: Float = 14f): TextView = TextView(context).apply {
         text = label
-        setTextColor(if (primary) context.getColor(R.color.key_enter_text) else textColor)
+        setTextColor(if (primary) theme.accentText else textColor)
         textSize = size
         gravity = Gravity.CENTER
         textAlignment = View.TEXT_ALIGNMENT_CENTER
@@ -325,7 +327,7 @@ class AgentPanel(
         GradientDrawable().apply {
             cornerRadius = radius
             setColor(color)
-            if (stroke) setStroke(dp(if (strokeColor != null) 2 else 1), strokeColor ?: context.getColor(R.color.key_pressed))
+            if (stroke) setStroke(dp(if (strokeColor != null) 2 else 1), strokeColor ?: theme.pressed)
         }
 
     /**
@@ -337,7 +339,7 @@ class AgentPanel(
         return StateListDrawable().apply {
             addState(
                 intArrayOf(android.R.attr.state_pressed),
-                rounded(context.getColor(R.color.key_bg), radius, stroke = true, strokeColor = strokeColor ?: textColor),
+                rounded(theme.key, radius, stroke = true, strokeColor = strokeColor ?: textColor),
             )
             addState(
                 intArrayOf(),
@@ -351,7 +353,7 @@ class AgentPanel(
             cornerRadius = radius
             setColor(color)
         }
-        return RippleDrawable(ColorStateList.valueOf(context.getColor(R.color.key_pressed)), bg, null)
+        return RippleDrawable(ColorStateList.valueOf(theme.pressed), bg, null)
     }
 
     private fun dp(v: Int): Int = (v * d).toInt()

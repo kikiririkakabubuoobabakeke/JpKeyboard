@@ -136,6 +136,16 @@ class TaggerClient(private val context: Context) {
         svc.intent(id, text, cb)
     }
 
+    /** 認証コードを取り出させる。モデルが読み込まれていない・見つからない・タイムアウトは null */
+    fun oneTimeCode(
+        text: String,
+        timeoutMs: Long = DEFAULT_CODE_TIMEOUT_MS,
+        onResult: (String?) -> Unit,
+    ): Int? = start(
+        timeoutMs,
+        onResult = { json -> onResult(json?.let { runCatching { org.json.JSONObject(it).getString("code") }.getOrNull() }) },
+    ) { svc, id, cb -> svc.oneTimeCode(id, text, cb) }
+
     private fun start(
         timeoutMs: Long,
         onResult: (String?) -> Unit,
@@ -186,5 +196,8 @@ class TaggerClient(private val context: Context) {
 
         /** エージェントは明示操作なので、少し長めに待つ */
         const val DEFAULT_COMMAND_TIMEOUT_MS = 10_000L
+
+        /** 認証コードはルールの結果を先に出しているので、待てるだけ待つ */
+        const val DEFAULT_CODE_TIMEOUT_MS = 8_000L
     }
 }

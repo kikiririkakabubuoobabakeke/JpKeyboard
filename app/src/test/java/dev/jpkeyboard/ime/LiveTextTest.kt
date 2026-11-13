@@ -43,6 +43,43 @@ class LiveTextTest {
         assertNull(LiveText.provisional(emptyList(), "こんにちは"))
     }
 
+    @Test fun clauseStartsWithTheShownConversion() {
+        // 仮表示は「今日歯医者に行く」。スペースで選び始めても、最初の文節は表示していた表記のまま
+        val candidates = listOf("今日歯医者に行く", "今日は医者に行く")
+        val surfaces = mapOf("今日歯医者に行く" to "今日歯", "今日は医者に行く" to "今日は")
+        assertEquals(
+            listOf("今日歯", "今日は", "教派", "きょうは"),
+            LiveText.clauseCandidates(candidates, "きょうはいしゃにいく", surfaces, listOf("今日は", "教派", "きょうは")),
+        )
+    }
+
+    @Test fun clauseFollowsTheCandidateUsedForProvisional() {
+        // 1位に入力していない「。」が付いているときは、仮表示は2番目の候補。文節の先頭もそれに合わせる
+        val candidates = listOf("京は晴れ。", "今日は晴れ")
+        val surfaces = mapOf("京は晴れ。" to "京は", "今日は晴れ" to "今日は")
+        assertEquals("今日は晴れ", LiveText.provisional(candidates, "きょうははれ"))
+        assertEquals(
+            listOf("今日は", "京は", "教派"),
+            LiveText.clauseCandidates(candidates, "きょうははれ", surfaces, listOf("今日は", "教派")),
+        )
+    }
+
+    @Test fun clauseSkipsCandidatesThatCouldNotBeAligned() {
+        // 1位の対応が付かなければ、付いた候補の順に並べる
+        val candidates = listOf("今日歯医者に行く", "今日は医者に行く")
+        assertEquals(
+            listOf("今日は", "教派"),
+            LiveText.clauseCandidates(candidates, "きょうはいしゃにいく", mapOf("今日は医者に行く" to "今日は"), listOf("今日は", "教派")),
+        )
+    }
+
+    @Test fun clauseFallsBackToDictionaryCandidates() {
+        assertEquals(
+            listOf("今日は", "教派"),
+            LiveText.clauseCandidates(listOf("今日は医者に行く"), "きょうはいしゃにいく", emptyMap(), listOf("今日は", "教派")),
+        )
+    }
+
     @Test fun focusUsesClauseLengthForProvisional() {
         assertEquals(3, LiveText.focusLength("今日はいい天気", "今日は", hasProvisional = true))
     }
@@ -92,5 +129,71 @@ class LiveTextTest {
         assertFalse(
             LiveText.shouldKeepPrevious("きょうは", "きょうはいい", 6, "きょうは", false),
         )
+    }
+    @Test fun tailShowsKanaAndPendingAfterTheConvertedPart() {
+        // 「にほ」まで変換済みで、続きの「んご」と打ちかけの「k」が残っている
+        assertEquals("んごk", LiveText.unconvertedTail("にほ", "にほんご", "k", finalize = false))
+        assertEquals("", LiveText.unconvertedTail("にほんご", "にほんご", "", finalize = false))
+    }
+
+    @Test fun tailKeepsTheTypedNWhileTyping() {
+        // 「nihon」の最後の n はまだ変換に入っていない。打っている間は n のまま見せる
+        assertEquals("n", LiveText.unconvertedTail("にほ", "にほ", "n", finalize = false))
+    }
+
+    @Test fun tailTurnsTheLastNIntoKanaOnCommit() {
+        // 変換が間に合わずに確定するときも、「n」ではなく「ん」にする
+        assertEquals("ん", LiveText.unconvertedTail("にほ", "にほ", "n", finalize = true))
+        // ほかの打ちかけはそのまま
+        assertEquals("k", LiveText.unconvertedTail("にほ", "にほ", "k", finalize = true))
+    }
+
+    @Test fun tailIsEmptyWhenTheConversionAlreadyIncludesTheLastN() {
+        // 「にほん」として変換済み（表示は「日本」）。後ろに n を足さない
+        assertEquals("", LiveText.unconvertedTail("にほん", "にほ", "n", finalize = false))
+        assertEquals("", LiveText.unconvertedTail("にほん", "にほ", "n", finalize = true))
+    }
+
+    @Test fun tailIsNullWhenTheConversionNoLongerMatches() {
+        // 「にほん」と変換したあとに a を打って「にほな」になった：前の変換は使えない
+        assertNull(LiveText.unconvertedTail("にほん", "にほな", "", finalize = false))
+        assertNull(LiveText.unconvertedTail("きょう", "にほ", "n", finalize = false))
+        // 打ちかけが n でなければ、かなより長い読みには一致しない
+        assertNull(LiveText.unconvertedTail("にほん", "にほ", "k", finalize = false))
+    }
+    @Test fun tailIsTheRestOfTheShownConversion() {
+        // 表示は「今日は医者に行く」、最初の文節は「きょうは」→ 残りは「医者に行く」（いしゃにいく）
+        val surfaces = mapOf("今日は医者に行く" to "今日は")
+        assertEquals(
+            "医者に行く" to "いしゃにいく",
+            LiveText.tailAfterClause(listOf("今日は医者に行く", "京は医者に行く"), "きょうはいしゃにいく", surfaces, "きょうは"),
+        )
+    }
+
+    @Test fun tailDropsPunctuationTheUserDidNotType() {
+        val surfaces = mapOf("今日は晴れ。" to "今日は")
+        assertEquals(
+            "晴れ" to "はれ",
+            LiveText.tailAfterClause(listOf("今日は晴れ。"), "きょうははれ", surfaces, "きょうは"),
+        )
+    }
+
+    @Test fun tailFollowsTheCandidateUsedForDisplay() {
+        // 1位に入力していない「。」が付いているので、表示は2番目の候補。残りもその候補から取る
+        val candidates = listOf("京は晴れ。", "今日は晴れ")
+        val surfaces = mapOf("京は晴れ。" to "京は", "今日は晴れ" to "今日は")
+        assertEquals("晴れ" to "はれ", LiveText.tailAfterClause(candidates, "きょうははれ", surfaces, "きょうは"))
+    }
+
+    @Test fun noTailWhenTheClausePartIsUnknown() {
+        // 表示している候補の、文節に当たる部分が分からない（辞書の語の並びとして読めなかった）
+        assertNull(LiveText.tailAfterClause(listOf("今日は医者に行く"), "きょうはいしゃにいく", emptyMap(), "きょうは"))
+        assertNull(
+            LiveText.tailAfterClause(
+                listOf("今日は医者に行く"), "きょうはいしゃにいく", mapOf("京は医者に行く" to "京は"), "きょうは",
+            ),
+        )
+        // 文節が読み全体なら、残りはない
+        assertNull(LiveText.tailAfterClause(listOf("今日は"), "きょうは", mapOf("今日は" to "今日は"), "きょうは"))
     }
 }

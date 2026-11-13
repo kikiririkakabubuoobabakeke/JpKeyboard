@@ -30,10 +30,11 @@ class SymbolPanel(
     /** 最近使った文字（新しい順） */
     private val recent: () -> List<String>,
 ) : LinearLayout(context) {
+    private val theme = KeyboardTheme.current(context)
 
     private val d = resources.displayMetrics.density
-    private val textColor = context.getColor(R.color.key_text)
-    private val hintColor = context.getColor(R.color.key_hint)
+    private val textColor = theme.text
+    private val hintColor = theme.hint
 
     private val tabs = LinearLayout(context).apply { orientation = HORIZONTAL }
     private val tabScroll = HorizontalScrollView(context).apply {
@@ -57,7 +58,7 @@ class SymbolPanel(
 
     init {
         orientation = VERTICAL
-        setBackgroundColor(context.getColor(R.color.keyboard_bg))
+        setBackgroundColor(theme.background)
         addView(tabScroll, LayoutParams(LayoutParams.MATCH_PARENT, (40 * d).toInt()))
         val body = FrameLayout(context).apply {
             addView(grid, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -92,7 +93,7 @@ class SymbolPanel(
                 gravity = Gravity.CENTER
                 val p = (12 * d).toInt()
                 setPadding(p, 0, p, 0)
-                background = context.getDrawable(R.drawable.candidate_ripple)
+                background = theme.ripple()
                 setOnClickListener { select(i) }
             }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
         }
@@ -120,7 +121,7 @@ class SymbolPanel(
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             setTextColor(textColor)
             gravity = Gravity.CENTER
-            background = context.getDrawable(R.drawable.charform_bg)
+            background = theme.formButton(context)
             setOnClickListener { onClose() }
         }, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         addView(View(context), LayoutParams(0, LayoutParams.MATCH_PARENT, 2f))
@@ -129,7 +130,7 @@ class SymbolPanel(
             imageTintList = ColorStateList.valueOf(textColor)
             contentDescription = "削除"
             scaleType = ImageView.ScaleType.CENTER
-            background = context.getDrawable(R.drawable.charform_bg)
+            background = theme.formButton(context)
             setOnClickListener { onBackspace() }
         }, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
     }
@@ -144,7 +145,7 @@ class SymbolPanel(
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
                 setTextColor(textColor)
                 gravity = Gravity.CENTER
-                background = context.getDrawable(R.drawable.candidate_ripple)
+                background = theme.ripple()
                 layoutParams = RecyclerView.LayoutParams(LayoutParams.MATCH_PARENT, (48 * d).toInt())
             }
             return object : RecyclerView.ViewHolder(v) {}

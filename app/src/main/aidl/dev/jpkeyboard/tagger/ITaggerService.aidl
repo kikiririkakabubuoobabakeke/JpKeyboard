@@ -25,6 +25,12 @@ interface ITaggerService {
      */
     void intent(int requestId, String command, ITaggerCallback callback);
 
+    /**
+     * メッセージから認証コードを取り出す。結果は {"code":"..."}（見つからなければ onError）。
+     * モデルを読み込んでいないときは読み込まずに onError を返す
+     */
+    void oneTimeCode(int requestId, String text, ITaggerCallback callback);
+
     /** 走っている生成を止める。requestId が最新のものと一致するときだけ効く */
     void cancel(int requestId);
 }

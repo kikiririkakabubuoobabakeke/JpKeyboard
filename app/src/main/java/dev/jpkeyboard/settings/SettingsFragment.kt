@@ -1,207 +1,821 @@
 package dev.jpkeyboard.settings
 
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.text.InputType
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.LayoutInflater
+import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
-import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
-import androidx.preference.Preference
-import androidx.preference.PreferenceCategory
-import androidx.preference.PreferenceFragmentCompat
-import androidx.preference.PreferenceScreen
+import androidx.core.app.NotificationManagerCompat
+import androidx.fragment.app.Fragment
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import dev.jpkeyboard.BuildConfig
 import dev.jpkeyboard.R
 import dev.jpkeyboard.agent.ExternalAppSettings
+import dev.jpkeyboard.engine.Drafter
+import dev.jpkeyboard.engine.EngineConfig
+import dev.jpkeyboard.engine.ZenzModel
+import dev.jpkeyboard.keyboard.KeyboardPreview
+import dev.jpkeyboard.keyboard.KeyboardTheme
+import dev.jpkeyboard.keyboard.KeyboardView
+import dev.jpkeyboard.keyboard.ToolbarButton
+import dev.jpkeyboard.otp.GmailImap
+import dev.jpkeyboard.otp.OneTimeCodeListener
+import dev.jpkeyboard.otp.SmsCodeReader
 import dev.jpkeyboard.tagger.Lfm3Model
 import java.util.concurrent.CancellationException
 
-class SettingsFragment : PreferenceFragmentCompat(), PreferenceFragmentCompat.OnPreferenceStartScreenCallback {
+/**
+ * Material 3 カード型デザインのカスタム設定画面。
+ * ルート（ダッシュボード）と各詳細ページ（入力と変換 / キーの操作 / 見た目 / 認証コード / エージェント / 詳細）を
+ * [ARG_PAGE] で切り替えて表示する。
+ */
+class SettingsFragment : Fragment() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private lateinit var prefs: Prefs
+    private var page: String = PAGE_HOME
+
+    // ホーム画面の動的更新対象
+    private var setupCard: View? = null
+    private var setupEnableRow: SettingsUi.RowHandles? = null
+    private var setupSelectRow: SettingsUi.RowHandles? = null
+
+    // 認証コード画面の動的更新対象
+    private var otpNotifRow: SettingsUi.RowHandles? = null
+    private var otpSmsRow: SettingsUi.RowHandles? = null
+    private var otpGmailSwitch: SettingsUi.SwitchRowHandles? = null
+    private var otpGmailAccountRow: SettingsUi.RowHandles? = null
+
+    // エージェント / LFM3 ダウンロードの状態
     private var downloader: Lfm3Model.Downloader? = null
     private var progressDialog: AlertDialog? = null
     private var progressBar: ProgressBar? = null
     private var progressText: TextView? = null
     private var lastProgressAt = 0L
-    private val externalAppPairs = listOf(
-        Prefs.EXTERNAL_TRANSLATE_MODE to Prefs.EXTERNAL_TRANSLATE_URL,
-        Prefs.EXTERNAL_MAP_MODE to Prefs.EXTERNAL_MAP_URI,
-        Prefs.EXTERNAL_SEARCH_MODE to Prefs.EXTERNAL_SEARCH_URL,
-    )
+    private var agentModelRow: SettingsUi.RowHandles? = null
 
-    override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
-        preferenceManager.sharedPreferencesName = Prefs.NAME
-        setPreferencesFromResource(R.xml.preferences, rootKey)
+    private val smsPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+            updateOneTimeCodeAccess()
+        }
 
-        findPreference<Preference>("setup_enable")?.setOnPreferenceClickListener {
-            startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
-            true
-        }
-        findPreference<Preference>("setup_select")?.setOnPreferenceClickListener {
-            requireContext().getSystemService(InputMethodManager::class.java).showInputMethodPicker()
-            true
-        }
-        findPreference<Preference>("try_typing")?.setOnPreferenceClickListener {
-            showTryTyping()
-            true
-        }
-        // 単語の登録は複数行で書けるようにする
-        findPreference<androidx.preference.EditTextPreference>(Prefs.USER_WORDS)?.setOnBindEditTextListener { edit ->
-            edit.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
-            edit.minLines = 6
-            edit.gravity = android.view.Gravity.TOP or android.view.Gravity.START
-        }
-        findPreference<Preference>("version")?.summary = BuildConfig.VERSION_NAME
-        findPreference<Preference>("agent_model")?.setOnPreferenceClickListener {
-            when {
-                downloader != null -> Toast.makeText(context, "ダウンロード中です", Toast.LENGTH_SHORT).show()
-                context?.let { Lfm3Model.isDownloaded(it) } == true -> confirmDeleteModel()
-                else -> startModelDownload()
-            }
-            true
-        }
-        findPreference<Preference>("reset_settings")?.setOnPreferenceClickListener {
-            confirmResetSettings()
-            true
-        }
-        // 前の版の値を置き換えてから画面に出す
-        Prefs(requireContext()).engineConfig
-        findPreference<androidx.preference.ListPreference>(Prefs.ENGINE_CONFIG)?.let { list ->
-            updateEngineDetails(list.value)
-            list.setOnPreferenceChangeListener { _, value ->
-                updateEngineDetails(value as String)
-                true
-            }
-        }
-        findPreference<androidx.preference.ListPreference>(Prefs.ENGINE_VERIFIER)?.setOnPreferenceChangeListener { _, value ->
-            findPreference<Preference>(Prefs.ENGINE_REWRITER)?.isEnabled = value != Prefs.NONE
-            true
-        }
-        setupExternalApps()
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        page = arguments?.getString(ARG_PAGE) ?: PAGE_HOME
     }
 
-    /** 個別の選択は「自分で選ぶ」のときだけ出す。確かめ直さないなら書き直しは使わない */
-    private fun updateEngineDetails(preset: String?) {
-        val custom = preset == dev.jpkeyboard.engine.EngineConfig.Preset.CUSTOM.name
-        for (key in listOf(Prefs.ENGINE_DRAFTER, Prefs.ENGINE_VERIFIER, Prefs.ENGINE_REWRITER)) {
-            findPreference<Preference>(key)?.isVisible = custom
-        }
-        val verifier = findPreference<androidx.preference.ListPreference>(Prefs.ENGINE_VERIFIER)?.value
-        findPreference<Preference>(Prefs.ENGINE_REWRITER)?.isEnabled = verifier != Prefs.NONE
-    }
-
-    /** 外部アプリ連携。カスタムURL・URIは「カスタム」を選んだときだけ出す */
-    private fun setupExternalApps() {
-        // 旧「Google」は「Google（標準）」と同じなので、保存値を移行する
-        findPreference<androidx.preference.ListPreference>(Prefs.EXTERNAL_SEARCH_MODE)?.let { search ->
-            if (search.value == ExternalAppSettings.SEARCH_GOOGLE) {
-                search.value = ExternalAppSettings.SEARCH_SYSTEM
-            }
-        }
-        for ((modeKey, valueKey) in externalAppPairs) {
-            val mode = findPreference<androidx.preference.ListPreference>(modeKey) ?: continue
-            val value = findPreference<androidx.preference.EditTextPreference>(valueKey) ?: continue
-            mode.setOnPreferenceChangeListener { _, newValue ->
-                value.isVisible = newValue == CUSTOM_MODE
-                true
-            }
-            value.setOnPreferenceChangeListener { pref, newValue ->
-                pref.summary = externalSummary(newValue)
-                true
-            }
-        }
-        updateExternalAppFields()
-    }
-
-    /** 画面に戻ったときも、選択中のモードと現在のURLを合わせる */
-    private fun updateExternalAppFields() {
-        for ((modeKey, valueKey) in externalAppPairs) {
-            val mode = findPreference<androidx.preference.ListPreference>(modeKey) ?: continue
-            val value = findPreference<androidx.preference.EditTextPreference>(valueKey) ?: continue
-            value.isVisible = mode.value == CUSTOM_MODE
-            value.summary = externalSummary(value.text)
+    override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
+        val ctx = requireContext()
+        prefs = Prefs(ctx)
+        return when (page) {
+            PAGE_INPUT -> buildInputPage(ctx)
+            PAGE_KEYS -> buildKeysPage(ctx)
+            PAGE_LOOK -> buildLookPage(ctx)
+            PAGE_EXTERNAL -> buildExternalPage(ctx)
+            PAGE_ADVANCED -> buildAdvancedPage(ctx)
+            else -> buildHomePage(ctx)
         }
     }
 
-    private fun externalSummary(value: Any?): String =
-        (value as? String)?.takeIf { it.isNotBlank() } ?: "未設定"
-
-    /** 入れ子の設定画面（「詳細」）を開く */
-    override fun onPreferenceStartScreen(caller: PreferenceFragmentCompat, pref: PreferenceScreen): Boolean {
-        val fragment = SettingsFragment().apply {
-            arguments = Bundle().apply {
-                putString(PreferenceFragmentCompat.ARG_PREFERENCE_ROOT, pref.key)
-            }
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        view.viewTreeObserver.addOnWindowFocusChangeListener { hasFocus ->
+            if (hasFocus) updateSetupState()
         }
-        parentFragmentManager.beginTransaction()
-            .replace(R.id.container, fragment)
-            .addToBackStack(pref.title?.toString())
-            .commit()
-        return true
     }
 
     override fun onResume() {
         super.onResume()
         updateSetupState()
         updateAgentModelSummary()
-        updateExternalAppFields()
-    }
-
-    override fun onViewCreated(view: android.view.View, savedInstanceState: Bundle?) {
-        super.onViewCreated(view, savedInstanceState)
-        // 入力方法の選択ダイアログを閉じたときは onResume が来ないので、画面にフォーカスが戻ったときにも更新する
-        view.viewTreeObserver.addOnWindowFocusChangeListener { hasFocus -> if (hasFocus) updateSetupState() }
+        updateOneTimeCodeAccess()
     }
 
     override fun onDestroyView() {
         dismissProgressDialog()
+        setupCard = null
+        setupEnableRow = null
+        setupSelectRow = null
+        otpNotifRow = null
+        otpSmsRow = null
+        otpGmailSwitch = null
+        otpGmailAccountRow = null
+        agentModelRow = null
         super.onDestroyView()
     }
 
     override fun onDestroy() {
-        // 画面が閉じたら通信を止める。途中の .part は残るので次回は続きから再開できる
         downloader?.cancel()
         downloader = null
         super.onDestroy()
     }
 
-    /** 有効化と選択の状態を表示する。両方済んでいれば「はじめに」は隠す */
+    // =========================================================================
+    // 各画面。説明文は出さず、項目名と（必要なら）いまの値・状態だけを出す
+    // =========================================================================
+
+    private fun buildHomePage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
+        addView(SettingsUi.sectionHeader(ctx, "試し打ち"))
+        addView(buildTryTypingCard(ctx))
+        // キーボードを有効にする・切り替える（両方済んだら隠す）
+        val setup = SettingsUi.card(ctx) {
+            val enableRow = SettingsUi.actionRow(ctx, title = "キーボードを有効にする", summary = "", showChevron = true) {
+                startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
+            }
+            val selectRow = SettingsUi.actionRow(ctx, title = "キーボードを切り替える", summary = "", showChevron = true) {
+                requireContext().getSystemService(InputMethodManager::class.java).showInputMethodPicker()
+            }
+            setupEnableRow = enableRow
+            setupSelectRow = selectRow
+            addView(enableRow.root)
+            addView(SettingsUi.divider(ctx))
+            addView(selectRow.root)
+        }
+        setupCard = setup
+        addView(setup)
+
+        addView(
+            SettingsUi.card(ctx) {
+                val items = listOf(
+                    Triple(PAGE_INPUT, "入力と変換", R.drawable.ic_pref_input),
+                    Triple(PAGE_KEYS, "タップ設定", R.drawable.ic_pref_touch),
+                    Triple(PAGE_LOOK, "見た目とサイズ", R.drawable.ic_pref_palette),
+                    Triple(PAGE_EXTERNAL, "外部連携", R.drawable.ic_pref_agent),
+                    Triple(PAGE_ADVANCED, "詳細", R.drawable.ic_pref_tune),
+                )
+                items.forEachIndexed { idx, (targetPage, title, icon) ->
+                    if (idx > 0) addView(SettingsUi.divider(ctx))
+                    addView(
+                        SettingsUi.actionRow(ctx, title = title, iconRes = icon, showChevron = true) {
+                            openPage(targetPage, title)
+                        }.root,
+                    )
+                }
+            },
+        )
+    }
+
+    /** 試し打ちの欄。設定を変えたら、ここでそのまま打って確かめる */
+    private fun buildTryTypingCard(ctx: Context): View = SettingsUi.card(ctx) {
+        val pad = SettingsUi.dp(ctx, 12f)
+        val input = EditText(ctx).apply {
+            hint = "ここに入力"
+            minLines = 3
+            gravity = Gravity.TOP or Gravity.START
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            background = null
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setTextColor(SettingsUi.colorOnSurface(ctx))
+            setHintTextColor(SettingsUi.colorOnSurfaceVariant(ctx))
+            setPadding(pad, pad, pad, pad)
+        }
+        val clear = TextView(ctx).apply {
+            text = "クリア"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(SettingsUi.colorPrimary(ctx))
+            setPadding(pad, pad / 2, pad, pad)
+            setOnClickListener { input.text.clear() }
+        }
+        addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        addView(clear, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            gravity = Gravity.END
+        })
+    }
+
+    private fun buildInputPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
+        addView(
+            SettingsUi.card(ctx) {
+                addView(SettingsUi.switchRow(ctx, title = "ライブ変換", checked = prefs.liveConversion) { prefs.liveConversion = it }.root)
+                addView(SettingsUi.divider(ctx))
+                addView(
+                    SettingsUi.sliderRow(
+                        ctx,
+                        title = "自動で確定し始める長さ",
+                        summary = "ライブ変換で、入力中の読みがこの文字数を超えたら、先頭の文節から自動で確定する。" +
+                            "長いまま打ち続けると変換が追いつかなくなる。0 なら自動では確定しない",
+                        value = prefs.liveAutoCommitChars,
+                        min = 0,
+                        max = 60,
+                        step = 4,
+                        unit = " 文字",
+                    ) {
+                        prefs.liveAutoCommitChars = it
+                    }.root,
+                )
+                addView(SettingsUi.divider(ctx))
+                addView(SettingsUi.switchRow(ctx, title = "打ち間違いを補正", checked = prefs.typoCorrection) { prefs.typoCorrection = it }.root)
+                addView(SettingsUi.divider(ctx))
+                addView(SettingsUi.switchRow(ctx, title = "辞書の候補も使う", checked = prefs.useDictionary) { prefs.useDictionary = it }.root)
+                addView(SettingsUi.divider(ctx))
+                val presetLabels = resources.getStringArray(R.array.engine_config_labels)
+                val presetValues = resources.getStringArray(R.array.engine_config_values)
+                val engineRow = SettingsUi.actionRow(
+                    ctx,
+                    title = "変換の構成",
+                    summary = labelOf(presetLabels, presetValues, prefs.enginePresetName),
+                    showChevron = true,
+                )
+                engineRow.root.setOnClickListener {
+                    showSingleChoiceDialog(ctx, "変換の構成", presetLabels, presetValues, prefs.enginePresetName) { chosen, label ->
+                        prefs.enginePresetName = chosen
+                        engineRow.summaryView.text = label
+                    }
+                }
+                addView(engineRow.root)
+                addView(SettingsUi.divider(ctx))
+                addView(SettingsUi.actionRow(ctx, title = "単語の登録", showChevron = true) { showUserWordsDialog(ctx) }.root)
+                addView(SettingsUi.divider(ctx))
+                addView(
+                    SettingsUi.actionRow(ctx, title = "文脈を使わないアプリ", showChevron = true) {
+                        openFragment(ExcludedAppsFragment(), "文脈を使わないアプリ")
+                    }.root,
+                )
+            },
+        )
+        addView(
+            SettingsUi.card(ctx) {
+                addView(SettingsUi.switchRow(ctx, title = "英単語の予測", checked = prefs.englishPrediction) { prefs.englishPrediction = it }.root)
+                addView(SettingsUi.divider(ctx))
+                addView(SettingsUi.switchRow(ctx, title = "文頭を自動で大文字", checked = prefs.autoCaps) { prefs.autoCaps = it }.root)
+                addView(SettingsUi.divider(ctx))
+                addView(SettingsUi.switchRow(ctx, title = "数字を全角", checked = prefs.fullWidthDigits) { prefs.fullWidthDigits = it }.root)
+                addView(SettingsUi.divider(ctx))
+                addView(SettingsUi.switchRow(ctx, title = "空白を全角", checked = prefs.fullWidthSpace) { prefs.fullWidthSpace = it }.root)
+            },
+        )
+    }
+
+    /** 単語の登録（1行に「よみ 単語」） */
+    private fun showUserWordsDialog(ctx: Context) {
+        val pad = SettingsUi.dp(ctx, 20f)
+        val editor = EditText(ctx).apply {
+            setText(prefs.userWordsText)
+            minLines = 7
+            gravity = Gravity.TOP or Gravity.START
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            hint = "ななしたろう 名無し太郎\n0901111111 0901111111"
+        }
+        val box = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, SettingsUi.dp(ctx, 8f), pad, 0)
+            addView(editor)
+        }
+        MaterialAlertDialogBuilder(ctx)
+            .setTitle("単語の登録（よみ 単語）")
+            .setView(box)
+            .setPositiveButton("保存") { _, _ -> prefs.userWordsText = editor.text.toString().trim() }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    private fun buildKeysPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
+        addView(
+            SettingsUi.card(ctx) {
+                addView(SettingsUi.switchRow(ctx, title = "振動", checked = prefs.vibrate) { prefs.vibrate = it }.root)
+                addView(SettingsUi.divider(ctx))
+                addView(SettingsUi.switchRow(ctx, title = "音", checked = prefs.sound) { prefs.sound = it }.root)
+                addView(SettingsUi.divider(ctx))
+                addView(SettingsUi.switchRow(ctx, title = "吹き出し", checked = prefs.keyPreview) { prefs.keyPreview = it }.root)
+                addView(SettingsUi.divider(ctx))
+                addView(SettingsUi.switchRow(ctx, title = "空白キーでカーソル移動", checked = prefs.spaceCursor) { prefs.spaceCursor = it }.root)
+            },
+        )
+        addView(
+            SettingsUi.card(ctx) {
+                addView(
+                    SettingsUi.actionRow(ctx, title = "フリックの割り当て", showChevron = true) {
+                        openFragment(FlickMapFragment(), "フリックの割り当て")
+                    }.root,
+                )
+                addView(SettingsUi.divider(ctx))
+                addView(
+                    SettingsUi.sliderRow(ctx, title = "フリックの距離", value = prefs.flickThresholdDp, min = 12, max = 60, step = 2, unit = " dp") {
+                        prefs.flickThresholdDp = it
+                    }.root,
+                )
+                addView(SettingsUi.divider(ctx))
+                addView(
+                    SettingsUi.sliderRow(ctx, title = "フリックの時間", value = prefs.flickMinDurationMs, min = 0, max = 300, step = 10, unit = " ms") {
+                        prefs.flickMinDurationMs = it
+                    }.root,
+                )
+                addView(SettingsUi.divider(ctx))
+                addView(
+                    SettingsUi.sliderRow(
+                        ctx,
+                        title = "打ち直しに移る距離",
+                        summary = "記号のある向きでも、これ以上指を動かすと、指の下のキーへの打ち直しになる。" +
+                            "短いと隣のキーの文字が入りやすく、長いと記号が入りやすい。フリックの距離より短くはならない",
+                        value = prefs.retargetDistanceDp,
+                        min = Prefs.MIN_RETARGET_DISTANCE_DP,
+                        max = Prefs.MAX_RETARGET_DISTANCE_DP,
+                        step = 4,
+                        unit = " dp",
+                    ) {
+                        prefs.retargetDistanceDp = it
+                    }.root,
+                )
+            },
+        )
+    }
+
+    private fun buildLookPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
+        addView(
+            SettingsUi.card(ctx) {
+                addView(
+                    SettingsUi.actionRow(ctx, title = "キーボードの色", showChevron = true) {
+                        openFragment(ThemeFragment(), "キーボードの色")
+                    }.root,
+                )
+                addView(SettingsUi.divider(ctx))
+                val tbRow = SettingsUi.actionRow(ctx, title = "ツールバーのボタン", showChevron = true)
+                tbRow.root.setOnClickListener { showToolbarButtonsDialog(ctx) }
+                addView(tbRow.root)
+            },
+        )
+        addView(
+            SettingsUi.card(ctx) {
+                addView(
+                    SettingsUi.sliderRow(ctx, title = "キーの高さ（縦）", value = prefs.keyHeightDp, min = 36, max = 72, unit = " dp") {
+                        prefs.keyHeightDp = it
+                    }.root,
+                )
+                addView(SettingsUi.divider(ctx))
+                addView(
+                    SettingsUi.sliderRow(ctx, title = "キーの高さ（横）", value = prefs.keyHeightLandscapeDp, min = 28, max = 60, unit = " dp") {
+                        prefs.keyHeightLandscapeDp = it
+                    }.root,
+                )
+                addView(SettingsUi.divider(ctx))
+                addView(
+                    SettingsUi.sliderRow(ctx, title = "キーの文字の大きさ", value = prefs.keyTextScalePercent, min = 70, max = 140, step = 5, unit = "%") {
+                        prefs.keyTextScalePercent = it
+                    }.root,
+                )
+                addView(SettingsUi.divider(ctx))
+                addView(
+                    SettingsUi.sliderRow(ctx, title = "候補バーの高さ", value = prefs.candidateHeightDp, min = 32, max = 60, unit = " dp") {
+                        prefs.candidateHeightDp = it
+                    }.root,
+                )
+            },
+        )
+    }
+
+    private fun showToolbarButtonsDialog(ctx: Context) {
+        val selectable = ToolbarButton.entries.filter { it != ToolbarButton.MAIL_CODE }
+        val current = prefs.toolbarButtons.toSet()
+        val checked = BooleanArray(selectable.size) { selectable[it] in current }
+        MaterialAlertDialogBuilder(ctx)
+            .setTitle("ツールバーのボタン")
+            .setMultiChoiceItems(selectable.map { it.label }.toTypedArray(), checked) { _, which, isChecked ->
+                checked[which] = isChecked
+            }
+            .setPositiveButton("保存") { _, _ -> prefs.toolbarButtons = selectable.filterIndexed { i, _ -> checked[i] } }
+            .setNeutralButton("初期値") { _, _ -> prefs.toolbarButtons = ToolbarButton.DEFAULT }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    /** 外部連携：エージェント（LFM3・翻訳・地図・検索）と認証コード */
+    private fun buildExternalPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
+        addView(SettingsUi.sectionHeader(ctx, "LFM3"))
+        addView(
+            SettingsUi.card(ctx) {
+                // LFM3 の使い道は別々にオン・オフできる。どれも使わないなら常駐の設定は意味がないので押せなくする
+                var residentSw: SettingsUi.SwitchRowHandles? = null
+                fun syncResident() = residentSw?.setEnabledState(prefs.lfmNeeded)
+                val taggingSw = SettingsUi.switchRow(ctx, title = "変換のタグ付け", checked = prefs.lfmTagging) {
+                    prefs.lfmTagging = it
+                    syncResident()
+                }
+                val enableSw = SettingsUi.switchRow(ctx, title = "エージェント", checked = prefs.agentEnabled) {
+                    prefs.agentEnabled = it
+                    syncResident()
+                }
+                val codeSw = SettingsUi.switchRow(ctx, title = "認証コードの読み取り", checked = prefs.lfmOneTimeCode) {
+                    prefs.lfmOneTimeCode = it
+                    syncResident()
+                }
+                residentSw = SettingsUi.switchRow(ctx, title = "LFM3 を常駐", checked = prefs.agentResident) { prefs.agentResident = it }
+                syncResident()
+                val modelRow = SettingsUi.actionRow(ctx, title = "LFM3 モデル", summary = "", showChevron = true) {
+                    when {
+                        downloader != null -> Toast.makeText(context, "ダウンロード中です", Toast.LENGTH_SHORT).show()
+                        context?.let { Lfm3Model.isDownloaded(it) } == true -> confirmDeleteModel()
+                        else -> startModelDownload()
+                    }
+                }
+                agentModelRow = modelRow
+                addView(taggingSw.root)
+                addView(SettingsUi.divider(ctx))
+                addView(enableSw.root)
+                addView(SettingsUi.divider(ctx))
+                addView(codeSw.root)
+                addView(SettingsUi.divider(ctx))
+                addView(residentSw.root)
+                addView(SettingsUi.divider(ctx))
+                addView(modelRow.root)
+            },
+        )
+
+        addView(SettingsUi.sectionHeader(ctx, "エージェント"))
+        addView(
+            SettingsUi.card(ctx) {
+                // 旧「Google」は「Google（標準）」に移行
+                if (prefs.externalSearchMode == ExternalAppSettings.SEARCH_GOOGLE) {
+                    prefs.externalSearchMode = ExternalAppSettings.SEARCH_SYSTEM
+                }
+                addExternalAppBlock(
+                    ctx, title = "翻訳", urlTitle = "翻訳の URL",
+                    labelsRes = R.array.external_translate_mode_labels, valuesRes = R.array.external_translate_mode_values,
+                    getMode = { prefs.externalTranslateMode }, setMode = { prefs.externalTranslateMode = it },
+                    getUrl = { prefs.externalTranslateUrl }, setUrl = { prefs.externalTranslateUrl = it },
+                )
+                addView(SettingsUi.divider(ctx))
+                addExternalAppBlock(
+                    ctx, title = "地図", urlTitle = "地図の URI",
+                    labelsRes = R.array.external_map_mode_labels, valuesRes = R.array.external_map_mode_values,
+                    getMode = { prefs.externalMapMode }, setMode = { prefs.externalMapMode = it },
+                    getUrl = { prefs.externalMapUri }, setUrl = { prefs.externalMapUri = it },
+                )
+                addView(SettingsUi.divider(ctx))
+                addExternalAppBlock(
+                    ctx, title = "検索", urlTitle = "検索の URL",
+                    labelsRes = R.array.external_search_mode_labels, valuesRes = R.array.external_search_mode_values,
+                    getMode = { prefs.externalSearchMode }, setMode = { prefs.externalSearchMode = it },
+                    getUrl = { prefs.externalSearchUrl }, setUrl = { prefs.externalSearchUrl = it },
+                )
+            },
+        )
+
+        addView(SettingsUi.sectionHeader(ctx, "認証コード"))
+        addView(
+            SettingsUi.card(ctx) {
+                val mainSw = SettingsUi.switchRow(ctx, title = "認証コードを候補に出す", checked = prefs.oneTimeCode) { enabled ->
+                    prefs.oneTimeCode = enabled
+                    updateOneTimeCodeAccess()
+                }
+                val notifRow = SettingsUi.actionRow(ctx, title = "通知", summary = "", showChevron = true) {
+                    if (!prefs.oneTimeCode) return@actionRow
+                    startActivity(
+                        Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(
+                            Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+                            ComponentName(requireContext(), OneTimeCodeListener::class.java).flattenToString(),
+                        ),
+                    )
+                }
+                val smsRow = SettingsUi.actionRow(ctx, title = "SMS", summary = "", showChevron = true) {
+                    if (!prefs.oneTimeCode) return@actionRow
+                    if (SmsCodeReader.hasPermission(requireContext())) {
+                        startActivity(
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                .setData(Uri.fromParts("package", requireContext().packageName, null)),
+                        )
+                    } else {
+                        smsPermission.launch(android.Manifest.permission.READ_SMS)
+                    }
+                }
+                val gmailSw = SettingsUi.switchRow(ctx, title = "Gmail（IMAP）", checked = prefs.gmailEnabled) { enabled ->
+                    prefs.setGmailEnabled(enabled)
+                    if (!enabled) GmailImap.stop()
+                    updateOneTimeCodeAccess()
+                }
+                val gmailAccRow = SettingsUi.actionRow(ctx, title = "Gmail のアカウント", summary = "", showChevron = true) {
+                    if (prefs.oneTimeCode && prefs.gmailEnabled) editGmailAccount()
+                }
+                otpNotifRow = notifRow
+                otpSmsRow = smsRow
+                otpGmailSwitch = gmailSw
+                otpGmailAccountRow = gmailAccRow
+                addView(mainSw.root)
+                addView(SettingsUi.divider(ctx))
+                addView(notifRow.root)
+                addView(SettingsUi.divider(ctx))
+                addView(smsRow.root)
+                addView(SettingsUi.divider(ctx))
+                addView(gmailSw.root)
+                addView(SettingsUi.divider(ctx))
+                addView(gmailAccRow.root)
+            },
+        )
+    }.also {
+        updateAgentModelSummary()
+        updateOneTimeCodeAccess()
+    }
+
+    private fun LinearLayout.addExternalAppBlock(
+        ctx: Context,
+        title: String,
+        urlTitle: String,
+        labelsRes: Int,
+        valuesRes: Int,
+        getMode: () -> String,
+        setMode: (String) -> Unit,
+        getUrl: () -> String,
+        setUrl: (String) -> Unit,
+    ) {
+        val labels = resources.getStringArray(labelsRes)
+        val values = resources.getStringArray(valuesRes)
+        val urlRow = SettingsUi.actionRow(ctx, title = urlTitle, summary = getUrl().ifBlank { "未設定" }, showChevron = true)
+        urlRow.root.setOnClickListener {
+            showTextEditDialog(ctx, urlTitle, getUrl()) { next ->
+                setUrl(next)
+                urlRow.summaryView.text = next.ifBlank { "未設定" }
+            }
+        }
+        urlRow.root.visibility = if (getMode() == CUSTOM_MODE) View.VISIBLE else View.GONE
+        val modeRow = SettingsUi.actionRow(ctx, title = title, summary = labelOf(labels, values, getMode()), showChevron = true)
+        modeRow.root.setOnClickListener {
+            showSingleChoiceDialog(ctx, title, labels, values, getMode()) { chosen, label ->
+                setMode(chosen)
+                modeRow.summaryView.text = label
+                urlRow.root.visibility = if (chosen == CUSTOM_MODE) View.VISIBLE else View.GONE
+            }
+        }
+        addView(modeRow.root)
+        addView(urlRow.root)
+    }
+
+    private fun buildAdvancedPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
+        // 変換の構成が「自分で選ぶ」のときだけ、個別のモデルを選ぶ
+        if (prefs.enginePresetName == EngineConfig.Preset.CUSTOM.name) {
+            addView(
+                SettingsUi.card(ctx) {
+                    val drafterLabels = resources.getStringArray(R.array.engine_drafter_labels)
+                    val drafterValues = resources.getStringArray(R.array.engine_drafter_values)
+                    val verifierLabels = resources.getStringArray(R.array.engine_verifier_labels)
+                    val verifierValues = resources.getStringArray(R.array.engine_verifier_values)
+                    val rewriterLabels = resources.getStringArray(R.array.engine_rewriter_labels)
+                    val rewriterValues = resources.getStringArray(R.array.engine_rewriter_values)
+                    val drafterRow = SettingsUi.actionRow(
+                        ctx, title = "下書き", summary = labelOf(drafterLabels, drafterValues, prefs.engineDrafterName), showChevron = true,
+                    )
+                    val verifierRow = SettingsUi.actionRow(
+                        ctx, title = "確かめ直し", summary = labelOf(verifierLabels, verifierValues, prefs.engineVerifierName), showChevron = true,
+                    )
+                    val rewriterRow = SettingsUi.actionRow(
+                        ctx, title = "書き直し", summary = labelOf(rewriterLabels, rewriterValues, prefs.engineRewriterName), showChevron = true,
+                    )
+                    fun syncRewriter() {
+                        val enabled = prefs.engineVerifierName != Prefs.NONE
+                        rewriterRow.root.isEnabled = enabled
+                        rewriterRow.root.alpha = if (enabled) 1f else 0.45f
+                    }
+                    drafterRow.root.setOnClickListener {
+                        showSingleChoiceDialog(ctx, "下書き", drafterLabels, drafterValues, prefs.engineDrafterName) { chosen, label ->
+                            prefs.engineDrafterName = chosen
+                            drafterRow.summaryView.text = label
+                        }
+                    }
+                    verifierRow.root.setOnClickListener {
+                        showSingleChoiceDialog(ctx, "確かめ直し", verifierLabels, verifierValues, prefs.engineVerifierName) { chosen, label ->
+                            prefs.engineVerifierName = chosen
+                            verifierRow.summaryView.text = label
+                            syncRewriter()
+                        }
+                    }
+                    rewriterRow.root.setOnClickListener {
+                        if (prefs.engineVerifierName == Prefs.NONE) return@setOnClickListener
+                        showSingleChoiceDialog(ctx, "書き直し", rewriterLabels, rewriterValues, prefs.engineRewriterName) { chosen, label ->
+                            prefs.engineRewriterName = chosen
+                            rewriterRow.summaryView.text = label
+                        }
+                    }
+                    addView(drafterRow.root)
+                    addView(SettingsUi.divider(ctx))
+                    addView(verifierRow.root)
+                    addView(SettingsUi.divider(ctx))
+                    addView(rewriterRow.root)
+                    syncRewriter()
+                },
+            )
+        }
+        addView(
+            SettingsUi.card(ctx) {
+                addView(
+                    SettingsUi.sliderRow(ctx, title = "確かめ直しまでの時間", value = prefs.rerankDelayMs, min = 0, max = 500, step = 10, unit = " ms") {
+                        prefs.rerankDelayMs = it
+                    }.root,
+                )
+                addView(SettingsUi.divider(ctx))
+                addView(
+                    SettingsUi.sliderRow(ctx, title = "候補を入れ替えない時間", value = prefs.candidateHoldMs, min = 0, max = 1000, step = 50, unit = " ms") {
+                        prefs.candidateHoldMs = it
+                    }.root,
+                )
+            },
+        )
+        addView(
+            SettingsUi.card(ctx) {
+                addView(SettingsUi.actionRow(ctx, title = "設定を初期化") { confirmResetSettings() }.root)
+                addView(SettingsUi.divider(ctx))
+                addView(SettingsUi.actionRow(ctx, title = "バージョン", summary = BuildConfig.VERSION_NAME).root)
+                addView(SettingsUi.divider(ctx))
+                addView(
+                    SettingsUi.actionRow(ctx, title = "ライセンス", showChevron = true) {
+                        openFragment(LicensesFragment(), "ライセンス")
+                    }.root,
+                )
+            },
+        )
+    }
+
+    private fun labelOf(labels: Array<String>, values: Array<String>, v: String): String =
+        labels.getOrElse(values.indexOf(v).coerceAtLeast(0)) { labels.first() }
+    // =========================================================================
+    // 画面遷移・ダイアログ・状態更新ヘルパー
+    // =========================================================================
+
+    private fun openPage(targetPage: String, title: String) {
+        val frag = SettingsFragment().apply {
+            arguments = Bundle().apply { putString(ARG_PAGE, targetPage) }
+        }
+        openFragment(frag, title)
+    }
+
+    private fun openFragment(fragment: Fragment, title: String) {
+        parentFragmentManager.beginTransaction()
+            // 標準の fade_in / fade_out は 500ms で遅いので、短いものを使う
+            .setCustomAnimations(R.anim.settings_enter, R.anim.settings_exit, R.anim.settings_pop_enter, R.anim.settings_exit)
+            .setReorderingAllowed(true)
+            .replace(R.id.container, fragment)
+            .addToBackStack(title)
+            .commit()
+    }
+
+    private fun showSingleChoiceDialog(
+        ctx: Context,
+        title: String,
+        labels: Array<String>,
+        values: Array<String>,
+        currentValue: String,
+        onSelected: (value: String, label: String) -> Unit,
+    ) {
+        val checked = values.indexOf(currentValue).coerceAtLeast(0)
+        MaterialAlertDialogBuilder(ctx)
+            .setTitle(title)
+            .setSingleChoiceItems(labels, checked) { dialog, which ->
+                onSelected(values[which], labels[which])
+                dialog.dismiss()
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    private fun showTextEditDialog(ctx: Context, title: String, initial: String, onSave: (String) -> Unit) {
+        val pad = SettingsUi.dp(ctx, 20f)
+        val input = EditText(ctx).apply {
+            setSingleLine()
+            setText(initial)
+            setSelection(text.length)
+        }
+        val box = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, SettingsUi.dp(ctx, 8f), pad, 0)
+            addView(input)
+        }
+        MaterialAlertDialogBuilder(ctx)
+            .setTitle(title)
+            .setView(box)
+            .setPositiveButton("保存") { _, _ -> onSave(input.text.toString().trim()) }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
     private fun updateSetupState() {
         val ctx = context ?: return
         val imm = ctx.getSystemService(InputMethodManager::class.java)
         val enabled = imm.enabledInputMethodList.any { it.packageName == ctx.packageName }
         val selected = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
             ?.startsWith(ctx.packageName + "/") == true
-        findPreference<Preference>("setup_enable")?.summary =
-            if (enabled) "有効になっています" else "設定のキーボード一覧で「JpKeyboard 日本語」をオンにしてください"
-        findPreference<Preference>("setup_select")?.apply {
-            isEnabled = enabled
-            summary = if (selected) "使用中です" else "入力方法の選択で JpKeyboard を選んでください"
+        setupEnableRow?.summaryView?.text =
+            if (enabled) "有効" else "未設定"
+        setupSelectRow?.apply {
+            root.isEnabled = enabled
+            root.alpha = if (enabled) 1f else 0.5f
+            summaryView.text = if (selected) "使用中" else "未選択"
         }
-        findPreference<PreferenceCategory>("setup")?.isVisible = !(enabled && selected)
+        setupCard?.visibility = if (enabled && selected) View.GONE else View.VISIBLE
     }
 
-    /** モデルの有無を表示する */
+    private fun updateOneTimeCodeAccess() {
+        val ctx = context ?: return
+        val enabled = prefs.oneTimeCode
+        val notifications = NotificationManagerCompat.getEnabledListenerPackages(ctx).contains(ctx.packageName)
+        otpNotifRow?.apply {
+            root.alpha = if (enabled) 1f else 0.45f
+            summaryView.text = if (notifications) "許可済み" else "未許可"
+        }
+        otpSmsRow?.apply {
+            root.alpha = if (enabled) 1f else 0.45f
+            summaryView.text = if (SmsCodeReader.hasPermission(ctx)) "許可済み" else "未許可"
+        }
+        otpGmailSwitch?.setEnabledState(enabled)
+        otpGmailAccountRow?.apply {
+            val active = enabled && prefs.gmailEnabled
+            root.isEnabled = active
+            root.alpha = if (active) 1f else 0.45f
+            summaryView.text = prefs.gmailAddress ?: "未設定"
+        }
+    }
+
+    private fun editGmailAccount() {
+        val ctx = requireContext()
+        val d = resources.displayMetrics.density
+        val address = EditText(ctx).apply {
+            hint = "メールアドレス"
+            setSingleLine()
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+            setText(prefs.gmailAddress ?: "")
+        }
+        val password = EditText(ctx).apply {
+            hint = "アプリパスワード（16文字）"
+            setSingleLine()
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val content = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = (24 * d).toInt()
+            setPadding(pad, (8 * d).toInt(), pad, 0)
+            addView(address)
+            addView(password)
+        }
+        val builder = MaterialAlertDialogBuilder(ctx)
+            .setTitle("Gmail から読み取る")
+            .setView(content)
+            .setPositiveButton("確かめて保存", null)
+            .setNegativeButton("キャンセル", null)
+        if (prefs.gmailAddress != null) {
+            builder.setNeutralButton("削除") { _, _ ->
+                prefs.setGmailAccount(null)
+                GmailImap.stop()
+                updateOneTimeCodeAccess()
+            }
+        }
+        val dialog = builder.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { button ->
+            val account = GmailImap.Account(
+                address.text.toString().trim(),
+                password.text.toString().replace(" ", ""),
+            )
+            if (account.address.isEmpty() || account.password.isEmpty()) {
+                Toast.makeText(ctx, "メールアドレスとアプリパスワードを入れてください", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            button.isEnabled = false
+            dialog.setTitle("接続を確かめています…")
+            Thread({
+                val error = GmailImap.check(account)
+                mainHandler.post {
+                    if (!isAdded) return@post
+                    button.isEnabled = true
+                    dialog.setTitle("Gmail から読み取る")
+                    if (error == null) {
+                        prefs.setGmailAccount(account)
+                        Toast.makeText(ctx, "Gmail に接続できました", Toast.LENGTH_SHORT).show()
+                        dialog.dismiss()
+                        updateOneTimeCodeAccess()
+                    } else {
+                        Toast.makeText(ctx, error, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }, "JpKbd.ImapCheck").start()
+        }
+    }
+
     private fun updateAgentModelSummary() {
-        val pref = findPreference<Preference>("agent_model") ?: return
+        val row = agentModelRow ?: return
         val ctx = context ?: return
         val file = Lfm3Model.find(ctx)
-        pref.summary = when {
+        row.summaryView.text = when {
             downloader != null -> "ダウンロード中…"
-            file != null -> "ダウンロード済み（${file.length() / (1024 * 1024)} MB）。タップすると削除"
-            else -> "未ダウンロード（約1.1GB）。タップしてダウンロード"
+            file != null -> "ダウンロード済み"
+            else -> "未ダウンロード（1.1GB）"
         }
     }
 
@@ -224,9 +838,11 @@ class SettingsFragment : PreferenceFragmentCompat(), PreferenceFragmentCompat.On
         val ctx = context ?: return
         MaterialAlertDialogBuilder(ctx)
             .setTitle("設定を初期化")
-            .setMessage("入力・表示・キーボード・変換の設定を初期値に戻します。登録した単語と最近使った記号は残ります。")
+            .setMessage("登録した単語・最近使った記号・Gmail のアカウントは残ります。")
             .setPositiveButton("初期化") { _, _ ->
-                Prefs(ctx).resetSettings()
+                prefs.resetSettings()
+                // Gmail の読み取りはオフに戻るので、動いている見張りも止める
+                GmailImap.stop()
                 Toast.makeText(ctx.applicationContext, "設定を初期化しました", Toast.LENGTH_SHORT).show()
                 activity?.recreate()
             }
@@ -296,7 +912,6 @@ class SettingsFragment : PreferenceFragmentCompat(), PreferenceFragmentCompat.On
         }, "JpKbd.Lfm3Download").start()
     }
 
-    /** 進捗は 200ms おきに間引いて画面へ送る */
     private fun reportProgress(
         model: Lfm3Model.Downloader,
         bar: ProgressBar,
@@ -338,31 +953,17 @@ class SettingsFragment : PreferenceFragmentCompat(), PreferenceFragmentCompat.On
         if (dialog != null && dialog.isShowing) runCatching { dialog.dismiss() }
     }
 
-    private fun showTryTyping() {
-        val ctx = requireContext()
-        val pad = (20 * resources.displayMetrics.density).toInt()
-        val edit = EditText(ctx).apply {
-            hint = "ここに入力"
-            minLines = 3
-            imeOptions = EditorInfo.IME_FLAG_NO_ENTER_ACTION
-        }
-        val frame = FrameLayout(ctx).apply {
-            setPadding(pad, pad / 2, pad, 0)
-            addView(edit)
-        }
-        val dialog = MaterialAlertDialogBuilder(ctx)
-            .setTitle("試し打ち")
-            .setView(frame)
-            .setPositiveButton("閉じる", null)
-            .create()
-        dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
-        dialog.show()
-        edit.requestFocus()
-    }
+    companion object {
+        const val ARG_PAGE = "page"
+        const val PAGE_HOME = "home"
+        const val PAGE_INPUT = "input"
+        const val PAGE_KEYS = "keys"
+        const val PAGE_LOOK = "look"
+        const val PAGE_EXTERNAL = "external"
+        const val PAGE_ADVANCED = "advanced"
 
-    private companion object {
-        const val PROGRESS_MAX = 1000
-        const val PROGRESS_INTERVAL_MS = 200L
-        const val CUSTOM_MODE = "custom"
+        private const val PROGRESS_MAX = 1000
+        private const val PROGRESS_INTERVAL_MS = 200L
+        private const val CUSTOM_MODE = "custom"
     }
 }

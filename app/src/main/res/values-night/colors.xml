@@ -10,4 +10,16 @@
     <color name="key_enter">#FF3D7BE8</color>
     <color name="key_enter_text">#FFFFFFFF</color>
     <color name="balloon_selected">#FF2F5FB3</color>
+    <!-- デフォルト（モノトーン）は、端末が暗い表示でも明るい側と同じ色 -->
+    <color name="mono_keyboard_bg">#FFE6E6E6</color>
+    <color name="mono_key_bg">#FFFBF8FC</color>
+    <color name="mono_func_key_bg">#FFD3D3D3</color>
+    <color name="mono_key_pressed">#FFC0BDBC</color>
+    <color name="mono_key_text">#FF383429</color>
+    <color name="mono_key_hint">#FF8F8C87</color>
+    <color name="mono_balloon_bg">#FFEBE8EB</color>
+    <color name="mono_candidate_divider">#33383429</color>
+    <color name="mono_key_enter">#FF999999</color>
+    <color name="mono_key_enter_text">#FFFFFFFF</color>
+    <color name="mono_balloon_selected">#FFCECCCE</color>
 </resources>

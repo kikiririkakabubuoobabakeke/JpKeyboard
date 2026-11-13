@@ -1,5 +1,8 @@
 package dev.jpkeyboard.engine
 
+import dev.jpkeyboard.input.KeyTypos
+import dev.jpkeyboard.input.TrailingMarks
+
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -33,8 +36,17 @@ class ConversionEngine(private val context: Context) {
         val clause: Clause? = null,
     )
 
-    /** ライブ変換の最初の文節：辞書で見た文節の切れ目までの読みと、その読みを辞書だけで変換した候補 */
-    data class Clause(val reading: String, val candidates: List<String>)
+    /**
+     * ライブ変換の最初の文節：文節の切れ目までの読みと、その読みを辞書だけで変換した候補。
+     * 切れ目は、表示する変換結果を辞書の語の並びとして読んで決める（読めなければ、辞書だけで変換したときの切れ目）。
+     * [modelSurfaces] は、文全体の候補（[Result.candidates] の上位）から、その候補のうちこの文節に当たる部分への対応。
+     * 文全体の変換で表示している表記を、文節の候補の先頭に出すのに使う。対応が付かなかった候補は入らない
+     */
+    data class Clause(
+        val reading: String,
+        val candidates: List<String>,
+        val modelSurfaces: Map<String, String> = emptyMap(),
+    )
 
     var rerankDelayMs: Long = 100
     /**
@@ -54,7 +66,7 @@ class ConversionEngine(private val context: Context) {
     @Volatile var useGpu: Boolean = false
 
     /**
-     * 打ち間違い（濁点・半濁点・小書きの付け忘れ）を直した候補も出す。辞書が同梱されているときだけ働く。
+     * 打ち間違い（隣のキーを押した）を直した候補も出す。辞書が同梱されているときだけ働く。
      * 直す根拠が強ければ1位に、弱ければ2番目に出す
      */
     @Volatile var typoCorrection: Boolean = true
@@ -72,6 +84,7 @@ class ConversionEngine(private val context: Context) {
         val reading: String, val left: String, val right: String, val branches: Int, val dictionaryFirst: Boolean,
         val tags: TaggerTags?, val clauseOf: String?, val config: EngineConfig, val useDictionary: Boolean,
         val typoCorrection: Boolean, val userWords: List<Pair<String, String>>, val dictionaryLoaded: Boolean,
+        val keyTypos: KeyTypos?, val draftForVerifierOnly: Boolean,
     )
 
     /**
@@ -110,15 +123,25 @@ class ConversionEngine(private val context: Context) {
                     NativeConverter.free(h)
                 }
             }
+            var allDirect = true
             try {
                 for (model in needed) {
                     if (handles.containsKey(model)) continue
                     val t0 = SystemClock.elapsedRealtime()
-                    val file = ModelFiles.ensure(context, model)
-                    val h = NativeConverter.load(file.absolutePath, threads, SEQ_MAX, N_CTX, if (gpu) GPU_LAYERS else 0)
+                    val layers = if (gpu) GPU_LAYERS else 0
+                    // APK の中のモデルを直接読む。読めなければ、書き出したファイルを使う
+                    val direct = ModelFiles.withAsset(context, model.assetName) { fd, offset, _ ->
+                        NativeConverter.loadFd(fd, offset, threads, SEQ_MAX, N_CTX, layers)
+                    } ?: 0L
+                    if (direct == 0L) allDirect = false
+                    val h = if (direct != 0L) {
+                        direct
+                    } else {
+                        NativeConverter.load(ModelFiles.ensure(context, model).absolutePath, threads, SEQ_MAX, N_CTX, layers)
+                    }
                     check(h != 0L) { "failed to load ${model.name}" }
                     handles[model] = h
-                    Log.i(TAG, "loaded ${model.name} in ${SystemClock.elapsedRealtime() - t0}ms gpu=$gpu")
+                    Log.i(TAG, "loaded ${model.name} in ${SystemClock.elapsedRealtime() - t0}ms gpu=$gpu direct=${direct != 0L}")
                 }
                 loadedWithGpu = gpu
                 config = newConfig
@@ -130,12 +153,27 @@ class ConversionEngine(private val context: Context) {
             if (!dictionaryTried) {
                 dictionaryTried = true
                 val t0 = SystemClock.elapsedRealtime()
-                val file = ModelFiles.ensureDictionary(context)
-                hasSystemDictionary = file != null
-                // 辞書が同梱されていなくても、登録した語は使えるよう空の辞書を作る
-                dictionary = NativeConverter.dictLoad(file?.absolutePath ?: "")
+                // 辞書も APK の中のものを直接使う。使えなければ書き出したファイル、同梱されていなければ空の辞書
+                val direct = ModelFiles.withAsset(context, ModelFiles.DICTIONARY_ASSET) { fd, offset, length ->
+                    NativeConverter.dictLoadFd(fd, offset, length)
+                } ?: 0L
+                if (direct != 0L) {
+                    hasSystemDictionary = true
+                    dictionary = direct
+                } else {
+                    val file = ModelFiles.ensureDictionary(context)
+                    hasSystemDictionary = file != null
+                    if (file != null) allDirect = false
+                    // 辞書が同梱されていなくても、登録した語は使えるよう空の辞書を作る
+                    dictionary = NativeConverter.dictLoad(file?.absolutePath ?: "")
+                }
                 applyUserWords(userWords)
-                Log.i(TAG, "dictionary ${if (hasSystemDictionary) "loaded" else "not bundled"} in ${SystemClock.elapsedRealtime() - t0}ms")
+                Log.i(TAG, "dictionary ${if (hasSystemDictionary) "loaded" else "not bundled"} in ${SystemClock.elapsedRealtime() - t0}ms direct=${direct != 0L}")
+                // すべて APK から直接読めたら、以前の版が書き出したファイルはもう要らない
+                if (isReady && allDirect) {
+                    val removed = ModelFiles.removeExtracted(context)
+                    if (removed > 0) Log.i(TAG, "removed $removed extracted files")
+                }
             }
         }
     }
@@ -143,7 +181,8 @@ class ConversionEngine(private val context: Context) {
     /**
      * 候補を求める。前の要求はすぐ打ち切る。結果は onResult に最大2回（下書きと確かめ直し後）届く。
      * 打ち切られた要求の結果は届かない。
-     * clauseOf を渡すと、そのかなの最初の文節（[Result.clause]）も辞書で求める。画面のスレッドで辞書を引かずに済むよう、ここで行う。
+     * clauseOf を渡すと、そのかなの最初の文節（[Result.clause]）も求める。画面のスレッドで辞書を引かずに済むよう、ここで行う。
+     * 文節は表示する変換結果から決めるので、確かめ直しがある構成では、確かめ直したあとの結果にだけ入る。
      * immediate なら、指が止まるのを待たずにすぐ確かめ直す（文字を消したときなど、続けて打たないことが多いとき）
      */
     fun request(
@@ -155,11 +194,18 @@ class ConversionEngine(private val context: Context) {
         tags: TaggerTags? = null,
         clauseOf: String? = null,
         immediate: Boolean = false,
+        /** 隣のキーを押したかもしれない打ち間違いの候補（キーボードで押した位置から） */
+        keyTypos: KeyTypos? = null,
+        /**
+         * 下書きの結果を表示に使わず、確かめ直しの下書きにだけ使う（ライブ変換で、変換一覧を開いていないとき）。
+         * このときは、モデルで下書きを書かずに辞書の候補を下書きにする（[DRAFT_FROM_DICTIONARY] を参照）
+         */
+        draftForVerifierOnly: Boolean = false,
         onResult: (Result) -> Unit,
     ) {
         val key = RequestKey(
             reading, leftContext, rightContext, branches, dictionaryFirst, tags, clauseOf, config, useDictionary,
-            typoCorrection, userWords, dictionary != 0L,
+            typoCorrection, userWords, dictionary != 0L, keyTypos, draftForVerifierOnly,
         )
         val id = cancel()
         finished[key]?.let { cached ->
@@ -178,16 +224,18 @@ class ConversionEngine(private val context: Context) {
             val systemDict = useDictionary && hasSystemDictionary
             // 辞書の候補（辞書の点数の高い順）。下書きにも、候補の後ろに並べるのにも使う
             val dictScores = FloatArray(DICTIONARY_LISTED)
-            val draftWithDict = cfg.drafter == Drafter.DICTIONARY && hasSystemDictionary
+            // 下書きを見せないときは、モデルで下書きを書かない。辞書の候補を下書きにして、食い違った位置からだけ書き直す
+            val skipModelDraft = DRAFT_FROM_DICTIONARY && draftForVerifierOnly && cfg.verifier != null &&
+                cfg.drafter.model != null && hasSystemDictionary && dict != 0L
+            val draftWithDict = (cfg.drafter == Drafter.DICTIONARY || skipModelDraft) && hasSystemDictionary
             val allFromDict = if (dict != 0L && (systemDict || draftWithDict || userWords.isNotEmpty())) {
                 NativeConverter.dictConvert(dict, reading, DICTIONARY_LISTED, dictScores)?.toList().orEmpty()
             } else {
                 emptyList()
             }
-            val clause = if (clauseOf != null && dict != 0L) firstClause(dict, clauseOf) else null
 
             val t0 = SystemClock.elapsedRealtime()
-            val draftModel = cfg.drafter.model
+            val draftModel = if (skipModelDraft) null else cfg.drafter.model
             val modelCands: List<String> = if (draftModel != null) {
                 val gen = handles[draftModel] ?: return@execute
                 val scores = FloatArray(MAX_CANDIDATES)
@@ -211,8 +259,11 @@ class ConversionEngine(private val context: Context) {
             }
             val genMs = SystemClock.elapsedRealtime() - t0
             if (latest.get() != id) return@execute
-            Log.d(TAG, "draft ${cfg.drafter.name} ${genMs}ms len=${reading.length} ctx=${leftContext.length} right=${rightContext.length} branches=$branches n=${cands.size} dictFirst=$useDictFirst")
-            deliver(id, Result(reading, cands, reranked = false, clause = clause), onResult, if (cfg.verifier == null) key else null)
+            Log.d(TAG, "draft ${if (skipModelDraft) "DICTIONARY(live)" else cfg.drafter.name} ${genMs}ms len=${reading.length} ctx=${leftContext.length} right=${rightContext.length} branches=$branches n=${cands.size} dictFirst=$useDictFirst")
+            // 最初の文節は、表示する変換結果から決める。確かめ直しがある構成では下書きはライブ表示に使われないので、
+            // 確かめ直したあとにだけ求める
+            val draftClause = if (cfg.verifier == null) liveClause(dict, clauseOf, reading, cands) else null
+            deliver(id, Result(reading, cands, reranked = false, clause = draftClause), onResult, if (cfg.verifier == null) key else null)
 
             val wait = if (immediate) 0L else rerankDelayMs - (SystemClock.elapsedRealtime() - requestedAt)
             val verifierModel = cfg.verifier ?: return@execute
@@ -250,15 +301,43 @@ class ConversionEngine(private val context: Context) {
                 val top = refinedScores[0]
                 var kept = refined.filterIndexed { i, _ -> refinedScores[i] >= top - DROP_MARGIN }
                 if (typoCorrection && systemDict) {
-                    kept = withTypoCorrection(id, kept, rewriter, scorer, dict, reading, leftContext, rightContext, topic, style, preference, maxTokens)
+                    kept = withTypoCorrection(id, kept, top, rewriter, scorer, dict, reading, leftContext, rightContext, topic, style, preference, maxTokens, keyTypos)
                     if (latest.get() != id) return@schedule
                 }
                 // 同じ読みの語を選べるよう、辞書の候補の残りを後ろに並べる（順位は変えない）。
                 // 辞書の1位から点数が離れたものは、文字の区切りを誤った崩れた候補が多いので出さない
                 val listed = if (systemDict) dictListed(allFromDict, dictScores) else emptyList()
                 val candidates = (kept + listed).distinct()
-                deliver(id, Result(reading, candidates, reranked = true, clause = clause), onResult, key)
+                // 最初の文節の切れ目と候補は、確かめ直した候補（確率の高い順）から決める
+                val refinedClause = liveClause(dict, clauseOf, reading, kept)
+                deliver(id, Result(reading, candidates, reranked = true, clause = refinedClause), onResult, key)
             }, wait.coerceAtLeast(0), TimeUnit.MILLISECONDS)
+        }
+    }
+
+    /**
+     * 文節の候補を、前後の文脈つきで確かめ役（small）に並べ直させる。結果は onResult に、よい順で届く。
+     *
+     * 文節の候補は辞書だけで作るので、辞書の順（語の出やすさ）のままだと、文脈に合う語が下のほうに埋もれる
+     * （「隣の客はよく｜かき｜食う客だ」で「柿」は辞書の14番目。並べ直すと4番目。「はしを｜渡る」なら「橋を」が1番目）。
+     * 1回 20〜40ms（Mac）かかるので、打っている間は呼ばず、文節を選び始めたときにだけ呼ぶ。
+     * 新しい変換の要求が来たら打ち切られ、結果は届かない
+     *
+     * @param left 文節の前の文字、right 文節の後ろの文字（文全体の変換のうち、この文節より後ろの部分など）
+     */
+    fun rankClause(reading: String, left: String, right: String, candidates: List<String>, onResult: (List<String>) -> Unit) {
+        if (candidates.size < 2) return
+        val id = latest.get()
+        worker.execute {
+            if (latest.get() != id) return@execute
+            val scorer = handles[config.verifier ?: return@execute] ?: return@execute
+            // 1回の推論でまとめて採点できる数まで
+            val head = candidates.take(SEQ_MAX)
+            val t0 = SystemClock.elapsedRealtime()
+            val scores = NativeConverter.score(scorer, "", left, right, reading, head.toTypedArray()) ?: return@execute
+            val ranked = head.indices.sortedByDescending { scores[it] }.map { head[it] } + candidates.drop(SEQ_MAX)
+            Log.d(TAG, "clause rank ${SystemClock.elapsedRealtime() - t0}ms n=${head.size} len=${reading.length} ctx=${left.length} right=${right.length}")
+            main.post { if (latest.get() == id) onResult(ranked) }
         }
     }
 
@@ -286,23 +365,80 @@ class ConversionEngine(private val context: Context) {
      * 直す根拠が強ければ（[TYPO_CONFIDENT_MARGIN] 以上）1位に、弱ければ2番目に入れる。
      */
     private fun withTypoCorrection(
-        id: Long, candidates: List<String>, gen: Long, scorer: Long, dict: Long,
+        id: Long, candidates: List<String>, topScore: Float, gen: Long, scorer: Long, dict: Long,
         reading: String, leftContext: String, rightContext: String,
-        topic: String, style: String, preference: String, maxTokens: Int,
+        topic: String, style: String, preference: String, maxTokens: Int, keyTypos: KeyTypos?,
     ): List<String> {
         val margin = FloatArray(1)
-        val fixed = NativeConverter.dictCorrectReading(dict, reading, margin) ?: return candidates
+        val fixed = correctReading(dict, reading, keyTypos, margin) ?: return candidates
         if (latest.get() != id) return candidates
+        // 根拠が弱いときは、直した読みで変換し直さない（確かめ直しがもう1回走って、結果が出るのが遅くなるため）
+        if (margin[0] < TYPO_MIN_MARGIN) {
+            Log.d(TAG, "typo skipped margin=${margin[0]}")
+            return candidates
+        }
         val t0 = SystemClock.elapsedRealtime()
         val drafts = NativeConverter.dictConvert(dict, fixed, DICTIONARY_CANDIDATES, null) ?: emptyArray()
+        // ここで確かめ直しがもう1回走るぶん、結果が出るのは遅くなる。迷った位置からの別候補（ALTERNATIVES）を省けば
+        // 1割ほど速くなるが、1位の正解が下がる（辞書を下書きにした確かめ直しで、AJIMEE-Bench 172 → 168 / 200、
+        // 短文 411 → 410 / 500）ので省かない。直した読みが見つかるのは、隣のキーの打ち間違いらしいときだけ
+        val correctedScores = FloatArray(MAX_CANDIDATES)
         val corrected = NativeConverter.refine(
             gen, scorer, "", leftContext, rightContext, fixed, topic, style, preference,
-            drafts, maxTokens, ALTERNATIVES, dict, DICTIONARY_WEIGHT, USER_WORD_BONUS, FloatArray(MAX_CANDIDATES),
+            drafts, maxTokens, ALTERNATIVES, dict, DICTIONARY_WEIGHT, USER_WORD_BONUS, correctedScores,
         )
-        Log.d(TAG, "typo refine ${SystemClock.elapsedRealtime() - t0}ms margin=${margin[0]} n=${corrected?.size ?: -1}")
-        if (corrected.isNullOrEmpty()) return candidates
-        val head = if (margin[0] >= TYPO_CONFIDENT_MARGIN) listOf(corrected[0]) else candidates.take(1) + corrected[0]
+        if (corrected.isNullOrEmpty()) {
+            Log.d(TAG, "typo refine ${SystemClock.elapsedRealtime() - t0}ms margin=${margin[0]} n=${corrected?.size ?: -1}")
+            return candidates
+        }
+        // 1位に出すのは、辞書で見て直す根拠が強く、しかも確かめ役（モデル）から見ても直した読みの変換のほうが
+        // 確からしいときだけ。辞書の点数だけで決めると、正しく打った語が、隣のキーのよくある語に置き換わることがある
+        val gain = correctedScores[0] - topScore
+        val first = margin[0] >= TYPO_CONFIDENT_MARGIN && gain >= TYPO_MODEL_GAIN
+        Log.d(TAG, "typo refine ${SystemClock.elapsedRealtime() - t0}ms margin=${margin[0]} gain=$gain first=$first n=${corrected.size}")
+        val head = if (first) listOf(corrected[0]) else candidates.take(1) + corrected[0]
         return (head + candidates + corrected.drop(1).take(2)).distinct()
+    }
+
+    /**
+     * 打ち間違いを直した読み。隣のキーの押し間違い（[keyTypos]）を辞書で比べる。
+     * ローマ字にならない英字が残っているとき（「kpんにちは」）は、打ち直した読みのうち辞書の点数から起きにくさを
+     * 引いたものが一番よいものを、根拠が強いものとして使う
+     */
+    private fun correctReading(dict: Long, reading: String, keyTypos: KeyTypos?, margin: FloatArray): String? {
+        if (keyTypos != null && keyTypos.fixes.isNotEmpty() && reading.any { it in 'a'..'z' }) {
+            val score = FloatArray(1)
+            var best: String? = null
+            var bestScore = Float.NEGATIVE_INFINITY
+            for ((fix, cost) in keyTypos.fixes) {
+                if (NativeConverter.dictConvert(dict, fix, 1, score).isNullOrEmpty()) continue
+                val s = score[0] - cost
+                if (s > bestScore) {
+                    bestScore = s
+                    best = fix
+                }
+            }
+            if (best != null) {
+                margin[0] = TYPO_CONFIDENT_MARGIN
+                Log.d(TAG, "key typo whole fix n=${keyTypos.fixes.size}")
+                return best
+            }
+        }
+        // 直し方は隣のキーの候補だけ。濁点などの付け忘れの表（azooKey と同じもの）は、かなを直接打つフリック入力で
+        // 起きる打ち間違いのためのもので、このキーボードのローマ字入力では起きず（「か」と「が」は k と g）、
+        // 打ち間違いのない入力の正解を減らすだけだった（AJIMEE-Bench で 174 → 170問）ので使わない
+        if (keyTypos == null) return null
+        // 隣のキーの候補は、指がキーの境目寄りに落ちたもの（重みが小さいもの）だけを使う。
+        // 真ん中を押したキーまで「隣だったかもしれない」と見ると、正しく打った語が置き換わる（[KeyTypos.MAX_KEY_COST]）
+        val use = keyTypos.positions.indices.filter { keyTypos.costs[it] <= KeyTypos.MAX_KEY_COST }
+        if (use.isEmpty()) return null
+        return NativeConverter.dictCorrectReadingEx(
+            dict, reading,
+            IntArray(use.size) { keyTypos.positions[use[it]] },
+            IntArray(use.size) { keyTypos.chars[use[it]] },
+            FloatArray(use.size) { keyTypos.costs[use[it]] },
+            false, margin,
+        )
     }
 
     /** 辞書の候補のうち、辞書の1位から点数が離れすぎていないもの（文字の区切りを誤った崩れた候補を除く） */
@@ -315,13 +451,46 @@ class ConversionEngine(private val context: Context) {
         return if (dict != 0L) NativeConverter.dictFirstClauseEnd(dict, reading) else 0
     }
 
-    /** kana の最初の文節（読み全体より短いときだけ）と、その読みの辞書の候補 */
-    private fun firstClause(dict: Long, kana: String): Clause? {
-        val end = NativeConverter.dictFirstClauseEnd(dict, kana)
+    /**
+     * ライブ変換の最初の文節（[request] の clauseOf に対するもの）。
+     * 切れ目は、仮表示のもとになる候補（candidates のうち [TrailingMarks.shown]）を辞書の語の並びとして読んで決める。
+     * 辞書だけで変換したときの切れ目を使うと、表示している語の途中で切れることがある（表示が「今日歯医者に行く」なのに
+     * 切れ目が「きょうは」）。語の並びとして読めないとき（辞書にない語を含む）だけ、辞書だけの切れ目を使う
+     */
+    private fun liveClause(dict: Long, clauseOf: String?, reading: String, candidates: List<String>): Clause? {
+        if (clauseOf == null || dict == 0L) return null
+        val shown = if (clauseOf == reading) TrailingMarks.shown(candidates, reading) else null
+        val end = if (shown != null) NativeConverter.dictFirstClauseEndOf(dict, reading, shown) else -1
+        val clause = if (end < 0) firstClause(dict, clauseOf) else clauseAt(dict, clauseOf, end)
+        Log.d(TAG, "clause end=$end len=${reading.length} fromShown=${end >= 0} prefix=${clause?.reading?.length ?: 0}")
+        return alignClause(dict, clause, clauseOf, reading, candidates)
+    }
+
+    /** kana の最初の文節（辞書だけで変換したときの切れ目まで）と、その読みの辞書の候補 */
+    private fun firstClause(dict: Long, kana: String): Clause? = clauseAt(dict, kana, NativeConverter.dictFirstClauseEnd(dict, kana))
+
+    /** kana の先頭 end 文字を文節にする（読み全体より短いときだけ）。候補は、その読みを辞書だけで変換したもの */
+    private fun clauseAt(dict: Long, kana: String, end: Int): Clause? {
         if (end !in 1 until kana.length) return null
         val prefix = kana.substring(0, end)
         val candidates = NativeConverter.dictConvert(dict, prefix, CLAUSE_CANDIDATES, null)?.toList().orEmpty()
         return Clause(prefix, candidates)
+    }
+
+    /**
+     * 文全体の候補（candidates。よい順）の上位について、最初の文節に当たる部分を辞書で対応付けて [Clause.modelSurfaces] に入れる。
+     * 文節の候補は辞書だけで作っているので、そのままだと先頭が「いま表示している文全体の変換」と違う表記になることがある。
+     * 文節の切れ目を求めた読み（clauseOf）と変換した読み（reading）が違うときは、位置が合わないので何もしない
+     */
+    private fun alignClause(dict: Long, clause: Clause?, clauseOf: String?, reading: String, candidates: List<String>): Clause? {
+        if (clause == null || dict == 0L || clauseOf != reading || candidates.isEmpty()) return clause
+        // 仮表示のもとになる候補は必ず含める
+        val top = (listOfNotNull(TrailingMarks.shown(candidates, reading)) + candidates).distinct().take(CLAUSE_MODEL_CANDIDATES)
+        val surfaces = NativeConverter.dictAlignPrefix(dict, reading, clause.reading.length, top.toTypedArray()) ?: return clause
+        val map = LinkedHashMap<String, String>()
+        top.forEachIndexed { i, text -> surfaces.getOrNull(i)?.takeIf { it.isNotEmpty() }?.let { map[text] = it } }
+        Log.d(TAG, "clause align n=${top.size} aligned=${map.size} prefix=${clause.reading.length}")
+        return if (map.isEmpty()) clause else clause.copy(modelSurfaces = map)
     }
 
     /** 辞書で見た、読みの最初の語の終わり。切れ目がなければ 0 */
@@ -358,8 +527,13 @@ class ConversionEngine(private val context: Context) {
         const val BRANCHES = 4
         /** 変換一覧を開いているときの枝分かれの数 */
         const val BRANCHES_EXPANDED = 12
-        /** ライブ変換の最初の文節に出す、辞書の候補の数 */
-        private const val CLAUSE_CANDIDATES = 12
+        /**
+         * ライブ変換の最初の文節に出す、辞書の候補の数。選び始めたときに確かめ役でまとめて並べ直せる数（[SEQ_MAX]）にする。
+         * 12 だと、「かき」の「柿」（辞書の14番目）のような語が候補に入らなかった
+         */
+        private const val CLAUSE_CANDIDATES = 16
+        /** 文節に当たる部分を求める、文全体の候補の数（上位から） */
+        private const val CLAUSE_MODEL_CANDIDATES = 6
         const val MAX_CANDIDATES = 16
         /** 覚えておく最近の最終結果の数 */
         private const val RESULT_CACHE = 64
@@ -392,6 +566,34 @@ class ConversionEngine(private val context: Context) {
          * 濁点などを1つ落とした入力は 22 → 122問。小さくすると後者が増えて前者が減る
          */
         private const val TYPO_CONFIDENT_MARGIN = 6f
+        /**
+         * 打ち間違いを直した候補を出すのに必要な、辞書の点数の差。これより小さければ、直した読みでの変換し直しをしない。
+         * 実機では、確かめ直し58回のうち11回で変換し直しが走り（1回 19〜64ms の上乗せ）、差は 0.07〜3.9 で、
+         * どれも1位に出す基準（[TYPO_CONFIDENT_MARGIN]）に届いていなかった。
+         * キーの配置から打鍵を模擬して測ると（指の位置のばらつきは仮定。Anthy と短文の読み約1400文）、
+         * 下限 0 / 3 / 6 のとき、打ち間違いのない文で変換し直しが走る割合は 12.5% / 6.3% / 3.9%、
+         * 隣のキーを1つ押し間違えた文を正しい読みに直せる割合は 78.3% / 74.2% / 70.7%。
+         * 打ち間違いのない文のほうがずっと多いので、弱い根拠で走るものはほとんどが無駄になる
+         */
+        private const val TYPO_MIN_MARGIN = 3f
+        /**
+         * 直した読みの変換を1位に出すのに必要な、確かめ役の点数（対数確率）の差：直した読みの1位 − 打ったままの読みの1位。
+         * 模擬した打鍵では、誤作動（正しく打ったのに置き換わる）で中央値 -0.03、正しい訂正で中央値 0.79 だった。
+         * [KeyTypos.MAX_KEY_COST] で対象を絞ったうえでこの確認を重ねると、1位の正解率は正しく打った文で 74.3%（訂正しないのと同じ）、
+         * 隣のキーを1つ押し間違えた文で 40.0%。
+         * 届かなければ2番目に出す
+         */
+        private const val TYPO_MODEL_GAIN = 0f
+        /**
+         * 下書きを表示しないとき（ライブ変換）は、モデルで下書きを書かずに辞書の候補を下書きにする。
+         * 下書きは確かめ直しを速くするためのもので、1位は確かめ役が決めるので、ほとんど変わらない。
+         * Mac（4スレッド）で xsmall の下書き（枝分かれ4）と比べると、1位の正解は AJIMEE-Bench 172 → 172 / 200、
+         * Anthy コーパス 1230 → 1229 / 1745、短文 412 → 411 / 500。1回の変換の時間（下書き＋確かめ直し）は
+         * 112 → 72ms、69 → 46ms、93 → 52ms。1文字ずつ打ったときの1文の合計は 3.6 → 1.9秒、1.15 → 0.68秒。
+         * 候補のどこかに正解がある割合は少し下がる（Anthy 1517 → 1500、短文 469 → 465）ので、
+         * 候補を多く見せる変換一覧を開いているときは、これまでどおりモデルで下書きを書く
+         */
+        private const val DRAFT_FROM_DICTIONARY = true
         /** 先頭の候補との対数確率の差がこれより大きい候補は捨てる */
         const val DROP_MARGIN = 10f
     }

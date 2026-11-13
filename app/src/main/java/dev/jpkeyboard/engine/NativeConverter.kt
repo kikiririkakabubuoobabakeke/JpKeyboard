@@ -9,6 +9,12 @@ internal object NativeConverter {
     /** gpuLayers：GPU（Vulkan）に載せる層の数。0 なら CPU だけ */
     external fun load(path: String, threads: Int, seqMax: Int, nCtx: Int, gpuLayers: Int): Long
 
+    /**
+     * 開いてあるファイル（fd）の offset バイト目から始まるモデルを読む。APK の中のモデルを、書き出さずに直接読むのに使う。
+     * fd は閉じない（呼び出し側が閉じる）。失敗なら 0
+     */
+    external fun loadFd(fd: Int, offset: Long, threads: Int, seqMax: Int, nCtx: Int, gpuLayers: Int): Long
+
     /** zenz 以外（LFM3 など）のモデルを読む。zenz 用のトークナイザー上書きをしない */
     external fun loadRaw(path: String, threads: Int, seqMax: Int, nCtx: Int, gpuLayers: Int): Long
     external fun free(handle: Long)
@@ -42,6 +48,18 @@ internal object NativeConverter {
     external fun dictFirstClauseEnd(handle: Long, reading: String): Int
 
     /**
+     * [dictFirstClauseEnd] と同じだが、切れ目を text（表示している変換結果）を辞書の語の並びとして読んだものから決める。
+     * 切れ目がなければ 0、text を語の並びとして読めなければ -1（そのときは [dictFirstClauseEnd] を使う）
+     */
+    external fun dictFirstClauseEndOf(handle: Long, reading: String, text: String): Int
+
+    /**
+     * 変換結果（texts）それぞれの、読みの先頭 prefixChars 文字ぶんに当たる部分。
+     * 辞書の語の並びとして対応が付かない、またはその位置で表記を分けられないものは null
+     */
+    external fun dictAlignPrefix(handle: Long, reading: String, prefixChars: Int, texts: Array<String>): Array<String?>?
+
+    /**
      * 下書き（drafts）を verifier で確かめて直す。結果は点数の高い順。
      * dict が 0 でなければ、verifier の確率に辞書の点数（重み dictWeight）と、登録した語の加点（userWordBonus）を足して並べる
      */
@@ -55,15 +73,23 @@ internal object NativeConverter {
     /** 辞書（tools/pack_dictionary.py でまとめたファイル）を読み込む。失敗なら 0。path が空なら、登録した語だけの空の辞書 */
     external fun dictLoad(path: String): Long
 
+    /** 開いてあるファイル（fd）の offset バイト目から length バイトを辞書として読む。fd は呼んだあと閉じてよい。失敗なら 0 */
+    external fun dictLoadFd(fd: Int, offset: Long, length: Long): Long
+
     /** 登録した語を入れ替える。読みはひらがな */
     external fun dictSetUserWords(handle: Long, readings: Array<String>, words: Array<String>): Int
     external fun dictFree(handle: Long)
 
     /**
-     * 打ち間違い（濁点・半濁点・小書きの付け忘れ）を直した読み（カタカナ）。直す必要がなければ null。
+     * 打ち間違いを直した読み（カタカナ）。直す必要がなければ null。
+     * 「読みの positions[k] 文字目は、本当は chars[k] だったかもしれない（重み weights[k]）」という候補（隣のキー）で直す。
+     * kanaTable なら、濁点・半濁点・小書きの付け忘れの表も使う（かなを直接打つ入力用。ローマ字入力では使わない）。
      * marginOut[0] に、直した読みが打ったままの読みより辞書の点数でどれだけよいかが入る
      */
-    external fun dictCorrectReading(handle: Long, reading: String, marginOut: FloatArray): String?
+    external fun dictCorrectReadingEx(
+        handle: Long, reading: String, positions: IntArray, chars: IntArray, weights: FloatArray,
+        kanaTable: Boolean, marginOut: FloatArray,
+    ): String?
 
     /** 辞書だけで変換した候補（辞書の点数の高い順）。scoresOut を渡すと、各候補の辞書の点数が入る */
     external fun dictConvert(handle: Long, reading: String, maxCandidates: Int, scoresOut: FloatArray?): Array<String>?

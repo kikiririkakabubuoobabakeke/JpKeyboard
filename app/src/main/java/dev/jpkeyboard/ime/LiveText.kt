@@ -1,35 +1,91 @@
 package dev.jpkeyboard.ime
 
+import dev.jpkeyboard.input.TrailingMarks
+
 /**
  * ライブ変換の表示・候補選択のうち、状態を持たない判定。
  * IME のサービスから切り離して単体テストできるようにしている。
  */
 object LiveText {
 
-    private const val MARKS = "。、！？!?.,"
-
     /**
      * 入力していない末尾の句読点を候補から外す。
      * 例: 読み「こんにちは」に対する「こんにちは。」→「こんにちは」
      * 自分で「こんにちは。」と打っていれば、その「。」は残す。
      */
-    fun stripUnrequestedPunctuation(candidate: String, reading: String): String {
-        val candidateMarks = candidate.takeLastWhile { it in MARKS }
-        if (candidateMarks.isEmpty()) return candidate
-        val readingMarks = reading.takeLastWhile { it in MARKS }
-        val keep = readingMarks.length.coerceAtMost(candidateMarks.length)
-        return candidate.dropLast(candidateMarks.length - keep)
-    }
+    fun stripUnrequestedPunctuation(candidate: String, reading: String): String =
+        TrailingMarks.strip(candidate, reading)
 
     /**
      * ライブ変換の仮表示に使う候補。
      * 入力していない句読点が付いていない候補を優先し、全部付いていれば句読点を外す。
      */
-    fun provisional(candidates: List<String>, reading: String): String? {
-        for (c in candidates) {
-            if (stripUnrequestedPunctuation(c, reading) == c) return c
+    fun provisional(candidates: List<String>, reading: String): String? =
+        TrailingMarks.shown(candidates, reading)?.let { stripUnrequestedPunctuation(it, reading) }
+
+    /**
+     * 変換済みの読み（converted）の表記のあとに続けて見せる、まだ変換していない部分。
+     * converted がいまの読みの先頭でなければ null（その変換結果はもう使えない）。
+     *
+     * 打ちかけが「n」1文字だけのとき、ライブ変換はそれを「ん」として変換の対象にしている（「nihon」→「にほん」）。
+     * - converted が「ん」まで含んでいれば、残りはない
+     * - 含んでいなければ、残りのかなと打ちかけ。打っている間は「n」のまま見せ、確定するとき（finalize）は「ん」にする
+     *
+     * @param kana 確定したかな（打ちかけは含まない）
+     * @param pending 打ちかけのローマ字
+     */
+    fun unconvertedTail(converted: String, kana: String, pending: String, finalize: Boolean): String? {
+        val finalN = pending == "n"
+        if (converted.length <= kana.length) {
+            if (!kana.startsWith(converted)) return null
+            return kana.substring(converted.length) + if (finalN && finalize) "ん" else pending
         }
-        return candidates.firstOrNull()?.let { stripUnrequestedPunctuation(it, reading) }
+        return if (finalN && converted == kana + "ん") "" else null
+    }
+
+    /**
+     * 最初の文節の候補。先頭は「いま仮表示している文全体の変換のうち、この文節に当たる部分」にする
+     * （スペースで選び始めたときに、表示していた表記が辞書だけの1位に入れ替わらないように）。
+     * 続けて、文全体のほかの候補の同じ部分（モデルの確率の高い順）、辞書の候補を並べる。
+     *
+     * @param candidates 文全体の候補（よい順）
+     * @param modelSurfaces 文全体の候補から、その候補のうちこの文節に当たる部分への対応。対応が付かなかった候補は入っていない
+     * @param dictCandidates 文節の読みを辞書だけで変換した候補
+     */
+    fun clauseCandidates(
+        candidates: List<String>,
+        reading: String,
+        modelSurfaces: Map<String, String>,
+        dictCandidates: List<String>,
+    ): List<String> {
+        if (modelSurfaces.isEmpty()) return dictCandidates
+        // 仮表示に使う候補（[provisional] と同じ選び方）を先頭にする
+        val shown = TrailingMarks.shown(candidates, reading)
+        val fromModel = (listOfNotNull(shown) + candidates).mapNotNull { modelSurfaces[it]?.takeIf { s -> s.isNotEmpty() } }
+        return (fromModel + dictCandidates).distinct()
+    }
+
+    /**
+     * 文全体の仮表示のうち、最初の文節より後ろの部分。表記と、その読みの組で返す。
+     * 文節を選んでいる間と、文節だけを確定した直後に、残りをかなに戻さずに見せ続けるのに使う。
+     * 仮表示のもとの候補について、文節に当たる部分（modelSurfaces）が分かっているときだけ求まる
+     *
+     * @param candidates 文全体の候補（よい順）
+     * @param reading 文全体の読み
+     * @param clauseReading 最初の文節の読み（reading の先頭）
+     */
+    fun tailAfterClause(
+        candidates: List<String>,
+        reading: String,
+        modelSurfaces: Map<String, String>,
+        clauseReading: String,
+    ): Pair<String, String>? {
+        val shown = TrailingMarks.shown(candidates, reading) ?: return null
+        val head = modelSurfaces[shown]?.takeIf { it.isNotEmpty() } ?: return null
+        val text = stripUnrequestedPunctuation(shown, reading)
+        if (!text.startsWith(head) || !reading.startsWith(clauseReading) || clauseReading.length >= reading.length) return null
+        val tail = text.substring(head.length)
+        return if (tail.isEmpty()) null else tail to reading.substring(clauseReading.length)
     }
 
     /**

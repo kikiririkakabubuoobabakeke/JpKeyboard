@@ -51,3 +51,5 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../../../core ${CMAKE_BINARY_DIR
 
 add_library(jpconv_jni SHARED jpconv_jni.cpp)
 target_link_libraries(jpconv_jni PRIVATE jpconv_core llama log)
+# 16 KB ページの端末向けに、LOAD セグメントを 16 KB 境界にそろえる
+target_link_options(jpconv_jni PRIVATE "-Wl,-z,max-page-size=16384")

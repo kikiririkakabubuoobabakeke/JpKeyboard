@@ -1,23 +1,25 @@
 package dev.jpkeyboard.settings
 
 import android.os.Bundle
-import androidx.preference.Preference
-import androidx.preference.PreferenceFragmentCompat
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import androidx.fragment.app.Fragment
 
-/** 使っているソフトウェアとモデルのライセンス */
-class LicensesFragment : PreferenceFragmentCompat() {
+/** 使っているソフトウェアとモデルのライセンス（カード型表示） */
+class LicensesFragment : Fragment() {
 
-    override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
+    override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         val ctx = requireContext()
-        val screen = preferenceManager.createPreferenceScreen(ctx)
-        preferenceScreen = screen
-        for ((title, summary) in ITEMS) {
-            screen.addPreference(Preference(ctx).apply {
-                this.title = title
-                this.summary = summary
-                isSelectable = false
-                isIconSpaceReserved = false
-            })
+        return SettingsUi.pageScroll(ctx) {
+            addView(SettingsUi.sectionHeader(ctx, "オープンソースとモデルのライセンス"))
+            for ((title, summary) in ITEMS) {
+                addView(
+                    SettingsUi.card(ctx) {
+                        addView(SettingsUi.actionRow(ctx, title = title, summary = summary).root)
+                    },
+                )
+            }
         }
     }
 
@@ -31,6 +33,7 @@ class LicensesFragment : PreferenceFragmentCompat() {
             "azooKey / AzooKeyKanaKanjiConverter（変換の流れを参考）" to "azooKey\nMIT License\nhttps://github.com/azooKey/AzooKeyKanaKanjiConverter",
             "Sumire（参考にしたキーボード）" to "KazumaProject\nMIT License\nhttps://github.com/KazumaProject/JapaneseKeyboard",
             "AndroidX / Material Components" to "Google\nApache License 2.0",
+            "JavaMail for Android（Gmail の IMAP）" to "Oracle / Eclipse Foundation\nEclipse Public License 2.0 / GPL 2.0 with Classpath Exception\nhttps://github.com/javaee/javamail",
         )
     }
 }

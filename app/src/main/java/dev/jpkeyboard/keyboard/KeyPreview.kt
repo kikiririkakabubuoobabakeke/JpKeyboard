@@ -9,7 +9,6 @@ import android.graphics.RectF
 import android.view.Gravity
 import android.view.View
 import android.widget.PopupWindow
-import dev.jpkeyboard.R
 
 /**
  * 押しているキーの上に浮き出る吹き出し。真ん中に入る文字、上下左右にフリックで入る記号を出し、
@@ -57,20 +56,21 @@ internal class KeyPreview(private val anchor: View) {
     }
 
     private class BalloonView(context: Context) : View(context) {
+        private val theme = KeyboardTheme.current(context)
         private var main = ""
         private var flicks: Map<FlickDirection, String> = emptyMap()
         private var selected: FlickDirection? = null
         private var rowHeight = 0
 
         private val d = resources.displayMetrics.density
-        private val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = context.getColor(R.color.balloon_bg) }
-        private val selectedBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = context.getColor(R.color.balloon_selected) }
+        private val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = theme.balloon }
+        private val selectedBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = theme.balloonSelected }
         private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = context.getColor(R.color.key_text)
+            color = theme.text
             textAlign = Paint.Align.CENTER
         }
         private val sub = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = context.getColor(R.color.key_hint)
+            color = theme.hint
             textAlign = Paint.Align.CENTER
         }
         private val bounds = Rect()

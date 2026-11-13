@@ -13,7 +13,6 @@ import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.ScrollView
 import android.widget.TextView
-import dev.jpkeyboard.R
 
 /**
  * 変換一覧。候補バーの「▾」で開き、キーボードの場所に重ねて出す。
@@ -25,15 +24,17 @@ class CandidatePanel(
     context: Context,
     private val onCandidate: (String) -> Unit,
 ) : ScrollView(context) {
+    // 候補バーまわりの色（設定でキーボードと分けられる）
+    private val theme = KeyboardTheme.current(context).bar
 
     /** 一覧に並べる1件。kind が null でなければ文字種の候補 */
     data class Item(val text: String, val kind: String? = null)
 
     private val d = resources.displayMetrics.density
-    private val grid = GridFlow(context, context.getColor(R.color.candidate_divider))
+    private val grid = GridFlow(context, theme.divider)
 
     init {
-        setBackgroundColor(context.getColor(R.color.keyboard_bg))
+        setBackgroundColor(theme.background)
         addView(grid, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
 
@@ -46,18 +47,18 @@ class CandidatePanel(
                     SpannableString("${item.text} $kind").apply {
                         val start = item.text.length
                         setSpan(RelativeSizeSpan(0.6f), start, length, 0)
-                        setSpan(ForegroundColorSpan(context.getColor(R.color.key_hint)), start, length, 0)
+                        setSpan(ForegroundColorSpan(theme.hint), start, length, 0)
                     }
                 } ?: item.text
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-                setTextColor(context.getColor(R.color.key_text))
+                setTextColor(theme.text)
                 if (item.kind == null && items.indexOfFirst { it.kind == null } == i) typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
                 maxLines = 1
                 val h = (16 * d).toInt()
                 setPadding(h, 0, h, 0)
                 minWidth = (64 * d).toInt()
-                background = context.getDrawable(R.drawable.candidate_ripple)
+                background = theme.ripple()
                 setOnClickListener { onCandidate(item.text) }
             })
         }

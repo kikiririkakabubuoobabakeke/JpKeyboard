@@ -10,6 +10,8 @@
 #ifndef JPCONV_H
 #define JPCONV_H
 
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -50,6 +52,14 @@ typedef struct {
 } jpconv_generate_params;
 
 jpconv_model *jpconv_model_load(const char *gguf_path, const jpconv_model_params *params);
+
+/*
+ * jpconv_model_load と同じだが、開いてあるファイル（fd）の offset バイト目から始まるモデルを読む。
+ * Android で、APK の中に圧縮せずに入れたモデルを、別の場所に書き出さずに直接読むために使う
+ * （書き出すと、同じものを APK の中と書き出し先の2か所に持つことになる）。
+ * fd は呼び出し側のもので、この関数は閉じない。Windows では使えない（NULL を返す）。
+ */
+jpconv_model *jpconv_model_load_fd(int fd, int64_t offset, const jpconv_model_params *params);
 void jpconv_model_free(jpconv_model *model);
 
 /*
@@ -137,6 +147,12 @@ typedef struct jpconv_dict jpconv_dict;
 
 /* path が NULL か空なら、空の辞書を作る（登録した語だけを使う） */
 jpconv_dict *jpconv_dict_load(const char *path);
+
+/*
+ * 開いてあるファイル（fd）の offset バイト目から length バイトを辞書として読む（jpconv_model_load_fd と同じ目的）。
+ * メモリに写像するので、fd は呼んだあと閉じてよい。Windows では使えない（NULL を返す）。
+ */
+jpconv_dict *jpconv_dict_load_fd(int fd, int64_t offset, int64_t length);
 void jpconv_dict_free(jpconv_dict *dict);
 
 /*
@@ -152,6 +168,19 @@ int jpconv_dict_set_user_words(jpconv_dict *dict, const char *const *readings, c
  * 直した読みは、もう一度 jpconv_dict_convert や jpconv_refine に渡して変換する。
  */
 int jpconv_dict_correct_reading(jpconv_dict *dict, const char *reading, char *out, int out_size, float *margin);
+
+/*
+ * jpconv_dict_correct_reading に、位置ごとの打ち間違いの候補を足したもの（キーボードで隣のキーを押した場合など）。
+ * k 番目の候補は「読みの positions[k] 文字目（0始まり）は、本当は chars[k]（ひらがなかカタカナ）だったかもしれない。
+ * その重みは weights[k]（大きいほど起きにくい）」。
+ * use_kana_table が 0 でなければ、濁点などの付け忘れの表も一緒に使う。この表はかなを直接打つ入力（フリック）で
+ * 起きる打ち間違いのもので、ローマ字入力では起きない（「か」と「が」は k と g で、隣のキーでもない）うえに、
+ * 打ち間違いのない入力の正解を減らす（AJIMEE-Bench で 174 → 170問）。ローマ字入力では 0 を渡す。
+ */
+int jpconv_dict_correct_reading_ex(jpconv_dict *dict, const char *reading,
+                                   const int *positions, const uint32_t *chars, const float *weights, int n_options,
+                                   int use_kana_table,
+                                   char *out, int out_size, float *margin);
 
 /*
  * 読み全体を辞書で変換する。out・戻り値は jpconv_generate と同じ形で、辞書の点数の高い順。
@@ -183,6 +212,24 @@ int jpconv_dict_word_end_at(jpconv_dict *dict, const char *reading, int from,
  * ライブ変換で「最初の文節だけ候補にして、確定したら残りを続ける」ために使う。
  */
 int jpconv_dict_first_clause_end(jpconv_dict *dict, const char *reading);
+
+/*
+ * jpconv_dict_first_clause_end と同じだが、切れ目を「辞書だけで変換したときの語の並び」ではなく、
+ * 変換結果 text（zenz が出して、いま表示している文）を辞書の語の並びとして読んだものから決める。
+ * 表示している語の途中を文節の切れ目にしないために使う。
+ * aligned に、text を語の並びとして読めたか（1 か 0）を入れる。読めなかったときは 0 を返すので、
+ * jpconv_dict_first_clause_end の切れ目を使う。text の末尾に読みにない句読点が付いていても読める。
+ */
+int jpconv_dict_first_clause_end_of(jpconv_dict *dict, const char *reading, const char *text, int *aligned);
+
+/*
+ * 変換結果（texts。zenz が出した文など）のうち、読みの先頭 prefix_chars 文字ぶんに当たる部分を求める。
+ * offsets[i] に、texts[i] の先頭からその部分の終わりまでの長さ（バイト）を入れる。辞書の語の並びとして対応が付かない、
+ * または prefix_chars の位置で表記を分けられないときは -1。戻り値は対応が付いた数。
+ * ライブ変換で、最初の文節の候補の先頭を「いま表示している変換結果の、その文節の部分」にするために使う。
+ */
+int jpconv_dict_align_prefix(jpconv_dict *dict, const char *reading, int prefix_chars,
+                             const char *const *texts, int n_texts, int *offsets);
 
 #ifdef __cplusplus
 }

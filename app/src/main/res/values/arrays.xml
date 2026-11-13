@@ -1,9 +1,9 @@
 <resources>
     <!-- engine/EngineConfig.kt の Preset と同じ並び -->
     <string-array name="engine_config_labels">
-        <item>標準（xsmall の下書き → small で確かめ直し）</item>
-        <item>速さ重視（辞書の下書き → small で確かめ直し）</item>
-        <item>軽さ重視（辞書の下書き → small だけ。xsmall を使わない）</item>
+        <item>標準</item>
+        <item>速さ重視</item>
+        <item>軽さ重視</item>
         <item>自分で選ぶ</item>
     </string-array>
     <string-array name="engine_config_values">
@@ -14,8 +14,8 @@
     </string-array>
     <string-array name="engine_drafter_labels">
         <item>xsmall</item>
-        <item>small（重い）</item>
-        <item>辞書（すぐ出るが1位の質は低め）</item>
+        <item>small</item>
+        <item>辞書</item>
     </string-array>
     <string-array name="engine_drafter_values">
         <item>XSMALL</item>
@@ -33,8 +33,8 @@
         <item>NONE</item>
     </string-array>
     <string-array name="engine_rewriter_labels">
-        <item>xsmall（速い）</item>
-        <item>確かめ直すモデル自身（xsmall を使わずに済む）</item>
+        <item>xsmall</item>
+        <item>確かめ直しと同じ</item>
     </string-array>
     <string-array name="engine_rewriter_values">
         <item>XSMALL</item>
@@ -50,7 +50,7 @@
         <item>すべて選択</item>
         <item>切り取り</item>
         <item>コピー</item>
-        <item>クリップボードを打ち込む（貼り付け禁止の欄にも入る）</item>
+        <item>クリップボードを打ち込む</item>
         <item>設定</item>
         <item>キーボードを閉じる</item>
     </string-array>

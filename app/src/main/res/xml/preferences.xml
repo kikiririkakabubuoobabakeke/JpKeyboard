@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- キーと初期値は settings/Prefs.kt と合わせる -->
+<!-- 最初の画面には分類だけを並べ、各項目はその中に置く。依存（dependency）のある項目は同じ画面に置く -->
 <PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
 
@@ -8,7 +9,7 @@
         app:title="はじめに">
         <Preference
             app:key="setup_enable"
-            app:icon="@drawable/ic_keyboard"
+            app:icon="@drawable/ic_pref_keyboard"
             app:title="キーボードを有効にする" />
         <Preference
             app:key="setup_select"
@@ -20,254 +21,347 @@
         app:title="試し打ち"
         app:summary="設定を変えたら、ここで打ち心地を確かめられます" />
 
-    <!-- 日常的に触る設定 -->
-    <PreferenceCategory app:title="入力">
-        <SwitchPreferenceCompat
-            app:key="live_conversion"
-            app:title="ライブ変換"
-            app:summary="入力中に自動で漢字かな交じり文にする。スペースで候補、Enterで確定"
-            app:defaultValue="true" />
-        <SwitchPreferenceCompat
-            app:key="typo_correction"
-            app:title="打ち間違いを直した候補も出す"
-            app:summary="濁点・半濁点・小さい文字の付け忘れを直す（辞書が必要）。オフにすると打ったとおりにだけ変換する"
-            app:defaultValue="true" />
-        <SwitchPreferenceCompat
-            app:key="use_dictionary"
-            app:title="辞書の候補も使う"
-            app:summary="zenz が知らない固有名詞などを、azooKey の辞書から候補に足す"
-            app:defaultValue="true" />
-        <EditTextPreference
-            app:key="user_words"
-            app:title="単語の登録"
-            app:summary="1行に「よみ 単語」で書く（例：たかなし 小鳥遊）。読みはひらがな"
-            app:dialogTitle="1行に「よみ 単語」" />
-        <Preference
-            app:key="context_excluded"
-            app:title="文脈を使わないアプリ"
-            app:summary="ブラウザは常に対象外"
-            app:fragment="dev.jpkeyboard.settings.ExcludedAppsFragment" />
-        <SwitchPreferenceCompat
-            app:key="english_prediction"
-            app:title="英単語の予測"
-            app:summary="英字入力で、打ちかけの単語の続きを候補バーに出す（例：hel → help, hello）"
-            app:defaultValue="true" />
-        <SwitchPreferenceCompat
-            app:key="auto_caps"
-            app:title="英字の文頭を自動で大文字にする"
-            app:summary="Shift を2回押すと大文字を固定"
-            app:defaultValue="true" />
-        <SwitchPreferenceCompat
-            app:key="full_width_digits"
-            app:title="数字を全角で入れる"
-            app:summaryOff="常に半角"
-            app:summaryOn="常に全角"
-            app:defaultValue="false" />
-        <SwitchPreferenceCompat
-            app:key="full_width_space"
-            app:title="かな入力の空白を全角にする"
-            app:defaultValue="false" />
-    </PreferenceCategory>
-
-    <PreferenceCategory app:title="表示">
-        <SeekBarPreference
-            app:key="key_height_dp"
-            app:title="キーの高さ（縦向き・dp）"
-            app:min="36"
-            android:max="72"
-            app:defaultValue="52"
-            app:showSeekBarValue="true" />
-        <SeekBarPreference
-            app:key="key_height_landscape_dp"
-            app:title="キーの高さ（横向き・dp）"
-            app:min="28"
-            android:max="60"
-            app:defaultValue="40"
-            app:showSeekBarValue="true" />
-        <SeekBarPreference
-            app:key="key_text_scale"
-            app:title="キーの文字の大きさ（%）"
-            app:min="70"
-            android:max="140"
-            app:defaultValue="100"
-            app:seekBarIncrement="5"
-            app:showSeekBarValue="true" />
-        <SeekBarPreference
-            app:key="candidate_height_dp"
-            app:title="候補バーの高さ（dp）"
-            app:min="32"
-            android:max="60"
-            app:defaultValue="42"
-            app:showSeekBarValue="true" />
-        <SwitchPreferenceCompat
-            app:key="key_preview"
-            app:title="押したキーを吹き出しで表示"
-            app:defaultValue="true" />
-        <MultiSelectListPreference
-            app:key="toolbar_buttons"
-            app:title="ツールバーのボタン"
-            app:summary="入力していないときに候補バーに出すボタン"
-            app:entries="@array/toolbar_button_labels"
-            app:entryValues="@array/toolbar_button_values"
-            app:defaultValue="@array/toolbar_button_defaults" />
-    </PreferenceCategory>
-
-    <PreferenceCategory app:title="キーボード">
-        <SwitchPreferenceCompat
-            app:key="vibrate"
-            app:title="キーを押したときに振動"
-            app:defaultValue="true" />
-        <SwitchPreferenceCompat
-            app:key="sound"
-            app:title="キーを押したときに音を出す"
-            app:defaultValue="false" />
-        <SwitchPreferenceCompat
-            app:key="space_cursor"
-            app:title="空白キーをなぞってカーソル移動"
-            app:summary="長押しでキーボードの切り替え"
-            app:defaultValue="true" />
-        <SeekBarPreference
-            app:key="flick_threshold_dp"
-            app:title="フリックと判定する距離（dp）"
-            app:summary="大きいほど誤フリックが減る"
-            app:min="12"
-            android:max="60"
-            app:defaultValue="24"
-            app:showSeekBarValue="true" />
-        <SeekBarPreference
-            app:key="flick_min_duration_ms"
-            app:title="フリックを受け付けるまでの時間（ms）"
-            app:summary="長いほど速打ちで誤フリックしにくい。大きく動かしたときは時間に関係なくフリック"
-            app:min="0"
-            android:max="300"
-            app:defaultValue="70"
-            app:seekBarIncrement="10"
-            app:showSeekBarValue="true" />
-        <Preference
-            app:key="flick_map"
-            app:title="フリックの割り当て"
-            app:summary="各キーの上下左右に入れる記号を変える"
-            app:fragment="dev.jpkeyboard.settings.FlickMapFragment" />
-    </PreferenceCategory>
-
-    <PreferenceCategory app:title="変換">
-        <ListPreference
-            app:key="engine_config"
-            app:title="変換の構成"
-            app:entries="@array/engine_config_labels"
-            app:entryValues="@array/engine_config_values"
-            app:defaultValue="XSMALL_SMALL"
-            app:useSimpleSummaryProvider="true" />
-    </PreferenceCategory>
-
-    <PreferenceCategory app:title="エージェント">
-        <SwitchPreferenceCompat
-            app:key="agent_enabled"
-            app:title="エージェントを使う"
-            app:summary="端末内の LFM3 で文章を整える。読み込んでいる間は約1.4GBのメモリを使う。モデルは下の項目からダウンロード"
-            app:defaultValue="true" />
-        <SwitchPreferenceCompat
-            app:key="agent_resident"
-            app:dependency="agent_enabled"
-            app:title="LFM3 を常駐させる"
-            app:summary="オンにすると、キーボードを閉じてもモデルを読み込んだままにする。オフなら閉じて3分たったら止めてメモリを返し、次にキーボードを出したときに読み込み直す（数秒。その間はタグなしで変換する）"
-            app:defaultValue="false" />
-        <Preference
-            app:key="agent_model"
-            app:title="LFM3 モデル"
-            app:summary="未ダウンロード（約1.1GB）" />
-    </PreferenceCategory>
-
     <PreferenceScreen
-        app:key="external_apps"
-        app:title="外部アプリ連携"
-        app:summary="翻訳・地図・検索で使うアプリやURLを選ぶ">
-        <ListPreference
-            app:key="external_translate_mode"
-            app:title="翻訳"
-            app:entries="@array/external_translate_mode_labels"
-            app:entryValues="@array/external_translate_mode_values"
-            app:defaultValue="chooser"
-            app:useSimpleSummaryProvider="true" />
-        <EditTextPreference
-            app:key="external_translate_url"
-            app:title="翻訳のカスタムURL"
-            app:dialogTitle="翻訳のカスタムURL"
-            app:defaultValue="https://translate.google.com/?text={text}" />
-        <ListPreference
-            app:key="external_map_mode"
-            app:title="地図"
-            app:entries="@array/external_map_mode_labels"
-            app:entryValues="@array/external_map_mode_values"
-            app:defaultValue="system"
-            app:useSimpleSummaryProvider="true" />
-        <EditTextPreference
-            app:key="external_map_uri"
-            app:title="地図のカスタムURI"
-            app:dialogTitle="地図のカスタムURI"
-            app:defaultValue="geo:0,0?q={query}" />
-        <ListPreference
-            app:key="external_search_mode"
-            app:title="検索"
-            app:entries="@array/external_search_mode_labels"
-            app:entryValues="@array/external_search_mode_values"
-            app:defaultValue="system"
-            app:useSimpleSummaryProvider="true" />
-        <EditTextPreference
-            app:key="external_search_url"
-            app:title="検索のカスタムURL"
-            app:dialogTitle="検索のカスタムURL"
-            app:defaultValue="https://www.google.com/search?q={query}" />
+        app:key="screen_input"
+        app:icon="@drawable/ic_pref_input"
+        app:title="入力と変換"
+        app:summary="ライブ変換・辞書・単語の登録・英字の入力・変換の構成">
+        <PreferenceCategory app:title="変換">
+            <SwitchPreferenceCompat
+                app:key="live_conversion"
+                app:title="ライブ変換"
+                app:summary="入力中に自動で漢字かな交じり文にする。スペースで候補、Enterで確定"
+                app:defaultValue="true" />
+            <SeekBarPreference
+                app:key="live_auto_commit_chars"
+                app:title="自動で確定し始める長さ（文字）"
+                app:summary="ライブ変換で、入力中の読みがこの文字数を超えたら、先頭の文節から自動で確定する。0 なら自動では確定しない"
+                app:min="0"
+                android:max="60"
+                app:defaultValue="20"
+                app:seekBarIncrement="4"
+                app:showSeekBarValue="true" />
+            <SwitchPreferenceCompat
+                app:key="typo_correction"
+                app:title="打ち間違いを直した候補も出す"
+                app:summary="隣のキーを押してしまった打ち間違いを直す（辞書が必要）。オフにすると打ったとおりにだけ変換する"
+                app:defaultValue="true" />
+            <SwitchPreferenceCompat
+                app:key="use_dictionary"
+                app:title="辞書の候補も使う"
+                app:summary="zenz が知らない固有名詞などを、azooKey の辞書から候補に足す"
+                app:defaultValue="true" />
+            <ListPreference
+                app:key="engine_config"
+                app:title="変換の構成"
+                app:entries="@array/engine_config_labels"
+                app:entryValues="@array/engine_config_values"
+                app:defaultValue="XSMALL_SMALL"
+                app:useSimpleSummaryProvider="true" />
+        </PreferenceCategory>
+        <PreferenceCategory app:title="単語と文脈">
+            <EditTextPreference
+                app:key="user_words"
+                app:title="単語の登録"
+                app:summary="1行に「よみ 単語」で書く（例：たかなし 小鳥遊）。読みはひらがな"
+                app:dialogTitle="1行に「よみ 単語」" />
+            <Preference
+                app:key="context_excluded"
+                app:title="文脈を使わないアプリ"
+                app:summary="ブラウザは常に対象外"
+                app:fragment="dev.jpkeyboard.settings.ExcludedAppsFragment" />
+        </PreferenceCategory>
+        <PreferenceCategory app:title="英字">
+            <SwitchPreferenceCompat
+                app:key="english_prediction"
+                app:title="英単語の予測"
+                app:summary="英字入力で、打ちかけの単語の続きを候補バーに出す（例：hel → help, hello）"
+                app:defaultValue="true" />
+            <SwitchPreferenceCompat
+                app:key="auto_caps"
+                app:title="英字の文頭を自動で大文字にする"
+                app:summary="Shift を2回押すと大文字を固定"
+                app:defaultValue="true" />
+        </PreferenceCategory>
+        <PreferenceCategory app:title="全角・半角">
+            <SwitchPreferenceCompat
+                app:key="full_width_digits"
+                app:title="数字を全角で入れる"
+                app:summaryOff="常に半角"
+                app:summaryOn="常に全角"
+                app:defaultValue="false" />
+            <SwitchPreferenceCompat
+                app:key="full_width_space"
+                app:title="かな入力の空白を全角にする"
+                app:defaultValue="false" />
+        </PreferenceCategory>
     </PreferenceScreen>
 
-    <!-- 通常は触らない設定。項目を増やしすぎないよう、別画面にまとめる -->
+    <PreferenceScreen
+        app:key="screen_keys"
+        app:icon="@drawable/ic_pref_touch"
+        app:title="キーの操作"
+        app:summary="振動・音・吹き出し・空白キーのカーソル移動・フリック">
+        <PreferenceCategory app:title="押したとき">
+            <SwitchPreferenceCompat
+                app:key="vibrate"
+                app:title="キーを押したときに振動"
+                app:defaultValue="true" />
+            <SwitchPreferenceCompat
+                app:key="sound"
+                app:title="キーを押したときに音を出す"
+                app:defaultValue="false" />
+            <SwitchPreferenceCompat
+                app:key="key_preview"
+                app:title="押したキーを吹き出しで表示"
+                app:defaultValue="true" />
+        </PreferenceCategory>
+        <PreferenceCategory app:title="空白キー">
+            <SwitchPreferenceCompat
+                app:key="space_cursor"
+                app:title="空白キーをなぞってカーソル移動"
+                app:summary="長押しでキーボードの切り替え"
+                app:defaultValue="true" />
+        </PreferenceCategory>
+        <PreferenceCategory app:title="フリック">
+            <SeekBarPreference
+                app:key="flick_threshold_dp"
+                app:title="フリックと判定する距離（dp）"
+                app:summary="大きいほど誤フリックが減る"
+                app:min="12"
+                android:max="60"
+                app:defaultValue="24"
+                app:showSeekBarValue="true" />
+            <SeekBarPreference
+                app:key="flick_min_duration_ms"
+                app:title="フリックを受け付けるまでの時間（ms）"
+                app:summary="長いほど速打ちで誤フリックしにくい。大きく動かしたときは時間に関係なくフリック"
+                app:min="0"
+                android:max="300"
+                app:defaultValue="70"
+                app:seekBarIncrement="10"
+                app:showSeekBarValue="true" />
+            <SeekBarPreference
+                app:key="retarget_distance_dp"
+                app:title="打ち直しに移る距離（dp）"
+                app:summary="記号のある向きでも、これ以上指を動かすと、指の下のキーへの打ち直しになる。初期値はフリックの距離の2.5倍"
+                app:min="20"
+                android:max="160"
+                app:defaultValue="60"
+                app:seekBarIncrement="4"
+                app:showSeekBarValue="true" />
+            <Preference
+                app:key="flick_map"
+                app:title="フリックの割り当て"
+                app:summary="各キーの上下左右に入れる記号を変える"
+                app:fragment="dev.jpkeyboard.settings.FlickMapFragment" />
+        </PreferenceCategory>
+    </PreferenceScreen>
+
+    <PreferenceScreen
+        app:key="screen_look"
+        app:icon="@drawable/ic_pref_palette"
+        app:title="見た目"
+        app:summary="色・キーと候補バーの大きさ・ツールバーのボタン">
+        <PreferenceCategory app:title="色">
+            <Preference
+                app:key="theme"
+                app:title="キーボードの色"
+                app:summary="差し色や背景・キー・文字の色、全体の色合い"
+                app:fragment="dev.jpkeyboard.settings.ThemeFragment" />
+        </PreferenceCategory>
+        <PreferenceCategory app:title="大きさ">
+            <SeekBarPreference
+                app:key="key_height_dp"
+                app:title="キーの高さ（縦向き・dp）"
+                app:min="36"
+                android:max="72"
+                app:defaultValue="52"
+                app:showSeekBarValue="true" />
+            <SeekBarPreference
+                app:key="key_height_landscape_dp"
+                app:title="キーの高さ（横向き・dp）"
+                app:min="28"
+                android:max="60"
+                app:defaultValue="40"
+                app:showSeekBarValue="true" />
+            <SeekBarPreference
+                app:key="key_text_scale"
+                app:title="キーの文字の大きさ（%）"
+                app:min="70"
+                android:max="140"
+                app:defaultValue="100"
+                app:seekBarIncrement="5"
+                app:showSeekBarValue="true" />
+            <SeekBarPreference
+                app:key="candidate_height_dp"
+                app:title="候補バーの高さ（dp）"
+                app:min="32"
+                android:max="60"
+                app:defaultValue="42"
+                app:showSeekBarValue="true" />
+        </PreferenceCategory>
+        <PreferenceCategory app:title="ツールバー">
+            <MultiSelectListPreference
+                app:key="toolbar_buttons"
+                app:title="ツールバーのボタン"
+                app:summary="入力していないときに候補バーに出すボタン"
+                app:entries="@array/toolbar_button_labels"
+                app:entryValues="@array/toolbar_button_values"
+                app:defaultValue="@array/toolbar_button_defaults" />
+        </PreferenceCategory>
+    </PreferenceScreen>
+
+    <PreferenceScreen
+        app:key="screen_codes"
+        app:icon="@drawable/ic_pref_lock"
+        app:title="認証コード"
+        app:summary="SMS・通知・Gmail で届いたコードを候補に出す">
+        <PreferenceCategory app:title="候補に出す">
+            <SwitchPreferenceCompat
+                app:key="one_time_code"
+                app:title="届いた認証コードを候補に出す"
+                app:summary="SMS や Gmail などで届いてから5分間、候補バーに出す。押すと入力する。コードは保存しない"
+                app:defaultValue="true" />
+        </PreferenceCategory>
+        <PreferenceCategory app:title="読み取り元">
+            <Preference
+                app:key="one_time_code_notifications"
+                app:title="通知から読み取る"
+                app:dependency="one_time_code" />
+            <Preference
+                app:key="one_time_code_sms"
+                app:title="SMS から読み取る"
+                app:dependency="one_time_code" />
+            <SwitchPreferenceCompat
+                app:key="gmail_enabled"
+                app:title="Gmail から読み取る（IMAP）"
+                app:summary="数字だけの欄を開いたときに新着を確かめる。ツールバーのメールのボタンでいつでも確かめられる"
+                app:defaultValue="false"
+                app:dependency="one_time_code" />
+            <Preference
+                app:key="one_time_code_gmail"
+                app:title="Gmail のアカウント"
+                app:dependency="gmail_enabled" />
+        </PreferenceCategory>
+    </PreferenceScreen>
+
+    <PreferenceScreen
+        app:key="screen_agent"
+        app:icon="@drawable/ic_pref_agent"
+        app:title="エージェント"
+        app:summary="LFM3 のモデルと常駐、翻訳・地図・検索で使うアプリ">
+        <PreferenceCategory app:title="LFM3">
+            <SwitchPreferenceCompat
+                app:key="agent_enabled"
+                app:title="エージェントを使う"
+                app:summary="端末内の LFM3 で文章を整える。読み込んでいる間は約1.4GBのメモリを使う。モデルは下の項目からダウンロード"
+                app:defaultValue="true" />
+            <SwitchPreferenceCompat
+                app:key="agent_resident"
+                app:dependency="agent_enabled"
+                app:title="LFM3 を常駐させる"
+                app:summary="オンにすると、キーボードを閉じてもモデルを読み込んだままにする。オフなら閉じて3分たったら止めてメモリを返し、次にキーボードを出したときに読み込み直す（数秒。その間はタグなしで変換する）"
+                app:defaultValue="false" />
+            <Preference
+                app:key="agent_model"
+                app:title="LFM3 モデル"
+                app:summary="未ダウンロード（約1.1GB）" />
+        </PreferenceCategory>
+        <PreferenceCategory app:title="外部アプリ連携">
+            <ListPreference
+                app:key="external_translate_mode"
+                app:title="翻訳"
+                app:entries="@array/external_translate_mode_labels"
+                app:entryValues="@array/external_translate_mode_values"
+                app:defaultValue="chooser"
+                app:useSimpleSummaryProvider="true" />
+            <EditTextPreference
+                app:key="external_translate_url"
+                app:title="翻訳のカスタムURL"
+                app:dialogTitle="翻訳のカスタムURL"
+                app:defaultValue="https://translate.google.com/?text={text}" />
+            <ListPreference
+                app:key="external_map_mode"
+                app:title="地図"
+                app:entries="@array/external_map_mode_labels"
+                app:entryValues="@array/external_map_mode_values"
+                app:defaultValue="system"
+                app:useSimpleSummaryProvider="true" />
+            <EditTextPreference
+                app:key="external_map_uri"
+                app:title="地図のカスタムURI"
+                app:dialogTitle="地図のカスタムURI"
+                app:defaultValue="geo:0,0?q={query}" />
+            <ListPreference
+                app:key="external_search_mode"
+                app:title="検索"
+                app:entries="@array/external_search_mode_labels"
+                app:entryValues="@array/external_search_mode_values"
+                app:defaultValue="system"
+                app:useSimpleSummaryProvider="true" />
+            <EditTextPreference
+                app:key="external_search_url"
+                app:title="検索のカスタムURL"
+                app:dialogTitle="検索のカスタムURL"
+                app:defaultValue="https://www.google.com/search?q={query}" />
+        </PreferenceCategory>
+    </PreferenceScreen>
+
     <PreferenceScreen
         app:key="advanced"
+        app:icon="@drawable/ic_pref_tune"
         app:title="詳細（上級者向け）"
-        app:summary="変換エンジンの組み合わせ、確かめ直しの待ち時間など">
-        <ListPreference
-            app:key="engine_drafter"
-            app:title="下書き（打つたびにすぐ出す候補）"
-            app:entries="@array/engine_drafter_labels"
-            app:entryValues="@array/engine_drafter_values"
-            app:defaultValue="XSMALL"
-            app:useSimpleSummaryProvider="true" />
-        <ListPreference
-            app:key="engine_verifier"
-            app:title="確かめ直し（指が止まったら）"
-            app:entries="@array/engine_verifier_labels"
-            app:entryValues="@array/engine_verifier_values"
-            app:defaultValue="SMALL"
-            app:useSimpleSummaryProvider="true" />
-        <ListPreference
-            app:key="engine_rewriter"
-            app:title="食い違ったところの書き直し"
-            app:entries="@array/engine_rewriter_labels"
-            app:entryValues="@array/engine_rewriter_values"
-            app:defaultValue="XSMALL"
-            app:useSimpleSummaryProvider="true" />
-        <SeekBarPreference
-            app:key="rerank_delay_ms"
-            app:title="確かめ直しを始めるまで（ms）"
-            app:summary="指が止まってから small で確かめ直すまでの時間"
-            app:min="0"
-            android:max="500"
-            app:defaultValue="100"
-            app:seekBarIncrement="10"
-            app:showSeekBarValue="true" />
-        <SeekBarPreference
-            app:key="candidate_hold_ms"
-            app:title="候補を入れ替えない時間（ms）"
-            app:summary="候補を出してから確かめ直しで動かさない時間。ライブ変換中は0ms"
-            app:min="0"
-            android:max="1000"
-            app:defaultValue="300"
-            app:seekBarIncrement="50"
-            app:showSeekBarValue="true" />
-        <Preference
-            app:key="reset_settings"
-            app:title="設定を初期化"
-            app:summary="入力・表示・変換の設定を初期値に戻す（登録した単語と最近使った記号は残る）" />
+        app:summary="変換エンジンの組み合わせ、確かめ直しの待ち時間、設定の初期化">
+        <PreferenceCategory app:title="変換エンジン">
+            <ListPreference
+                app:key="engine_drafter"
+                app:title="下書き（打つたびにすぐ出す候補）"
+                app:entries="@array/engine_drafter_labels"
+                app:entryValues="@array/engine_drafter_values"
+                app:defaultValue="XSMALL"
+                app:useSimpleSummaryProvider="true" />
+            <ListPreference
+                app:key="engine_verifier"
+                app:title="確かめ直し（指が止まったら）"
+                app:entries="@array/engine_verifier_labels"
+                app:entryValues="@array/engine_verifier_values"
+                app:defaultValue="SMALL"
+                app:useSimpleSummaryProvider="true" />
+            <ListPreference
+                app:key="engine_rewriter"
+                app:title="食い違ったところの書き直し"
+                app:entries="@array/engine_rewriter_labels"
+                app:entryValues="@array/engine_rewriter_values"
+                app:defaultValue="XSMALL"
+                app:useSimpleSummaryProvider="true" />
+        </PreferenceCategory>
+        <PreferenceCategory app:title="待ち時間">
+            <SeekBarPreference
+                app:key="rerank_delay_ms"
+                app:title="確かめ直しを始めるまで（ms）"
+                app:summary="指が止まってから small で確かめ直すまでの時間"
+                app:min="0"
+                android:max="500"
+                app:defaultValue="100"
+                app:seekBarIncrement="10"
+                app:showSeekBarValue="true" />
+            <SeekBarPreference
+                app:key="candidate_hold_ms"
+                app:title="候補を入れ替えない時間（ms）"
+                app:summary="候補を出してから確かめ直しで動かさない時間。ライブ変換中は0ms"
+                app:min="0"
+                android:max="1000"
+                app:defaultValue="300"
+                app:seekBarIncrement="50"
+                app:showSeekBarValue="true" />
+        </PreferenceCategory>
+        <PreferenceCategory app:title="初期化">
+            <Preference
+                app:key="reset_settings"
+                app:title="設定を初期化"
+                app:summary="入力・表示・変換の設定を初期値に戻す（登録した単語と最近使った記号は残る）" />
+        </PreferenceCategory>
     </PreferenceScreen>
 
     <PreferenceCategory app:title="このアプリについて">

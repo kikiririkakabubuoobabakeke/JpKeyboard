@@ -113,6 +113,17 @@ Java_dev_jpkeyboard_engine_NativeConverter_load(JNIEnv *env, jobject, jstring pa
     return reinterpret_cast<jlong>(jpconv_model_load(p.c_str(), &params));
 }
 
+// 開いてあるファイル（APK）の offset バイト目から始まるモデルを読む。書き出したファイルを使わずに済む
+JNIEXPORT jlong JNICALL
+Java_dev_jpkeyboard_engine_NativeConverter_loadFd(JNIEnv *, jobject, jint fd, jlong offset, jint threads, jint seqMax,
+                                                  jint nCtx, jint gpuLayers) {
+    g_llama_log_min = gpuLayers > 0 ? GGML_LOG_LEVEL_INFO : GGML_LOG_LEVEL_WARN;
+    llama_log_set(llama_to_logcat, nullptr);
+    if (gpuLayers > 0) redirect_stderr_to_logcat();
+    jpconv_model_params params{threads, seqMax, nCtx, gpuLayers};
+    return reinterpret_cast<jlong>(jpconv_model_load_fd(fd, offset, &params));
+}
+
 // zenz 以外（LFM3 など）のモデルを読む。トークナイザーの上書きをしない。
 JNIEXPORT jlong JNICALL
 Java_dev_jpkeyboard_engine_NativeConverter_loadRaw(JNIEnv *env, jobject, jstring path, jint threads, jint seqMax,
@@ -249,6 +260,12 @@ Java_dev_jpkeyboard_engine_NativeConverter_dictLoad(JNIEnv *env, jobject, jstrin
     return reinterpret_cast<jlong>(jpconv_dict_load(p.c_str()));
 }
 
+// 開いてあるファイル（APK）の offset バイト目から length バイトを辞書として読む。失敗なら 0
+JNIEXPORT jlong JNICALL
+Java_dev_jpkeyboard_engine_NativeConverter_dictLoadFd(JNIEnv *, jobject, jint fd, jlong offset, jlong length) {
+    return reinterpret_cast<jlong>(jpconv_dict_load_fd(fd, offset, length));
+}
+
 JNIEXPORT void JNICALL
 Java_dev_jpkeyboard_engine_NativeConverter_dictFree(JNIEnv *, jobject, jlong h) {
     jpconv_dict_free(reinterpret_cast<jpconv_dict *>(h));
@@ -275,15 +292,30 @@ Java_dev_jpkeyboard_engine_NativeConverter_dictSetUserWords(JNIEnv *env, jobject
     return jpconv_dict_set_user_words(reinterpret_cast<jpconv_dict *>(h), rp.data(), wp.data(), n);
 }
 
-// 打ち間違いを直した読み。直す必要がなければ null。marginOut[0] に直す根拠の強さを入れる
+// 位置ごとの打ち間違いの候補（隣のキー）を使って、打ち間違いを直した読みを求める。直す必要がなければ null。
+// marginOut[0] に直す根拠の強さを入れる。kanaTable なら、濁点などの付け忘れの表（かなを直接打つ入力用）も使う
 JNIEXPORT jstring JNICALL
-Java_dev_jpkeyboard_engine_NativeConverter_dictCorrectReading(JNIEnv *env, jobject, jlong h, jstring reading,
-                                                               jfloatArray marginOut) {
+Java_dev_jpkeyboard_engine_NativeConverter_dictCorrectReadingEx(JNIEnv *env, jobject, jlong h, jstring reading,
+                                                                 jintArray positions, jintArray chars, jfloatArray weights,
+                                                                 jboolean kanaTable, jfloatArray marginOut) {
     const std::string rd = to_utf8(env, reading);
+    const jsize n = env->GetArrayLength(positions);
+    if (env->GetArrayLength(chars) != n || env->GetArrayLength(weights) != n) return nullptr;
+    std::vector<jint> pos(n), cs(n);
+    std::vector<jfloat> ws(n);
+    if (n > 0) {
+        env->GetIntArrayRegion(positions, 0, n, pos.data());
+        env->GetIntArrayRegion(chars, 0, n, cs.data());
+        env->GetFloatArrayRegion(weights, 0, n, ws.data());
+    }
+    std::vector<uint32_t> cps(cs.begin(), cs.end());
+    std::vector<int> ps(pos.begin(), pos.end());
+    std::vector<float> wf(ws.begin(), ws.end());
     std::vector<char> buf(4 * 1024);
     float margin = 0;
-    const int rc = jpconv_dict_correct_reading(reinterpret_cast<jpconv_dict *>(h), rd.c_str(), buf.data(),
-                                               static_cast<int>(buf.size()), &margin);
+    const int rc = jpconv_dict_correct_reading_ex(reinterpret_cast<jpconv_dict *>(h), rd.c_str(), ps.data(), cps.data(),
+                                                  wf.data(), static_cast<int>(n), kanaTable ? 1 : 0, buf.data(),
+                                                  static_cast<int>(buf.size()), &margin);
     if (rc != 1) return nullptr;
     env->SetFloatArrayRegion(marginOut, 0, 1, &margin);
     return from_utf8(env, std::string(buf.data()));
@@ -331,6 +363,46 @@ Java_dev_jpkeyboard_engine_NativeConverter_dictWordEnd(JNIEnv *env, jobject, jlo
 JNIEXPORT jint JNICALL
 Java_dev_jpkeyboard_engine_NativeConverter_dictFirstClauseEnd(JNIEnv *env, jobject, jlong h, jstring reading) {
     return jpconv_dict_first_clause_end(reinterpret_cast<jpconv_dict *>(h), to_utf8(env, reading).c_str());
+}
+
+// 戻り値：text（表示している変換結果）を語の並びとして読んだときの、最初の文節の終わり（文字数）。切れ目がなければ 0。
+// text を語の並びとして読めなければ -1
+JNIEXPORT jint JNICALL
+Java_dev_jpkeyboard_engine_NativeConverter_dictFirstClauseEndOf(JNIEnv *env, jobject, jlong h, jstring reading,
+                                                                jstring text) {
+    int aligned = 0;
+    const int end = jpconv_dict_first_clause_end_of(reinterpret_cast<jpconv_dict *>(h), to_utf8(env, reading).c_str(),
+                                                    to_utf8(env, text).c_str(), &aligned);
+    return aligned && end >= 0 ? end : -1;
+}
+
+// 戻り値：texts それぞれの、読みの先頭 prefixChars 文字ぶんに当たる部分。対応が付かないものは null。失敗なら null
+JNIEXPORT jobjectArray JNICALL
+Java_dev_jpkeyboard_engine_NativeConverter_dictAlignPrefix(JNIEnv *env, jobject, jlong h, jstring reading,
+                                                           jint prefixChars, jobjectArray texts) {
+    const std::string rd = to_utf8(env, reading);
+    const int n = env->GetArrayLength(texts);
+    std::vector<std::string> ts(n);
+    std::vector<const char *> ptrs(n);
+    for (int i = 0; i < n; ++i) {
+        auto js = static_cast<jstring>(env->GetObjectArrayElement(texts, i));
+        ts[i] = to_utf8(env, js);
+        env->DeleteLocalRef(js);
+        ptrs[i] = ts[i].c_str();
+    }
+    std::vector<int> offsets(n, -1);
+    if (jpconv_dict_align_prefix(reinterpret_cast<jpconv_dict *>(h), rd.c_str(), prefixChars, ptrs.data(), n,
+                                 offsets.data()) < 0) {
+        return nullptr;
+    }
+    jobjectArray out = env->NewObjectArray(n, env->FindClass("java/lang/String"), nullptr);
+    for (int i = 0; i < n; ++i) {
+        if (offsets[i] <= 0 || static_cast<size_t>(offsets[i]) > ts[i].size()) continue;
+        jstring js = from_utf8(env, ts[i].substr(0, static_cast<size_t>(offsets[i])));
+        env->SetObjectArrayElement(out, i, js);
+        env->DeleteLocalRef(js);
+    }
+    return out;
 }
 
 }  // extern "C"

@@ -4,6 +4,9 @@
     <!-- LFM3 モデルのダウンロード -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- 届いた SMS の認証コードを候補バーに出す（利用者が設定で許可したときだけ） -->
+    <uses-permission android:name="android.permission.READ_SMS" />
+
     <!-- ブラウザを文脈の対象外にするため、http を開けるアプリを問い合わせる -->
     <queries>
         <intent>
@@ -68,6 +71,17 @@
             <meta-data
                 android:name="android.view.im"
                 android:resource="@xml/method" />
+        </service>
+
+        <!-- 通知（SMS アプリ・Gmail など）から認証コードを拾う。利用者が「通知へのアクセス」を許可したときだけ動く -->
+        <service
+            android:name=".otp.OneTimeCodeListener"
+            android:exported="false"
+            android:label="認証コードの読み取り"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
         </service>
 
         <!-- LFM3 タガー。IME 本体とは別プロセスに置き、落ちても入力は続けられるようにする -->

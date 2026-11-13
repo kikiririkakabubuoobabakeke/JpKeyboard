@@ -73,4 +73,50 @@ class InputContextTrackerTest {
         t.onDeleteBeforeCursor(2)
         assertEquals("うえお", t.context)
     }
+
+    @Test fun leftContextComesFromTheFieldWithoutComposingText() {
+        // もとからある文章の続きを書く：このキーボードが打っていない文字も文脈になる
+        assertEquals(
+            "熱が下がらないので、",
+            InputContextTracker.leftFromField("熱が下がらないので、きょう", composing = "きょう", typed = "きょう", fallback = ""),
+        )
+    }
+
+    @Test fun leftContextPrefersTheFieldOverTypedText() {
+        // 貼り付けやカーソル移動のあとは、打った文字（fallback）ではなく入力欄の文字が隣り合っている
+        assertEquals(
+            "貼り付けた文",
+            InputContextTracker.leftFromField("貼り付けた文か", composing = "か", typed = "か", fallback = "さっき打った文"),
+        )
+    }
+
+    @Test fun leftContextStripsOnlyTheTypedPartWhenRangeIsSet() {
+        // 範囲を決めているときは、カーソルの前にあるのは入力中の文字の前半だけ
+        assertEquals(
+            "前の文。",
+            InputContextTracker.leftFromField("前の文。きょう", composing = "きょうはいしゃ", typed = "きょう", fallback = ""),
+        )
+    }
+
+    @Test fun leftContextKeepsFieldTextWhenComposingIsNotThereYet() {
+        assertEquals("前の文", InputContextTracker.leftFromField("前の文", composing = "か", typed = "か", fallback = ""))
+    }
+
+    @Test fun leftContextFallsBackWhenTheFieldCannotBeRead() {
+        assertEquals("打った文", InputContextTracker.leftFromField(null, composing = "か", typed = "か", fallback = "打った文"))
+    }
+
+    @Test fun leftContextFallsBackWhenNothingIsBeforeTheCursor() {
+        // 送信して空になった直後の入力欄：同じトークの中では、打った文字を文脈として続ける
+        assertEquals("前の発言", InputContextTracker.leftFromField("か", composing = "か", typed = "か", fallback = "前の発言"))
+        assertEquals("", InputContextTracker.leftFromField("か", composing = "か", typed = "か", fallback = ""))
+    }
+
+    @Test fun leftContextIsLimitedToTheLastChars() {
+        val long = "あ".repeat(100)
+        assertEquals(
+            InputContextTracker.DEFAULT_MAX_CHARS,
+            InputContextTracker.leftFromField(long + "か", composing = "か", typed = "か", fallback = "").length,
+        )
+    }
 }

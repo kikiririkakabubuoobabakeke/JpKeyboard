@@ -1,5 +1,7 @@
 package dev.jpkeyboard.keyboard
 
+import dev.jpkeyboard.input.KeyAlt
+
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
@@ -8,6 +10,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.media.AudioManager
 import android.os.Handler
+import android.os.SystemClock
 import android.os.Looper
 import android.util.SparseArray
 import android.view.HapticFeedbackConstants
@@ -24,6 +27,7 @@ class KeyboardView(
     context: Context,
     private val listener: (KeyAction) -> Unit,
 ) : View(context) {
+    private val theme = KeyboardTheme.current(context)
 
     enum class Mode { KANA, ALPHA }
 
@@ -35,6 +39,21 @@ class KeyboardView(
     /** Shift の2回押しで大文字を固定 */
     var capsLock: Boolean = false
         set(value) { if (field != value) { field = value; invalidate() } }
+    /**
+     * 空白キーをなぞったときに、その向きへ本当に動けるか（文字があるか）。動けないときは振動させない。
+     * 引数は動かす向き（負なら左）
+     */
+    var canMoveCursor: (delta: Int, first: Boolean) -> Boolean = { _, _ -> true }
+
+    /** Shift が文頭の自動大文字で入ったもの（利用者が押したのではない） */
+    var autoShifted: Boolean = false
+        set(value) { if (field != value) { field = value; invalidate() } }
+
+    /**
+     * 数字・記号のキーで上フリックの記号を入れる Shift。利用者が押した1回だけの Shift に限る。
+     * 文頭の自動大文字や大文字の固定では、数字・記号はそのまま入れる（文頭の「1」が「!」にならないように）
+     */
+    private val symbolShift: Boolean get() = shifted && !capsLock && !autoShifted
 
     /** 入力中（変換中）なら、空白キーの表示を「変換」にする */
     var converting: Boolean = false
@@ -59,6 +78,13 @@ class KeyboardView(
      */
     var flickMinDurationMs: Long = 70
 
+    /**
+     * 記号が割り当ててある向きに指を動かしたとき、これ以上動かしたらフリックではなく、指の下のキーへの打ち直しにする距離（px）。
+     * 短いと、フリックのつもりで隣のキーの文字が入りやすい。長いと、押し間違いに気づいて指を滑らせても記号が入りやすい。
+     * フリックの距離より短くはしない（短いと、隣のキーまで届くフリックがすべて打ち直しになる）
+     */
+    var retargetDistancePx: Float = dp(60f)
+
     var vibrate = true
     var sound = false
     var previewEnabled = true
@@ -71,44 +97,72 @@ class KeyboardView(
     private val audio = context.getSystemService(AudioManager::class.java)
 
     /** 指1本ぶんの状態 */
-    private class Touch(val key: Key, val x0: Float, val y0: Float, val downAt: Long) {
+    private class Touch(var key: Key, var x0: Float, var y0: Float, var downAt: Long) {
         var dir: FlickDirection? = null
+        /** 指を滑らせて別のキーに打ち直している。離すと指の下の文字キー（[key]）が入り、記号は出さない */
+        var retargeting = false
+        /** 指が [RETARGET_SLOP_DP] より動き始めた時刻。まだなら 0 */
+        var movedAt = 0L
+        /** 打ち直しの途中で指を止めて、そのキーから記号をフリックできるようにした（止めて待つ判定はもう使わない） */
+        var anchored = false
+        /** 打ち直しの途中で、指を最後に止めた位置 */
+        var restX = x0
+        var restY = y0
         /** 空白キーのなぞり・長押しなどで使い切った（離しても文字を入れない） */
         var consumed = false
         /** 空白キーのなぞりで、最後にカーソルを動かした位置 */
         var cursorX = x0
+        /** 空白キーのなぞりで、もうカーソルを動かした */
+        var cursorMoved = false
     }
 
     private val keyRects = ArrayList<Pair<Key, RectF>>()
+
+    /**
+     * 直前に英字キーをタップしたときの、隣のキーを押したかもしれない候補（打ち間違いの補正に使う）。
+     * listener を呼ぶ直前に入れる。英字のタップ以外（フリック・打ち直し・記号）では空
+     */
+    var lastTapAlternatives: List<KeyAlt> = emptyList()
+        private set
     private val preview = KeyPreview(this)
     /** 吹き出しを出している指 */
     private var previewPointer = -1
     private val pressed = SparseArray<Touch>() // pointerId -> 押しているキー
     private val handler = Handler(Looper.getMainLooper())
 
-    private val keyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = context.getColor(R.color.key_bg) }
-    private val funcKeyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = context.getColor(R.color.func_key_bg) }
-    private val pressedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = context.getColor(R.color.key_pressed) }
-    private val enterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = context.getColor(R.color.key_enter) }
-    private val keyTextColor = context.getColor(R.color.key_text)
-    private val enterTextColor = context.getColor(R.color.key_enter_text)
+    private val keyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = theme.key }
+    private val keyShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x26000000 }
+    private val funcKeyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = theme.funcKey }
+    private val pressedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = theme.pressed }
+    private val enterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = theme.accent }
+    private val shiftActivePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = KeyboardTheme.mix(theme.funcKey, theme.accent, 0.35f) }
+    private val keyTextColor = theme.text
+    private val enterTextColor = theme.accentText
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = context.getColor(R.color.key_text)
+        color = theme.text
         textAlign = Paint.Align.CENTER
     }
     private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = context.getColor(R.color.key_hint)
+        color = theme.hint
+        textAlign = Paint.Align.CENTER
+    }
+    private val hintAccentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = KeyboardTheme.mix(theme.text, theme.accent, 0.55f)
         textAlign = Paint.Align.CENTER
     }
     private val glyphBounds = Rect()
+    private val hintBounds = Rect()
     private val asciiBounds = Rect()
     /** 改行キーの曲がった矢印。送信・検索などのときは文字のまま */
     private val returnIcon = context.getDrawable(R.drawable.ic_keyboard_return)!!.mutate()
-    private val keyGap = dp(3f)
-    private val keyRadius = dp(6f)
+    /** 絵文字キーの顔のアイコン（ツールバーの絵文字ボタンと同じ） */
+    private val emojiIcon = context.getDrawable(R.drawable.ic_emoji)!!.mutate()
+    private val keyGap = dp(2.5f)
+    private val keyRadius = dp(7f)
+    private val shadowOffset = dp(1f)
 
     init {
-        setBackgroundColor(context.getColor(R.color.keyboard_bg))
+        setBackgroundColor(theme.background)
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -121,11 +175,13 @@ class KeyboardView(
         keyRects.clear()
         val usableW = (w - paddingLeft - paddingRight).toFloat()
         var y = paddingTop.toFloat()
-        for (row in KeyboardLayout.rows) {
+        KeyboardLayout.rows.forEachIndexed { rowIndex, row ->
+            val inset = usableW * KeyboardLayout.horizontalInsetRatio(rowIndex)
+            val rowW = usableW - inset * 2
             val total = row.sumOf { it.weight.toDouble() }.toFloat()
-            var x = paddingLeft.toFloat()
+            var x = paddingLeft.toFloat() + inset
             for (key in row) {
-                val kw = usableW * key.weight / total
+                val kw = rowW * key.weight / total
                 keyRects += key to RectF(x, y, x + kw, y + rowHeightPx)
                 x += kw
             }
@@ -134,24 +190,39 @@ class KeyboardView(
     }
 
     override fun onDraw(canvas: Canvas) {
-        hintPaint.textSize = rowHeightPx * 0.2f
+        val hintSize = rowHeightPx * textScale * 0.21f
+        hintPaint.textSize = hintSize
+        hintAccentPaint.textSize = hintSize
         for ((key, r) in keyRects) {
             val touch = touchOn(key)
             val paint = when {
                 touch != null -> pressedPaint
                 key.action is KeyAction.Text || key.action == KeyAction.Space -> keyPaint
                 key.action == KeyAction.Enter -> enterPaint
-                key.action == KeyAction.Shift && (shifted || capsLock) -> pressedPaint
+                key.action == KeyAction.Shift && (shifted || capsLock) -> shiftActivePaint
                 else -> funcKeyPaint
             }
-            canvas.drawRoundRect(
-                r.left + keyGap, r.top + keyGap, r.right - keyGap, r.bottom - keyGap,
-                keyRadius, keyRadius, paint,
-            )
+            val left = r.left + keyGap
+            val top = r.top + keyGap
+            val right = r.right - keyGap
+            val bottom = r.bottom - keyGap
+            if (touch == null) {
+                canvas.drawRoundRect(left, top + shadowOffset, right, bottom + shadowOffset, keyRadius, keyRadius, keyShadowPaint)
+            }
+            canvas.drawRoundRect(left, top, right, bottom, keyRadius, keyRadius, paint)
             val label = labelOf(key.action)
             textPaint.color = if (key.action == KeyAction.Enter && touch == null) enterTextColor else keyTextColor
-            if (key.action == KeyAction.Enter && label == RETURN_LABEL) {
-                // 改行は文字ではなく、よくある曲がった矢印で描く
+            if (key.action == KeyAction.Emoji) {
+                val size = (rowHeightPx * textScale * 0.42f).toInt()
+                val cx = r.centerX().toInt()
+                val cy = r.centerY().toInt()
+                emojiIcon.setBounds(cx - size / 2, cy - size / 2, cx + size / 2, cy + size / 2)
+                emojiIcon.setTint(textPaint.color)
+                emojiIcon.draw(canvas)
+                continue
+            }
+            if (key.action == KeyAction.Enter) {
+                // 改行キーは、送信・移動などの欄でも文字ではなく、よくある左下に曲がる矢印で描く
                 val size = (rowHeightPx * textScale * 0.42f).toInt()
                 val cx = r.centerX().toInt()
                 val cy = r.centerY().toInt()
@@ -163,17 +234,20 @@ class KeyboardView(
             // キーの幅に収まらない文字（「あ→A」など）は縮めて描く
             val isChar = key.action is KeyAction.Text
             val base = rowHeightPx * textScale * (if (isChar) 0.44f else 0.34f)
+            val cx = r.centerX()
             val maxW = r.width() - keyGap * 2 - dp(6f)
             textPaint.textSize = base
+            // 「ー」は横に長いので、ほかのキー（「0」）と同じ横幅に縮めて描く
+            if (label == "ー") textPaint.textSize = base * textPaint.measureText("0") / textPaint.measureText("ー")
             val w = textPaint.measureText(label)
-            if (w > maxW) textPaint.textSize = base * maxW / w
+            if (w > maxW) textPaint.textSize = textPaint.textSize * maxW / w
             val ascii = ASCII_COUNTERPART[label]
             if (ascii != null) {
                 // 「、」「。」は、英字入力の「,」「.」と同じ位置に描く（切り替えたときに記号の位置がずれないように）。
                 // 「,」「.」をふつうに描いたときの形の中心に、「、」「。」の形の中心を合わせる
                 val baseline = r.centerY() - (textPaint.descent() + textPaint.ascent()) / 2
                 textPaint.getTextBounds(ascii, 0, ascii.length, asciiBounds)
-                val targetX = r.centerX() + asciiBounds.exactCenterX() - textPaint.measureText(ascii) / 2
+                val targetX = cx + asciiBounds.exactCenterX() - textPaint.measureText(ascii) / 2
                 val targetY = baseline + asciiBounds.exactCenterY()
                 textPaint.getTextBounds(label, 0, label.length, glyphBounds)
                 canvas.drawText(label, targetX - glyphBounds.exactCenterX() + textPaint.measureText(label) / 2,
@@ -181,35 +255,82 @@ class KeyboardView(
             } else if (label in GLYPH_CENTERED) {
                 // 「・」などはフォントの中で寄っているので、実際に描かれる形の中心をキーの中心に合わせる
                 textPaint.getTextBounds(label, 0, label.length, glyphBounds)
-                canvas.drawText(label, r.centerX() - glyphBounds.exactCenterX() + textPaint.measureText(label) / 2,
+                canvas.drawText(label, cx - glyphBounds.exactCenterX() + textPaint.measureText(label) / 2,
                     r.centerY() - glyphBounds.exactCenterY(), textPaint)
             } else {
                 val baseline = r.centerY() - (textPaint.descent() + textPaint.ascent()) / 2
-                canvas.drawText(label, r.centerX(), baseline, textPaint)
+                canvas.drawText(label, cx, baseline, textPaint)
             }
             drawHints(canvas, key, r)
         }
     }
 
-    /** 割り当てを一画面で見られるよう、上フリックの記号を左上、下を左下、左右を左右の端に小さく出す */
+    /**
+     * 割り当てを一画面で見られるよう、上フリックの記号を左上、下を左下、左右を左右の端に小さく出す。
+     * Shift 押下中にタップでそのまま入る上フリック記号は、強調色で描いて分かりやすくする。
+     */
     private fun drawHints(canvas: Canvas, key: Key, r: RectF) {
-        val up = flickSymbol(key, FlickDirection.UP)
-        val down = flickSymbol(key, FlickDirection.DOWN)
-        val x = r.left + keyGap + hintPaint.textSize * 0.8f
-        if (up != null) canvas.drawText(up, x, r.top + keyGap - hintPaint.ascent() + dp(1f), hintPaint)
-        if (down != null) canvas.drawText(down, x, r.bottom - keyGap - hintPaint.descent() - dp(1f), hintPaint)
-        // 左右のフリックは、キーの左右の端の真ん中に出す
-        val midY = r.centerY() - (hintPaint.descent() + hintPaint.ascent()) / 2
+        // 記号は、文字の枠（全角は左右に余白がある）ではなく、実際に描かれる形の端をキーの端から決まった距離に置く。
+        // 「~」と「＋」、「|」と「｜」で、端からの距離がそろう
+        val left = r.left + keyGap
+        val right = r.right - keyGap
+        val top = r.top + keyGap
+        val bottom = r.bottom - keyGap
+        // Shift を押しているときは、タップで入る記号（US 配列の Shift の記号）を強調する
+        val shiftMark = if (symbolShift) {
+            (key.action as? KeyAction.Text)?.c?.takeIf { !it.isLetter() }
+                ?.let { FlickMap.shiftSymbol(it) }?.let { FlickMap.resolveSymbol(it, mode == Mode.KANA) }
+        } else {
+            null
+        }
+        fun paintFor(s: String) = if (s == shiftMark) hintAccentPaint else hintPaint
+        val edge = dp(HINT_EDGE_DP)
+        flickSymbol(key, FlickDirection.UP)?.let { drawInk(canvas, it, paintFor(it), inkLeft = left + edge, inkTop = top + edge) }
+        flickSymbol(key, FlickDirection.DOWN)?.let { drawInk(canvas, it, paintFor(it), inkLeft = left + edge, inkBottom = bottom - edge) }
+        // 左右のフリックは、キーの左右の端の真ん中に出す。小さくして端に寄せ、真ん中の文字（ほかのキーと同じ大きさ）と離す
+        val sideEdge = dp(SIDE_HINT_EDGE_DP)
         flickSymbol(key, FlickDirection.RIGHT)?.let {
-            canvas.drawText(it, r.right - keyGap - hintPaint.textSize * 0.7f, midY, hintPaint)
+            drawInk(canvas, it, paintFor(it), scale = SIDE_HINT_SCALE, inkRight = right - sideEdge, inkCenterY = r.centerY())
         }
         flickSymbol(key, FlickDirection.LEFT)?.let {
-            canvas.drawText(it, r.left + keyGap + hintPaint.textSize * 0.7f, midY, hintPaint)
+            drawInk(canvas, it, paintFor(it), scale = SIDE_HINT_SCALE, inkLeft = left + sideEdge, inkCenterY = r.centerY())
         }
     }
 
-    private fun flickSymbol(key: Key, dir: FlickDirection): String? =
-        (key.action as? KeyAction.Text)?.let { flickMap.get(it.c, dir) }
+    /**
+     * s を、実際に描かれる形の端（左・右・上・下のどれか）や縦の中心を指定した位置に合わせて描く。
+     * p は中央揃え（[Paint.Align.CENTER]）であること
+     */
+    private fun drawInk(
+        canvas: Canvas, s: String, p: Paint, scale: Float = 1f,
+        inkLeft: Float? = null, inkRight: Float? = null,
+        inkTop: Float? = null, inkBottom: Float? = null, inkCenterY: Float? = null,
+    ) {
+        val size = p.textSize
+        p.textSize = size * scale
+        p.getTextBounds(s, 0, s.length, hintBounds)
+        val half = p.measureText(s) / 2
+        // 中央揃えでは、文字の始まりは x - half。形の左端はそこから hintBounds.left
+        val x = when {
+            inkLeft != null -> inkLeft - hintBounds.left + half
+            inkRight != null -> inkRight - hintBounds.right + half
+            else -> 0f
+        }
+        val y = when {
+            inkTop != null -> inkTop - hintBounds.top
+            inkBottom != null -> inkBottom - hintBounds.bottom
+            inkCenterY != null -> inkCenterY - (hintBounds.top + hintBounds.bottom) / 2f
+            else -> 0f
+        }
+        canvas.drawText(s, x, y, p)
+        p.textSize = size
+    }
+
+    /** モード（かな＝全角記号、英字＝半角記号）に合わせて表示・入力するフリック記号 */
+    private fun flickSymbol(key: Key, dir: FlickDirection): String? {
+        val raw = (key.action as? KeyAction.Text)?.let { flickMap.get(it.c, dir) } ?: return null
+        return FlickMap.resolveSymbol(raw, mode == Mode.KANA)
+    }
 
     /** 文字キーを押している間だけ、キーの上に吹き出しを出す */
     private fun updatePreview() {
@@ -220,7 +341,7 @@ class KeyboardView(
             return
         }
         val rect = keyRects.firstOrNull { it.first == t.key }?.second ?: return
-        val flicks = FlickDirection.entries.mapNotNull { d -> flickSymbol(t.key, d)?.let { d to it } }.toMap()
+        val flicks = if (t.retargeting) emptyMap() else FlickDirection.entries.mapNotNull { d -> flickSymbol(t.key, d)?.let { d to it } }.toMap()
         val main = t.dir?.let { flicks[it] } ?: labelOf(text)
         preview.show(rect, rowHeightPx, main, flicks, t.dir)
     }
@@ -237,6 +358,8 @@ class KeyboardView(
 
     private fun labelOf(a: KeyAction): String = when (a) {
         is KeyAction.Text -> when {
+            symbolShift && !a.c.isLetter() ->
+                FlickMap.resolveSymbol(FlickMap.shiftSymbol(a.c) ?: a.c.toString(), mode == Mode.KANA)
             mode == Mode.KANA && a.c == '-' -> "ー"
             mode == Mode.KANA && a.c == ',' -> "、"
             mode == Mode.KANA && a.c == '.' -> "。"
@@ -259,7 +382,7 @@ class KeyboardView(
             FlickDirection.UP -> "▲"
             FlickDirection.DOWN -> "▼"
         }
-        is KeyAction.CursorMove, KeyAction.ImePicker -> ""
+        is KeyAction.CursorMove, KeyAction.ImePicker, KeyAction.Emoji -> ""
     }
 
     private fun keyAt(x: Float, y: Float): Key? =
@@ -308,6 +431,15 @@ class KeyboardView(
                         if (arrowVertical(t, e.getX(p), e.getY(p)) != null && !t.consumed) stopRepeat()
                         continue
                     }
+                    if (updateRetarget(t, e.getX(p), e.getY(p), e.eventTime)) {
+                        watchRest(e.getPointerId(p), t, e.getX(p), e.getY(p))
+                        changed = true
+                        continue
+                    }
+                    if (t.retargeting) {
+                        watchRest(e.getPointerId(p), t, e.getX(p), e.getY(p))
+                        continue
+                    }
                     val dir = flickDirection(t, e.getX(p), e.getY(p), e.eventTime)
                     if (dir != t.dir) {
                         t.dir = dir
@@ -322,13 +454,26 @@ class KeyboardView(
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 val t = pressed.get(id)
                 pressed.remove(id)
+                if (id == anchorPointer) {
+                    handler.removeCallbacks(anchorRunnable)
+                    anchorPointer = -1
+                }
                 if (id == previewPointer) {
                     previewPointer = -1
                     preview.hide()
                 }
                 if (t?.key?.action == KeyAction.Space) handler.removeCallbacks(spaceLongPress)
                 if (t != null && !t.consumed) {
-                    val symbol = flickDirection(t, e.getX(i), e.getY(i), e.eventTime)?.let { flickSymbol(t.key, it) }
+                    val symbol = if (t.retargeting) null else flickDirection(t, e.getX(i), e.getY(i), e.eventTime)?.let { flickSymbol(t.key, it) }
+                    val shiftedSymbol = if (symbol == null && symbolShift) {
+                        (t.key.action as? KeyAction.Text)?.takeIf { !it.c.isLetter() }
+                            ?.let { FlickMap.shiftSymbol(it.c) }?.let { FlickMap.resolveSymbol(it, mode == Mode.KANA) }
+                    } else null
+                    lastTapAlternatives = if (!t.retargeting && symbol == null && shiftedSymbol == null) {
+                        neighborAlternatives(t.key, t.x0, t.y0)
+                    } else {
+                        emptyList()
+                    }
                     when {
                         t.key.action == KeyAction.Backspace -> stopRepeat()
                         t.key.action is KeyAction.Arrow -> {
@@ -336,6 +481,7 @@ class KeyboardView(
                             listener(arrowVertical(t, e.getX(i), e.getY(i))?.let { KeyAction.Arrow(it) } ?: t.key.action)
                         }
                         symbol != null -> listener(KeyAction.Symbol(symbol))
+                        shiftedSymbol != null -> listener(KeyAction.Symbol(shiftedSymbol))
                         else -> listener(t.key.action)
                     }
                 } else if (t?.key?.action is KeyAction.Arrow) {
@@ -345,6 +491,8 @@ class KeyboardView(
             }
             MotionEvent.ACTION_CANCEL -> {
                 pressed.clear()
+                handler.removeCallbacks(anchorRunnable)
+                anchorPointer = -1
                 previewPointer = -1
                 preview.hide()
                 stopRepeat()
@@ -390,6 +538,107 @@ class KeyboardView(
         return if (longEnough || clearlyLong) best else null
     }
 
+    /** 打ち直しの途中で指を止めている指 */
+    private var anchorPointer = -1
+    private val anchorRunnable = Runnable {
+        val t = pressed.get(anchorPointer) ?: return@Runnable
+        if (!t.retargeting) return@Runnable
+        // 記号のないキーでは、止めても何も変わらない
+        if (FlickDirection.entries.none { flickSymbol(t.key, it) != null }) return@Runnable
+        // 止めた位置を、そのキーを押し始めた位置にする。ここから動かせばそのキーのフリック
+        t.retargeting = false
+        t.anchored = true
+        t.x0 = t.restX
+        t.y0 = t.restY
+        t.downAt = SystemClock.uptimeMillis()
+        t.movedAt = 0L
+        t.dir = null
+        if (vibrate) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        updatePreview()
+        invalidate()
+    }
+
+    /** 打ち直しの途中で指が止まったかを見る。動いたら止めた位置を取り直し、待ち直す */
+    private fun watchRest(id: Int, t: Touch, x: Float, y: Float) {
+        if (!t.retargeting) return
+        if (anchorPointer == id && kotlin.math.hypot(x - t.restX, y - t.restY) < dp(ANCHOR_SLOP_DP)) return
+        t.restX = x
+        t.restY = y
+        anchorPointer = id
+        handler.removeCallbacks(anchorRunnable)
+        handler.postDelayed(anchorRunnable, ANCHOR_MS)
+    }
+
+    /**
+     * 英字キーをタップした位置から、周り8方向の英字キーを押したかもしれない候補を作る。
+     * 距離はキーの幅・高さで割って測る。押した位置が押したキーの中心に近いほど、隣のキーの重みを大きく（起きにくく）する。
+     * 境目を押したときは 3 前後、真ん中を押したときの上下左右は 7 前後（辞書の濁点の付け忘れと同じ尺度）
+     */
+    private fun neighborAlternatives(key: Key, x: Float, y: Float): List<KeyAlt> {
+        val c = (key.action as? KeyAction.Text)?.c ?: return emptyList()
+        if (c !in 'a'..'z') return emptyList()
+        val rect = keyRects.firstOrNull { it.first == key }?.second ?: return emptyList()
+        val w = rect.width().coerceAtLeast(1f)
+        val h = rect.height().coerceAtLeast(1f)
+        fun dist2(r: RectF): Float {
+            val dx = (x - r.centerX()) / w
+            val dy = (y - r.centerY()) / h
+            return dx * dx + dy * dy
+        }
+        val own = dist2(rect)
+        val out = ArrayList<KeyAlt>()
+        for ((k, r) in keyRects) {
+            val other = (k.action as? KeyAction.Text)?.c ?: continue
+            if (other !in 'a'..'z' || other == c) continue
+            // 周り8方向：中心どうしが横に1.6キー、縦に1.2段の範囲
+            if (kotlin.math.abs(r.centerX() - rect.centerX()) > w * 1.6f) continue
+            if (kotlin.math.abs(r.centerY() - rect.centerY()) > h * 1.2f) continue
+            val cost = (NEIGHBOR_BASE_COST + NEIGHBOR_DISTANCE_COST * (dist2(r) - own))
+                .coerceIn(NEIGHBOR_MIN_COST, NEIGHBOR_MAX_COST)
+            out += KeyAlt(other, cost)
+        }
+        return out
+    }
+
+    /**
+     * 指を滑らせての打ち直し。文字キー（英字・数字・そのまま打てる記号）どうしでだけ働く。
+     * 指が別の文字キーの上にあり、次のどれかなら、そのキーに打ち直す（離すとそのキーの文字が入る）:
+     * - 動かした向きに、押したキーの記号が割り当てられていない
+     * - 指を止めてから動かした（触れてから [RETARGET_DWELL_MS] 以上たって動き始めた）。押し間違いは吹き出しを見て気づくため
+     * - 記号のある向きでも、[retargetDistancePx] 以上動かした（設定で変えられる）
+     * 一度打ち直しになったら、離すまで指の下の文字キーを追いかける。キーが変わったことを振動で知らせる。
+     * 表示を変えたら true
+     */
+    private fun updateRetarget(t: Touch, x: Float, y: Float, now: Long): Boolean {
+        if (t.key.action !is KeyAction.Text) return false
+        val dx = x - t.x0
+        val dy = y - t.y0
+        val distance = kotlin.math.hypot(dx, dy)
+        if (t.movedAt == 0L) {
+            if (distance < dp(RETARGET_SLOP_DP)) return false
+            t.movedAt = now
+        }
+        val under = keyAt(x, y)?.takeIf { it.action is KeyAction.Text } ?: return false
+        if (under == t.key) return false
+        if (!t.retargeting) {
+            val dir = if (kotlin.math.abs(dx) >= kotlin.math.abs(dy)) {
+                if (dx < 0) FlickDirection.LEFT else FlickDirection.RIGHT
+            } else {
+                if (dy < 0) FlickDirection.UP else FlickDirection.DOWN
+            }
+            // 打ち直しの途中で止めたキーからは、止めて待つ判定を使わない（待ってからフリックしても記号になる）
+            val allowed = flickSymbol(t.key, dir) == null ||
+                (!t.anchored && t.movedAt - t.downAt >= RETARGET_DWELL_MS) ||
+                distance >= maxOf(retargetDistancePx, flickThresholdPx)
+            if (!allowed) return false
+            t.retargeting = true
+            t.dir = null
+        }
+        t.key = under
+        feedback(under)
+        return true
+    }
+
     /** 空白キーを左右になぞると、一定距離ごとにカーソルを1文字動かす。少しでも動いたら空白は入れない */
     private fun moveCursorBySpace(t: Touch, x: Float, y: Float) {
         if (!spaceCursor) return
@@ -404,8 +653,12 @@ class KeyboardView(
         while (x - t.cursorX >= step) { t.cursorX += step; moved++ }
         while (t.cursorX - x >= step) { t.cursorX -= step; moved-- }
         if (moved != 0) {
-            listener(KeyAction.CursorMove(moved))
-            if (vibrate) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            // 動かす前に確かめる（動かしたあとでは、端にいたのかが分からない）
+            val first = !t.cursorMoved
+            t.cursorMoved = true
+            val canMove = canMoveCursor(moved, first)
+            listener(KeyAction.CursorMove(moved, first))
+            if (vibrate && canMove) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         }
     }
 
@@ -466,13 +719,30 @@ class KeyboardView(
         private val GLYPH_CENTERED = setOf("、", "。", "，", "．", "・")
         /** 英字入力で同じキーに出る記号。かな入力ではこの記号と同じ位置に描く */
         private val ASCII_COUNTERPART = mapOf("、" to ",", "，" to ",", "。" to ".", "．" to ".")
-        /** 改行キーの表記が「改行」（送信・検索などではない）なら、矢印で描く */
-        private const val RETURN_LABEL = "改行"
         private const val REPEAT_START_MS = 400L
         private const val REPEAT_INTERVAL_MS = 50L
         private const val SPACE_LONG_PRESS_MS = 500L
         /** この倍率以上動かしたら、触れてからの時間に関係なくフリックにする */
         private const val LONG_FLICK_RATIO = 1.5f
+        /** これより小さい指の動きでは打ち直しにしない（キーの境目を押したときの揺れ） */
+        private const val RETARGET_SLOP_DP = 10f
+        /** 隣のキーの打ち間違いの重み（[neighborAlternatives]） */
+        private const val NEIGHBOR_BASE_COST = 3f
+        private const val NEIGHBOR_DISTANCE_COST = 4f
+        private const val NEIGHBOR_MIN_COST = 2.5f
+        private const val NEIGHBOR_MAX_COST = 9f
+        /** 触れてからこれ以上止めてから動かしたら、記号のある向きでも打ち直し */
+        private const val RETARGET_DWELL_MS = 250L
+        /** 打ち直しの途中で、この時間指を止めたら、そのキーの記号をフリックで打てるようにする */
+        private const val ANCHOR_MS = 350L
+        /** 指を止めたとみなす揺れの範囲 */
+        private const val ANCHOR_SLOP_DP = 6f
         private const val CURSOR_STEP_DP = 12f
+        /** 左右のフリックの記号の大きさ（上下の記号に対する倍率） */
+        private const val SIDE_HINT_SCALE = 0.72f
+        /** 上下のフリックの記号の形の端と、キーの左端・上端・下端との距離（dp） */
+        private const val HINT_EDGE_DP = 3.5f
+        /** 左右のフリックの記号の形の端と、キーの左右の端との距離（dp） */
+        private const val SIDE_HINT_EDGE_DP = 1.5f
     }
 }
