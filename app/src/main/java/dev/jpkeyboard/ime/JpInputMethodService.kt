@@ -154,6 +154,8 @@ class JpInputMethodService : InputMethodService() {
     private var lastKeyTyped = false
     /** 文節の候補を、前後の文脈つきで並べ直してもらった（頼んだ）文節の読み。同じ文節で2回頼まない */
     private var liveRankedFor: String? = null
+    /** [liveRankedFor] の読みについて、並べ直してもらった候補の並び。次の変換結果が届いても、この順を保つ */
+    private var liveRanked: List<String> = emptyList()
     /** 打ちかけの「n」を「ん」として変換した結果の、反映を待たせているもの。なければ null */
     private var heldFinalN: Runnable? = null
     /** 候補バーに出している候補が対応している読み。打鍵で読みが変わったら古い候補を使わない */
@@ -167,6 +169,17 @@ class JpInputMethodService : InputMethodService() {
      * 入力欄で入力中の文字の途中をタップするか、入力中に左右の矢印を押すと決まる
      */
     private var rangeEnd: Int? = null
+        set(value) {
+            // 範囲が変わったら、前の範囲で選んでいた候補は使えない
+            if (field != value) rangeChoice = null
+            field = value
+        }
+    /**
+     * 範囲を決めているときに、空白で選んでいる候補。null なら、まだ選んでいない（範囲はかなのまま見せている）。
+     * 選んでいる間は、範囲の部分をこの候補で見せ、改行でこの候補を確定する
+     */
+    private var rangeChoice: String? = null
+    private var rangeChoiceIndex = 0
     /** 入力中の文字が入力欄のどこから始まるか。入力欄から知らされるまでは -1 */
     private var composingStart = -1
     /** この時刻までに届くカーソルの知らせは、自分で動かしたぶんとみなして範囲に反映しない */
@@ -468,7 +481,8 @@ class JpInputMethodService : InputMethodService() {
         // 入力中の文字の途中にカーソルが来たら、先頭からそこまでを変換する範囲にする。
         // 自分で書き換えた直後の知らせと、書き換える前の長さのままの古い知らせは使わない
         // ライブ表示中は、漢字の位置をかなの位置に対応付けられないので範囲選択に使わない
-        val liveShown = showsConvertedText()
+        // 範囲の候補を選んでいる間も、見せているのは変換した文字なので、位置をかなに対応付けられない
+        val liveShown = showsConvertedText() || rangeChoice != null
         if (!liveShown && formPreview == null && SystemClock.uptimeMillis() >= ownSelectionUntil && end - start == length) {
             setRange(newSelEnd - start)
         }
@@ -515,6 +529,7 @@ class JpInputMethodService : InputMethodService() {
         liveTail = null
         liveTailReading = ""
         liveRankedFor = null
+        liveRanked = emptyList()
     }
 
     /**
@@ -568,7 +583,6 @@ class JpInputMethodService : InputMethodService() {
         liveIndex = 0
         liveSurface = candidates[0]
         liveManualSelection = false
-        liveRankedFor = null
         if (selectFirstPending) {
             // スペースの初回。候補が届いたら1位を明示的に選ぶ
             selectFirstPending = false
@@ -809,6 +823,8 @@ class JpInputMethodService : InputMethodService() {
                         resumeLiveDisplay()
                     !composer.isEmpty && prefs.liveConversion && activeRange() == null ->
                         if (!liveManualSelection) beginLiveSelection() else nextLiveCandidate()
+                    // 範囲を決めているときも、空白は候補を選ぶだけ（1回目で1番目、押すたびに次へ）。確定は改行
+                    !composer.isEmpty && activeRange() != null -> nextRangeCandidate()
                     !composer.isEmpty -> commitConversion(candidateFor(targetReading()) ?: targetReading())
                     kb.mode == KeyboardView.Mode.KANA && prefs.fullWidthSpace -> commitText("\u3000")
                     else -> commitText(" ")
@@ -893,8 +909,9 @@ class JpInputMethodService : InputMethodService() {
                     }
                 } else if (activeRange() != null) {
                     // 範囲を決めているときは、範囲の候補だけを確定し、残りは入力中のまま続ける。
-                    // flushText() は残りの読みまで含むので、ここで渡すと残りが2重に入る
-                    commitConversion(candidateFor(targetReading()) ?: targetReading())
+                    // flushText() は残りの読みまで含むので、ここで渡すと残りが2重に入る。
+                    // 空白で候補を選んでいれば、その候補で確定する
+                    commitConversion(rangeChoice ?: candidateFor(targetReading()) ?: targetReading())
                 } else {
                     commitConversion(flushText())
                 }
@@ -1292,6 +1309,8 @@ class JpInputMethodService : InputMethodService() {
         val range = activeRange()
         return when {
             form != null -> if (range == null) form else form + composer.display.substring(range)
+            // 範囲の候補を選んでいる間は、範囲の部分をその候補で見せる
+            range != null && rangeChoice != null -> rangeChoice + composer.display.substring(range)
             // 範囲を決めているとき・ライブ変換でないときは、liveDisplay がかなのまま（composer.display）を返す
             else -> liveDisplay()
         }
@@ -1404,7 +1423,7 @@ class JpInputMethodService : InputMethodService() {
         if (liveCandidates.isNotEmpty() && liveKana().startsWith(liveReading)) {
             liveIndex = 0
             selectLiveIndex()
-            rankLiveClause()
+            rankShownCandidates()
             return
         }
         selectFirstPending = true
@@ -1412,28 +1431,72 @@ class JpInputMethodService : InputMethodService() {
     }
 
     /**
-     * 文節を選び始めたら、2番目以降の候補を、前後の文脈つきで確かめ役に並べ直してもらう。
+     * いま出している候補の2番目以降を、前後の文脈つきで確かめ役に並べ直してもらう。先頭（表示していた表記）は動かさない。
+     * 候補を選び始めたときと、変換一覧を開いたときに呼ぶ。
+     *
      * 文節の候補は辞書だけで作るので、辞書の順のままだと、文脈に合う語（「隣の客はよく｜かき」の「柿」）が
-     * 下のほうに埋もれて、空白を何度も押さないと届かない。先頭（表示していた表記）は動かさない
+     * 下のほうに埋もれて、空白を何度も押さないと届かない。
+     * 読み全体の候補を出しているとき（文節に分かれていない短い読み）は、辞書の候補も足して並べてもらう
+     * （「隣の客はよく」と確定したあとに「かき」とだけ打ったとき、「柿」は足さないと候補に入らない）
      */
-    private fun rankLiveClause() {
-        val reading = liveReading
-        val list = liveCandidates
-        if (!liveManualSelection || reading.isEmpty() || liveRankedFor == reading || list.size < 3) return
-        // 文全体を選んでいるときは、もう確かめ役の順で並んでいる
-        if (reading.length >= liveKana().length) return
+    private fun rankShownCandidates() {
+        val reading = candidateReading
+        val list = currentCandidates
+        val ranged = activeRange() != null
+        if ((!prefs.liveConversion && !ranged) || reading.isEmpty() || list.isEmpty()) return
+        if (liveRankedFor == reading || !composer.reading.startsWith(reading)) return
+        // 範囲を決めているときの候補も、その範囲の読み全体に対するもの（モデルの結果＋辞書）
+        val whole = ranged || reading.length >= liveKana().length
+        if (!whole && list.size < 3) return
         liveRankedFor = reading
+        // 結果が届くまでは、前の読みで並べ直した順を使わない
+        liveRanked = emptyList()
         val (left, right) = conversionContext()
-        // 文節の後ろの文字：文全体の変換のうち、この文節より後ろの部分（分かっていれば）と、入力欄のカーソルの後ろ
-        val after = liveTail.orEmpty() + right
-        engine.rankClause(reading, left, after, list.drop(1)) { ranked ->
-            if (!liveManualSelection || liveReading != reading || liveCandidates != list) return@rankClause
-            val selected = list.getOrNull(liveIndex)
-            liveCandidates = listOf(list[0]) + ranked
-            liveIndex = liveCandidates.indexOf(selected).coerceAtLeast(0)
-            Log.d(LOG_CONTEXT, "clause ranked n=${ranked.size} selected=$liveIndex")
-            showCandidates(liveCandidates, reranked = true, selected = liveIndex)
+        // 読みの後ろの文字：文全体の変換のうち、この文節より後ろの部分（分かっていれば）と、入力欄のカーソルの後ろ
+        val after = if (whole) right else liveTail.orEmpty() + right
+        engine.rankCandidates(reading, left, after, list.drop(1), addDictionary = whole) { ranked ->
+            if (candidateReading != reading || currentCandidates != list) return@rankCandidates
+            val next = listOf(list[0]) + ranked
+            liveRanked = next
+            // 選んでいる候補は、並べ直したあとも同じものを選んだままにする
+            if (liveManualSelection && liveReading == reading && liveCandidates == list) {
+                val selected = list.getOrNull(liveIndex)
+                liveCandidates = next
+                liveIndex = next.indexOf(selected).coerceAtLeast(0)
+            }
+            // 範囲の候補を選んでいれば、同じ候補を選んだままにする
+            rangeChoice?.let { rangeChoiceIndex = next.indexOf(it).coerceAtLeast(0) }
+            val selected = when {
+                rangeChoice != null -> rangeChoiceIndex
+                liveManualSelection && liveReading == reading -> liveIndex
+                else -> CandidateBar.NO_SELECTION
+            }
+            Log.d(LOG_CONTEXT, "candidates ranked n=${next.size} added=${next.size - list.size} whole=$whole")
+            showCandidates(next, reranked = true, selected = selected)
         }
+    }
+
+    /**
+     * 範囲を決めているときの空白：範囲の候補を選ぶ。1回目で1番目、押すたびに次の候補。
+     * 範囲の部分を選んだ候補で見せ、改行でその候補を確定する（残りは入力中のまま続ける）
+     */
+    private fun nextRangeCandidate() {
+        val reading = targetReading()
+        val list = currentCandidates
+        if (candidateReading != reading || list.isEmpty()) {
+            // 範囲を変えた直後で、まだ候補が届いていない
+            Log.d(LOG_CONTEXT, "range space: no candidates yet")
+            requestCandidates()
+            return
+        }
+        rangeChoiceIndex = if (rangeChoice == null) 0 else (rangeChoiceIndex + 1) % list.size
+        rangeChoice = list[rangeChoiceIndex]
+        Log.d(LOG_CONTEXT, "range space index=$rangeChoiceIndex of ${list.size} range=${reading.length}")
+        candidateBar?.setSelected(rangeChoiceIndex)
+        updatePanel()
+        updateComposingText()
+        // 2番目以降を、前後の文脈つきで並べ直してもらう
+        rankShownCandidates()
     }
 
     /** スペースで次の候補へ。候補が少なければ変換一覧を開いて候補を増やす */
@@ -1451,6 +1514,7 @@ class JpInputMethodService : InputMethodService() {
                 liveReading = liveKana()
                 liveTail = null
                 liveIndex = currentCandidates.indexOf(liveSurface).coerceAtLeast(0)
+                rankShownCandidates()
             } else {
                 // まだ文節候補がない。読みは候補バーに薄く出ているので、空の一覧は開かない
                 if (currentCandidates.isEmpty()) return
@@ -1701,12 +1765,14 @@ class JpInputMethodService : InputMethodService() {
             ic.setComposingText(text, 1)
             return
         }
-        val text = SpannableString(composer.display)
+        // 範囲の候補を選んでいれば、範囲の部分をその候補で見せる。色を付けるのは範囲（候補）の部分
+        val text = SpannableString(shownComposingText())
+        val focus = (rangeChoice?.length ?: range).coerceAtMost(text.length)
         text.setSpan(UnderlineSpan(), 0, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        text.setSpan(BackgroundColorSpan(RANGE_COLOR), 0, range, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        text.setSpan(BackgroundColorSpan(RANGE_COLOR), 0, focus, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         ic.beginBatchEdit()
         ic.setComposingText(text, 1)
-        if (composingStart >= 0) ic.setSelection(composingStart + range, composingStart + range)
+        if (composingStart >= 0) ic.setSelection(composingStart + focus, composingStart + focus)
         ic.endBatchEdit()
     }
 
@@ -1808,6 +1874,11 @@ class JpInputMethodService : InputMethodService() {
             )
             val candidates = when {
                 livePrefix.isNotEmpty() -> livePrefix
+                // 読み全体の候補を選んでいる最中は、選んでいる並び（文脈つきで並べ直して、辞書の候補を足したもの）を保つ
+                live && liveManualSelection && liveReading == result.reading && liveCandidates.isNotEmpty() -> {
+                    liveCandidates = liveCandidates + withReading(fullCandidates, result.reading).filter { it !in liveCandidates }
+                    liveCandidates
+                }
                 // 文節がまだ決まらないときも、変換候補は出す（出さないと変換できない）。
                 // 文節が決まったら、上の livePrefix に切り替える
                 else -> withReading(fullCandidates, result.reading)
@@ -1831,12 +1902,27 @@ class JpInputMethodService : InputMethodService() {
                 live && livePrefix.isNotEmpty() -> if (keepPrevious) liveReading else prefixReading
                 else -> result.reading
             }
+            // 同じ読みの候補を、前に文脈つきで並べ直してあれば、その順を保つ（届くたびに辞書の順へ戻さない）
+            val ranked = liveRanked.takeIf { liveRankedFor == candidateReading }.orEmpty()
+            val shown = LiveText.mergeRanked(candidates, ranked)
+            if (ranked.isNotEmpty() && liveReading == candidateReading && liveCandidates.isNotEmpty()) {
+                val selectedText = if (liveManualSelection) liveCandidates.getOrNull(liveIndex) else null
+                liveCandidates = shown
+                liveIndex = selectedText?.let { shown.indexOf(it) }?.coerceAtLeast(0) ?: 0
+                liveSurface = shown[liveIndex]
+            }
             // 選んでいる候補の枠は、スペースなどで候補を選び始めてから出す
-            val selected = if (live && !liveManualSelection) CandidateBar.NO_SELECTION else liveIndex
-            showCandidates(candidates, result.reranked, selected = selected, hint = hint)
+            // 範囲の候補を選んでいる途中に結果が届いたら（下書きのあとの確かめ直しなど）、同じ候補を選んだままにする
+            rangeChoice?.let { rangeChoiceIndex = shown.indexOf(it).coerceAtLeast(0) }
+            val selected = when {
+                rangeChoice != null && activeRange() != null -> rangeChoiceIndex
+                live && !liveManualSelection -> CandidateBar.NO_SELECTION
+                else -> liveIndex
+            }
+            showCandidates(shown, result.reranked, selected = selected, hint = hint)
             updateComposingText()
             // 空白を押してから候補が届いた場合も、選び始めた文節の候補を並べ直してもらう
-            if (live && liveManualSelection) rankLiveClause()
+            if (live && (liveManualSelection || expanded)) rankShownCandidates()
             // 入力中の読みが長くなっていたら、先頭の文節を確定して、変換する範囲を短く保つ
             if (live) autoCommitHead()
         }

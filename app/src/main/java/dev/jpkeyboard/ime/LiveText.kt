@@ -89,6 +89,17 @@ object LiveText {
     }
 
     /**
+     * 文脈つきで並べ直した順（ranked）を保ったまま、新しく届いた候補（candidates）を反映する。
+     * 先頭は必ず新しい候補の先頭（いま表示している表記）。並べ直しのときに足した候補（辞書から足したもの）は残し、
+     * 新しく増えた候補は後ろに足す
+     */
+    fun mergeRanked(candidates: List<String>, ranked: List<String>): List<String> {
+        if (candidates.isEmpty() || ranked.isEmpty()) return candidates
+        val first = candidates[0]
+        return (listOf(first) + ranked + candidates).distinct()
+    }
+
+    /**
      * 表示のうち、いま確定対象にしている最初の文節の長さ。
      * 仮表示はモデル出力なので辞書候補と表記が違うことがあるため、仮表示のときは文節の文字数で強調する。
      */

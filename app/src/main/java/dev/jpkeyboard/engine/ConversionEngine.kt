@@ -316,27 +316,50 @@ class ConversionEngine(private val context: Context) {
     }
 
     /**
-     * 文節の候補を、前後の文脈つきで確かめ役（small）に並べ直させる。結果は onResult に、よい順で届く。
+     * 候補を、前後の文脈つきで確かめ役（small）に並べ直させる。結果は onResult に、よい順で届く。
      *
      * 文節の候補は辞書だけで作るので、辞書の順（語の出やすさ）のままだと、文脈に合う語が下のほうに埋もれる
      * （「隣の客はよく｜かき｜食う客だ」で「柿」は辞書の14番目。並べ直すと4番目。「はしを｜渡る」なら「橋を」が1番目）。
-     * 1回 20〜40ms（Mac）かかるので、打っている間は呼ばず、文節を選び始めたときにだけ呼ぶ。
+     * 1回 20〜40ms（Mac）かかるので、打っている間は呼ばず、候補を選び始めたとき・変換一覧を開いたときにだけ呼ぶ。
      * 新しい変換の要求が来たら打ち切られ、結果は届かない
      *
-     * @param left 文節の前の文字、right 文節の後ろの文字（文全体の変換のうち、この文節より後ろの部分など）
+     * @param left 読みの前の文字、right 読みの後ろの文字（文全体の変換のうち、この文節より後ろの部分など）
+     * @param addDictionary 辞書の候補も足して並べる（読み全体を選んでいるとき）。確かめ直しのときは辞書の上位3件しか
+     *   確かめ役に見せておらず、残りは「辞書の1位から点数が近いもの」だけを後ろに並べている。その決め方だと、
+     *   辞書の点数は低いが文脈には合う語（「隣の客はよく」のあとの「かき」→「柿」）が候補に入らない。
+     *   足した候補のうち、確かめ役の点数がいちばんよい候補から [RANK_ADD_MARGIN] より低いもの（崩れた候補）は出さない
      */
-    fun rankClause(reading: String, left: String, right: String, candidates: List<String>, onResult: (List<String>) -> Unit) {
-        if (candidates.size < 2) return
+    fun rankCandidates(
+        reading: String, left: String, right: String, candidates: List<String>, addDictionary: Boolean,
+        onResult: (List<String>) -> Unit,
+    ) {
+        if (candidates.isEmpty() || (candidates.size < 2 && !addDictionary)) return
         val id = latest.get()
         worker.execute {
             if (latest.get() != id) return@execute
             val scorer = handles[config.verifier ?: return@execute] ?: return@execute
-            // 1回の推論でまとめて採点できる数まで
-            val head = candidates.take(SEQ_MAX)
+            val dict = dictionary
+            val extra = if (addDictionary && dict != 0L && useDictionary && hasSystemDictionary) {
+                NativeConverter.dictConvert(dict, reading, DICTIONARY_LISTED, null)?.filter { it !in candidates }.orEmpty()
+            } else {
+                emptyList()
+            }
+            // 1回の推論でまとめて採点できるのは SEQ_MAX 個まで。何回かに分けて採点する
+            val pool = (candidates + extra).take(RANK_MAX)
+            val scores = FloatArray(pool.size)
             val t0 = SystemClock.elapsedRealtime()
-            val scores = NativeConverter.score(scorer, "", left, right, reading, head.toTypedArray()) ?: return@execute
-            val ranked = head.indices.sortedByDescending { scores[it] }.map { head[it] } + candidates.drop(SEQ_MAX)
-            Log.d(TAG, "clause rank ${SystemClock.elapsedRealtime() - t0}ms n=${head.size} len=${reading.length} ctx=${left.length} right=${right.length}")
+            for (start in pool.indices step SEQ_MAX) {
+                val chunk = pool.subList(start, minOf(start + SEQ_MAX, pool.size))
+                val part = NativeConverter.score(scorer, "", left, right, reading, chunk.toTypedArray()) ?: return@execute
+                part.copyInto(scores, start)
+            }
+            val best = scores.max()
+            val original = candidates.toHashSet()
+            val ranked = pool.indices
+                .filter { pool[it] in original || scores[it] >= best - RANK_ADD_MARGIN }
+                .sortedByDescending { scores[it] }
+                .map { pool[it] } + candidates.drop(RANK_MAX)
+            Log.d(TAG, "rank ${SystemClock.elapsedRealtime() - t0}ms n=${pool.size} added=${ranked.size - candidates.size} len=${reading.length} ctx=${left.length} right=${right.length}")
             main.post { if (latest.get() == id) onResult(ranked) }
         }
     }
@@ -528,10 +551,11 @@ class ConversionEngine(private val context: Context) {
         /** 変換一覧を開いているときの枝分かれの数 */
         const val BRANCHES_EXPANDED = 12
         /**
-         * ライブ変換の最初の文節に出す、辞書の候補の数。選び始めたときに確かめ役でまとめて並べ直せる数（[SEQ_MAX]）にする。
-         * 12 だと、「かき」の「柿」（辞書の14番目）のような語が候補に入らなかった
+         * ライブ変換の最初の文節に出す、辞書の候補の数。12 だと、「かき」の「柿」（辞書の14番目）のような語が
+         * 候補に入らなかった。選び始めたときに確かめ役が文脈つきで並べ直す（[rankCandidates]）ので、数を増やしても
+         * 上のほうに文脈に合わない語が並ぶことはない
          */
-        private const val CLAUSE_CANDIDATES = 16
+        private const val CLAUSE_CANDIDATES = 24
         /** 文節に当たる部分を求める、文全体の候補の数（上位から） */
         private const val CLAUSE_MODEL_CANDIDATES = 6
         const val MAX_CANDIDATES = 16
@@ -548,7 +572,7 @@ class ConversionEngine(private val context: Context) {
         /** 辞書優先のとき、補助として足すモデル候補の数 */
         private const val DICTIONARY_FIRST_MODEL = 4
         /** 候補の後ろに並べる辞書の候補の数の上限と、辞書の1位から許す点数の差 */
-        private const val DICTIONARY_LISTED = 24
+        private const val DICTIONARY_LISTED = 32
         private const val DICTIONARY_LISTED_MARGIN = 8f
         /**
          * 候補を並べるときの辞書の点数の重み。AJIMEE-Bench で 0.02〜0.2 のどれでも1位の正解が増え、
@@ -596,5 +620,13 @@ class ConversionEngine(private val context: Context) {
         private const val DRAFT_FROM_DICTIONARY = true
         /** 先頭の候補との対数確率の差がこれより大きい候補は捨てる */
         const val DROP_MARGIN = 10f
+        /**
+         * [rankCandidates] で辞書から足す候補に許す、いちばんよい候補との点数（対数確率）の差。
+         * 「隣の客はよく」のあとの「かき」で、「柿」は差 2.6（文脈なしで 3.7）。10 まで許すと「家き」「か気」のような
+         * 崩れた候補（差 6.5 以上）が入る
+         */
+        private const val RANK_ADD_MARGIN = 6f
+        /** [rankCandidates] で採点する候補の数の上限（推論3回ぶん） */
+        private const val RANK_MAX = 3 * SEQ_MAX
     }
 }

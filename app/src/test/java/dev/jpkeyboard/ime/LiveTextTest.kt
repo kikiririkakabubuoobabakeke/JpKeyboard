@@ -196,4 +196,25 @@ class LiveTextTest {
         // 文節が読み全体なら、残りはない
         assertNull(LiveText.tailAfterClause(listOf("今日は"), "きょうは", mapOf("今日は" to "今日は"), "きょうは"))
     }
+    @Test fun mergeKeepsTheRankedOrderAndAddedCandidates() {
+        // 並べ直したとき「柿」を辞書から足した。次の結果（辞書の順）が届いても、並べ直した順と「柿」を保つ
+        val ranked = listOf("書き", "牡蠣", "柿", "下記")
+        assertEquals(
+            listOf("書き", "牡蠣", "柿", "下記", "夏季"),
+            LiveText.mergeRanked(listOf("書き", "下記", "夏季", "牡蠣"), ranked),
+        )
+    }
+
+    @Test fun mergePutsTheNewlyShownCandidateFirst() {
+        // 表示している表記が変わったら、先頭はいまの表記にする
+        assertEquals(
+            listOf("牡蠣", "書き", "柿", "下記"),
+            LiveText.mergeRanked(listOf("牡蠣", "書き", "下記"), listOf("書き", "牡蠣", "柿", "下記")),
+        )
+    }
+
+    @Test fun mergeWithoutRankingReturnsCandidates() {
+        assertEquals(listOf("書き", "下記"), LiveText.mergeRanked(listOf("書き", "下記"), emptyList()))
+        assertEquals(emptyList<String>(), LiveText.mergeRanked(emptyList(), listOf("書き")))
+    }
 }
