@@ -1829,8 +1829,12 @@ class JpInputMethodService : InputMethodService() {
             // 文節の候補の先頭は、文全体の変換（仮表示）のうちこの文節に当たる部分にする。辞書だけの候補はその後ろ。
             // 読みで出す記号（「みぎ」→「→」）も混ぜる
             val prefixCandidates = result.clause?.let { clause ->
-                SymbolReadings.mixIn(
-                    LiveText.clauseCandidates(result.candidates, result.reading, clause.modelSurfaces, clause.candidates),
+                // 文節の読みのカタカナも、候補になければ最後に足す
+                LiveText.withKatakana(
+                    SymbolReadings.mixIn(
+                        LiveText.clauseCandidates(result.candidates, result.reading, clause.modelSurfaces, clause.candidates),
+                        prefixReading,
+                    ),
                     prefixReading,
                 )
             }.orEmpty()
@@ -2070,9 +2074,9 @@ class JpInputMethodService : InputMethodService() {
         updatePanel()
     }
 
-    /** 読みそのものが候補になければ最後に足す */
+    /** 読みそのもの（ひらがな）と、そのカタカナが候補になければ最後に足す */
     private fun withReading(candidates: List<String>, reading: String): List<String> =
-        if (reading in candidates) candidates else candidates + reading
+        LiveText.withKatakana(if (reading in candidates) candidates else candidates + reading, reading)
 
     private fun performEnter() {
         // エージェントパネルの入力欄に打っているときの Enter は「実行」

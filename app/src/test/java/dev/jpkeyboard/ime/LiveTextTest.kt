@@ -217,4 +217,21 @@ class LiveTextTest {
         assertEquals(listOf("書き", "下記"), LiveText.mergeRanked(listOf("書き", "下記"), emptyList()))
         assertEquals(emptyList<String>(), LiveText.mergeRanked(emptyList(), listOf("書き")))
     }
+
+    @Test fun katakanaIsAddedWhenMissing() {
+        // 候補にカタカナがなければ、読みをそのままカタカナにしたものを最後に足す
+        assertEquals(listOf("書き", "牡蠣", "かき", "カキ"), LiveText.withKatakana(listOf("書き", "牡蠣", "かき"), "かき"))
+        assertEquals(listOf("コンニチハ"), LiveText.withKatakana(emptyList(), "こんにちは"))
+    }
+
+    @Test fun katakanaIsNotDuplicated() {
+        // すでに候補にあれば、位置を変えずそのまま
+        assertEquals(listOf("柿", "カキ", "書き"), LiveText.withKatakana(listOf("柿", "カキ", "書き"), "かき"))
+    }
+
+    @Test fun katakanaIsNotAddedWithoutHiragana() {
+        // カタカナにしても変わらない読み（英字・記号だけ）には足さない
+        assertEquals(listOf("Mac"), LiveText.withKatakana(listOf("Mac"), "Mac"))
+        assertEquals(listOf("。"), LiveText.withKatakana(listOf("。"), "。"))
+    }
 }

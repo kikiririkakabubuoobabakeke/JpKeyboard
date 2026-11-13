@@ -1,5 +1,6 @@
 package dev.jpkeyboard.ime
 
+import dev.jpkeyboard.input.CharForms
 import dev.jpkeyboard.input.TrailingMarks
 
 /**
@@ -97,6 +98,16 @@ object LiveText {
         if (candidates.isEmpty() || ranked.isEmpty()) return candidates
         val first = candidates[0]
         return (listOf(first) + ranked + candidates).distinct()
+    }
+
+    /**
+     * 読みをそのままカタカナにしたものを、候補になければ最後に足す。
+     * 辞書にもモデルの結果にもないカタカナ語でも、候補から必ず選べるようにする。
+     * 読みにひらがながなければ（カタカナにしても変わらなければ）足さない
+     */
+    fun withKatakana(candidates: List<String>, reading: String): List<String> {
+        val katakana = CharForms.toKatakana(reading)
+        return if (katakana == reading || katakana in candidates) candidates else candidates + katakana
     }
 
     /**
