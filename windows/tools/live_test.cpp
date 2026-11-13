@@ -3,7 +3,8 @@
 //   jpkbd_live_test <models_dir> "<キー列>"
 //
 // キー列：英字・記号はそのまま、{sp} スペース、{en} Enter、{bs} Backspace、{esc} Esc、{up} {dn} 上下、
-// {1}〜{9} 候補の番号、{f7} {f10} などファンクションキー。結果は1キーごとに1行出す。
+// {1}〜{9} 候補の番号、{f7} {f10} などファンクションキー、{wait} 指を止める（待たせている結果を反映する）。
+// 結果は1キーごとに1行出す。
 #include <cstdio>
 #include <optional>
 #include <string>
@@ -40,7 +41,9 @@ int main(int argc, char **argv) {
         committed += v.commit;
         std::string cands;
         if (v.candidates_visible) {
-            for (size_t i = 0; i < v.candidates.size() && i < 9; ++i) {
+            // 選んでいる候補のあるページ（9個ずつ）を出す
+            const size_t page = v.selected > 0 ? static_cast<size_t>(v.selected) / 9 * 9 : 0;
+            for (size_t i = page; i < v.candidates.size() && i < page + 9; ++i) {
                 cands += (static_cast<int>(i) == v.selected ? " [" : " ") + to_utf8(v.candidates[i]) +
                          (static_cast<int>(i) == v.selected ? "]" : "");
             }
@@ -48,7 +51,7 @@ int main(int argc, char **argv) {
         std::printf("%-6s commit=%s | %s%s%s\n", key.c_str(), to_utf8(committed).c_str(),
                     to_utf8(v.composition.substr(0, v.focus_length)).c_str(), v.focus_length ? "|" : "",
                     to_utf8(v.composition.substr(v.focus_length)).c_str());
-        if (!cands.empty()) std::printf("       候補:%s\n", cands.c_str());
+        if (!cands.empty()) std::printf("       候補(%zu):%s\n", v.candidates.size(), cands.c_str());
     };
 
     const std::string keys = argv[2];
@@ -63,6 +66,7 @@ int main(int argc, char **argv) {
             else if (k == "esc") session.escape();
             else if (k == "up") session.up();
             else if (k == "dn") session.down();
+            else if (k == "wait") session.apply_held();
             else if (k[0] == 'f') session.function_key(std::stoi(k.substr(1)));
             else session.select_number(std::stoi(k));
             show("{" + k + "}");

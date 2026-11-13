@@ -1,9 +1,12 @@
 // 変換サーバーの中身。Android 版の ConversionEngine と同じ流れで、確かめ直したあとの最終結果だけを返す。
 //
 // 1. 辞書だけで変換した候補を求める（下書きにも、候補の後ろに並べるのにも使う）
-// 2. xsmall が下書きを書く
-// 3. small が下書きを確かめて直す（辞書の候補も見せる）。打ち間違いを直した読みでも変換する
-// 4. clause_of があれば、最初の文節（辞書で見た切れ目まで）とその辞書の候補も求める
+// 2. 辞書の候補を下書きにする（辞書がないときだけ、xsmall が下書きを書く）
+// 3. small が下書きを確かめ、食い違った位置から xsmall が書き直す
+// 4. clause_of があれば、最初の文節とその候補も求める。切れ目は、表示する変換結果（1位）を辞書の語の並びとして
+//    読んで決め、候補の先頭は、その変換結果のうち文節に当たる部分にする
+//
+// 要求に rank が入っていれば、変換はせず、その候補を前後の文脈つきで small に並べ直させる。
 //
 // Windows に依存しないので、PC（Mac など）でもそのまま試せる。
 #pragma once
@@ -36,6 +39,10 @@ public:
 
 private:
     std::vector<std::wstring> dict_convert(const std::wstring &reading, int max, std::vector<float> *scores);
+    // ライブ変換の最初の文節を result に入れる。kept は確かめ直した候補（よい順）
+    void live_clause(const ConvertRequest &request, const std::vector<std::wstring> &kept, ConvertResult &result);
+    // 候補を、前後の文脈つきで small に並べ直させる
+    ConvertResult rank(const ConvertRequest &request, const std::function<bool()> &cancelled);
 
     jpconv_model *xsmall_ = nullptr;
     jpconv_model *small_ = nullptr;

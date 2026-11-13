@@ -93,6 +93,9 @@ private:
     static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     void on_result(ConvertResult *result);
     void on_candidate_click(int number);
+    // 打ちかけの「n」を「ん」として変換した結果を、指が止まったら表示に反映する
+    void schedule_held();
+    void on_held_timer();
 
     LONG refs_ = 1;
     ITfThreadMgr *thread_mgr_ = nullptr;

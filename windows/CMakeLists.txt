@@ -21,6 +21,7 @@ add_library(jpkbd_common STATIC
     common/composer.cpp
     common/symbols.cpp
     common/protocol.cpp
+    common/live_text.cpp
     common/live.cpp)
 target_include_directories(jpkbd_common PUBLIC common)
 

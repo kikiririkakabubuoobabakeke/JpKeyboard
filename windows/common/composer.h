@@ -22,6 +22,11 @@ public:
     const std::wstring &pending() const { return pending_; }
     // 確定時の読み：末尾の「n」は「ん」として扱う
     std::wstring reading() const { return kana() + finalize_pending(pending_); }
+    // 打ちかけが「n」1文字だけか。続きを打たなければ「ん」になる（「nihon」の最後の n）
+    bool pending_is_final_n() const { return pending_ == L"n"; }
+    // ライブ変換の対象にするかな。打ちかけが「n」だけのときは「ん」として数える（「にほn」→「にほん」）。
+    // ほかの打ちかけ（「k」など）は、まだかなにならないので含めない
+    std::wstring kana_with_final_n() const { return pending_is_final_n() ? kana() + L"ん" : kana(); }
     // 打ったとおりのローマ字
     std::wstring romaji() const;
     size_t kana_length() const { return kana().size(); }

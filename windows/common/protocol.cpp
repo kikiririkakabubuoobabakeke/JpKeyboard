@@ -6,8 +6,8 @@ namespace jpkbd {
 
 namespace {
 
-constexpr uint32_t kRequestMagic = 0x3151504A;  // "JPQ1"
-constexpr uint32_t kResultMagic = 0x3152504A;   // "JPR1"
+constexpr uint32_t kRequestMagic = 0x3251504A;  // "JPQ2"
+constexpr uint32_t kResultMagic = 0x3252504A;   // "JPR2"
 
 void put_u32(std::string &out, uint32_t v) {
     for (int i = 0; i < 4; ++i) out += static_cast<char>((v >> (8 * i)) & 0xFF);
@@ -63,6 +63,8 @@ std::string encode(const ConvertRequest &r) {
     put_str(out, r.right);
     put_str(out, r.clause_of);
     put_u32(out, r.immediate ? 1 : 0);
+    put_list(out, r.rank);
+    put_u32(out, r.rank_add_dictionary ? 1 : 0);
     return out;
 }
 
@@ -75,6 +77,8 @@ bool decode(const std::string &data, ConvertRequest &out) {
     out.right = in.str();
     out.clause_of = in.str();
     out.immediate = in.u32() != 0;
+    out.rank = in.list();
+    out.rank_add_dictionary = in.u32() != 0;
     return in.ok;
 }
 
@@ -86,6 +90,9 @@ std::string encode(const ConvertResult &r) {
     put_list(out, r.candidates);
     put_str(out, r.clause_reading);
     put_list(out, r.clause_candidates);
+    put_str(out, r.clause_tail);
+    put_str(out, r.clause_tail_reading);
+    put_u32(out, r.ranked ? 1 : 0);
     return out;
 }
 
@@ -97,6 +104,9 @@ bool decode(const std::string &data, ConvertResult &out) {
     out.candidates = in.list();
     out.clause_reading = in.str();
     out.clause_candidates = in.list();
+    out.clause_tail = in.str();
+    out.clause_tail_reading = in.str();
+    out.ranked = in.u32() != 0;
     return in.ok;
 }
 

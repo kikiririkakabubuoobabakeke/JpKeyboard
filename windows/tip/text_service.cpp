@@ -13,6 +13,8 @@ namespace jpkbd {
 namespace {
 
 constexpr UINT kResultMessage = WM_APP + 1;
+// 待たせている変換結果（打ちかけの「n」を「ん」として変換したもの）を、指が止まったら反映するためのタイマー
+constexpr UINT_PTR kHeldTimer = 1;
 
 std::wstring dll_dir() {
     wchar_t path[MAX_PATH];
@@ -416,6 +418,11 @@ LRESULT CALLBACK TextService::window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         if (self) self->on_result(result); else delete result;
         return 0;
     }
+    if (msg == WM_TIMER && wp == kHeldTimer) {
+        KillTimer(hwnd, kHeldTimer);
+        if (self) self->on_held_timer();
+        return 0;
+    }
     if (self && msg == self->toggle_message_ && msg != 0) {
         self->toggle_open();
         return 0;
@@ -427,6 +434,36 @@ void TextService::on_result(ConvertResult *result) {
     std::unique_ptr<ConvertResult> owned(result);
     if (!session_ || !composition_context_) return;
     session_->on_result(*owned);
+    schedule_held();
+    ITfContext *context = composition_context_;
+    context->AddRef();
+    EditSession::run(context, client_, false, [this, context](TfEditCookie ec) {
+        apply_view(ec, context);
+        context->Release();
+    });
+}
+
+// 変換結果を待たせていれば、反映してよくなる時刻にタイマーをかける。待たせていなければタイマーを止める
+void TextService::schedule_held() {
+    if (!window_ || !session_) return;
+    const int wait = session_->held_wait_ms();
+    if (wait < 0) {
+        KillTimer(window_, kHeldTimer);
+        return;
+    }
+    SetTimer(window_, kHeldTimer, static_cast<UINT>(wait > 0 ? wait : 1), nullptr);
+}
+
+void TextService::on_held_timer() {
+    if (!session_ || !composition_context_) return;
+    const int wait = session_->held_wait_ms();
+    if (wait < 0) return;  // 続きを打ったなどで、もう待たせていない
+    if (wait > 0) {
+        // 待っている間にキーが押された。そこから数え直す
+        SetTimer(window_, kHeldTimer, static_cast<UINT>(wait), nullptr);
+        return;
+    }
+    if (!session_->apply_held()) return;
     ITfContext *context = composition_context_;
     context->AddRef();
     EditSession::run(context, client_, false, [this, context](TfEditCookie ec) {

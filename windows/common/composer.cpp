@@ -1,5 +1,6 @@
 #include "composer.h"
 
+#include <algorithm>
 #include <map>
 #include <set>
 
@@ -199,7 +200,11 @@ void Composer::emit(const std::wstring &kana, const std::wstring &romaji_used, b
 
 void Composer::flush_pending() {
     if (pending_.empty()) return;
-    chunks_.push_back(Chunk{finalize_pending(pending_), pending_});
+    // 打ちかけの英字は、あとに入れた文字を消したらローマ字の途中に戻せるようにしておく
+    // （「k」のあとに間違えて Shift で「A」→ A を消す → k が途中に戻り、a で「か」になる）
+    const bool letters = pending_ != L"n" &&
+                         std::all_of(pending_.begin(), pending_.end(), [](wchar_t c) { return c >= L'a' && c <= L'z'; });
+    chunks_.push_back(Chunk{finalize_pending(pending_), pending_, letters});
     pending_.clear();
 }
 
