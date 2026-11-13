@@ -44,7 +44,7 @@ data class KeyboardTheme(
         val frame = GradientDrawable().apply {
             setColor(Color.TRANSPARENT)
             setStroke((1 * d).toInt().coerceAtLeast(1), accent)
-            cornerRadius = 8 * d
+            cornerRadius = 12 * d
         }
         return RippleDrawable(
             ColorStateList.valueOf(pressed),
@@ -58,7 +58,7 @@ data class KeyboardTheme(
         val d = context.resources.displayMetrics.density
         val fill = GradientDrawable().apply {
             setColor(funcKey)
-            cornerRadius = 8 * d
+            cornerRadius = 12 * d
         }
         return RippleDrawable(
             ColorStateList.valueOf(pressed),

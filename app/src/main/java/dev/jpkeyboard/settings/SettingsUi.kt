@@ -77,11 +77,12 @@ internal object SettingsUi {
             init()
         }
         return MaterialCardView(ctx).apply {
-            radius = dp(ctx, 20f).toFloat()
+            // 大きめの角丸で、枠線なしの柔らかい面にする（LiConve の雰囲気）。枠の色を指定したときだけ線を引く
+            radius = dp(ctx, 28f).toFloat()
             cardElevation = 0f
             setCardBackgroundColor(bgColor ?: colorSurfaceContainer(ctx))
-            strokeWidth = dp(ctx, 1f)
-            setStrokeColor(strokeColor ?: colorOutlineVariant(ctx))
+            strokeWidth = if (strokeColor != null) dp(ctx, 1f) else 0
+            if (strokeColor != null) setStrokeColor(strokeColor)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,

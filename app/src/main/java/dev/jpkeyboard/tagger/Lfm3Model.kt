@@ -77,7 +77,7 @@ object Lfm3Model {
                 connectTimeout = 30_000
                 readTimeout = 60_000
                 instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "JpKeyboard/0.1 (Android)")
+                setRequestProperty("User-Agent", "LiConve/0.1 (Android)")
                 if (existing > 0) setRequestProperty("Range", "bytes=$existing-")
             }
             try {

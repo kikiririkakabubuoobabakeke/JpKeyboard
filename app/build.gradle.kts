@@ -64,8 +64,8 @@ android {
             // 別の PC でビルドしたものは署名が違って上書きできないので、消さずに並べて入れたいときに使う
             if (project.findProperty("devSuffix") == "true") {
                 applicationIdSuffix = ".dev"
-                manifestPlaceholders["appLabel"] = "JpKeyboard dev"
-                manifestPlaceholders["imeLabel"] = "JpKeyboard dev 日本語"
+                manifestPlaceholders["appLabel"] = "LiConve dev"
+                manifestPlaceholders["imeLabel"] = "LiConve dev"
             }
         }
     }

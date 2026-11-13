@@ -60,6 +60,8 @@ class ThemeFragment : PreferenceFragmentCompat() {
         Preset("デフォルト", null, null, null, null, null),
         // システム既定：以前の既定（青い差し色）。これも端末の表示に合わせる
         Preset("システム既定", null, null, null, null, null, system = true),
+        // LiConve：白いキーと灰色の地に、灰青の文字と差し色
+        Preset("LiConve", 0xFFE9EBEE.toInt(), 0xFFFFFFFF.toInt(), 0xFFD9DDE2.toInt(), 0xFF5B6673.toInt(), 0xFF94A0AE.toInt()),
         Preset("夜空", 0xFF121826.toInt(), 0xFF1E2638.toInt(), 0xFF161D2C.toInt(), 0xFFE6EAF2.toInt(), 0xFF7AA2F7.toInt()),
         Preset("墨", 0xFF1A1A1A.toInt(), 0xFF2B2B2B.toInt(), 0xFF222222.toInt(), 0xFFEDEDED.toInt(), 0xFFE0A030.toInt()),
         Preset("桜", 0xFFF6E9EC.toInt(), 0xFFFFFFFF.toInt(), 0xFFEBD5DA.toInt(), 0xFF3A2A2E.toInt(), 0xFFD9668A.toInt()),

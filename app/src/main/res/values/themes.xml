@@ -1,5 +1,54 @@
 <resources>
+    <!--
+      LiConve の配色。白い地に、明るい灰色の面と、落ち着いた灰青（スレート）の文字・差し色。
+      壁紙の色（Dynamic Colors）は使わない
+    -->
     <style name="Theme.JpKeyboard" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="preferenceTheme">@style/PreferenceThemeOverlay</item>
+        <item name="colorPrimary">@color/brand_primary</item>
+        <item name="colorOnPrimary">@color/brand_on_primary</item>
+        <item name="colorPrimaryContainer">@color/brand_primary_container</item>
+        <item name="colorOnPrimaryContainer">@color/brand_on_primary_container</item>
+        <item name="colorSecondary">@color/brand_primary</item>
+        <item name="colorOnSecondary">@color/brand_on_primary</item>
+        <item name="colorSecondaryContainer">@color/brand_primary_container</item>
+        <item name="colorOnSecondaryContainer">@color/brand_on_primary_container</item>
+        <item name="colorTertiary">@color/brand_primary</item>
+        <item name="android:colorBackground">@color/brand_background</item>
+        <item name="colorSurface">@color/brand_background</item>
+        <item name="colorOnSurface">@color/brand_on_surface</item>
+        <item name="colorOnBackground">@color/brand_on_surface</item>
+        <item name="colorSurfaceVariant">@color/brand_surface_variant</item>
+        <item name="colorOnSurfaceVariant">@color/brand_on_surface_variant</item>
+        <item name="colorSurfaceContainerLowest">@color/brand_background</item>
+        <item name="colorSurfaceContainerLow">@color/brand_surface_container</item>
+        <item name="colorSurfaceContainer">@color/brand_surface_container</item>
+        <item name="colorSurfaceContainerHigh">@color/brand_surface_variant</item>
+        <item name="colorSurfaceContainerHighest">@color/brand_surface_variant</item>
+        <item name="colorOutline">@color/brand_outline</item>
+        <item name="colorOutlineVariant">@color/brand_outline_variant</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <!-- ボタン・ダイアログなども丸く -->
+        <item name="shapeAppearanceCornerSmall">@style/ShapeAppearance.LiConve.Small</item>
+        <item name="shapeAppearanceCornerMedium">@style/ShapeAppearance.LiConve.Medium</item>
+        <item name="shapeAppearanceCornerLarge">@style/ShapeAppearance.LiConve.Large</item>
+        <item name="shapeAppearanceCornerExtraLarge">@style/ShapeAppearance.LiConve.ExtraLarge</item>
+    </style>
+
+    <style name="ShapeAppearance.LiConve.Small" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">12dp</item>
+    </style>
+    <style name="ShapeAppearance.LiConve.Medium" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">20dp</item>
+    </style>
+    <style name="ShapeAppearance.LiConve.Large" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">28dp</item>
+    </style>
+    <style name="ShapeAppearance.LiConve.ExtraLarge" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">32dp</item>
     </style>
 </resources>

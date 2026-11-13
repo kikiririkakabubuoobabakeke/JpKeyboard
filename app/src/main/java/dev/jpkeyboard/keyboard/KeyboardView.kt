@@ -158,7 +158,7 @@ class KeyboardView(
     /** 絵文字キーの顔のアイコン（ツールバーの絵文字ボタンと同じ） */
     private val emojiIcon = context.getDrawable(R.drawable.ic_emoji)!!.mutate()
     private val keyGap = dp(2.5f)
-    private val keyRadius = dp(7f)
+    private val keyRadius = dp(10f)
     private val shadowOffset = dp(1f)
 
     init {

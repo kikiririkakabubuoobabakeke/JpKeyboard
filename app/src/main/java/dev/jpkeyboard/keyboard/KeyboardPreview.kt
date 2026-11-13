@@ -65,7 +65,7 @@ class KeyboardPreview(
         val rows = KeyboardLayout.rows
         val rowH = (height - barH) / rows.size
         val gap = 2 * d
-        val radius = 5.5f * d
+        val radius = 8f * d
 
         // 候補バー：候補バーまわりの色で描く。1 つ目を選んでいる（差し色の枠）
         fill.color = t.bar.background
