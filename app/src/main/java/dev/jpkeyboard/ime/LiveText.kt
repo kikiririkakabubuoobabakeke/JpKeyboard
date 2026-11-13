@@ -123,7 +123,12 @@ object LiveText {
     /**
      * すでに出している文節候補を残すか。
      * 文節（読み全体より短い）で、読みがまだ同じ先頭から始まっていて、
-     * 新しい文節が同じか短いときだけ残す。文全体の候補には使わない。
+     * 新しい文節のほうが短いときだけ残す（一度出した文節より短い文節には戻さない）。文全体の候補には使わない。
+     * 次のときは残さず、新しい結果に入れ替える：
+     * - 同じ文節のとき。候補の先頭と、文節より後ろの部分は文全体の変換から決まるので、打ち進めるたびに変わる
+     *   （残すと、文節を選んだときに後ろの部分が古い変換のままになる）
+     * - 新しい結果に文節の切れ目がないとき（prefixReading が空）。前の文節は、いまの変換では語の途中で切れる
+     *   （「にほ」のときの「に」を残すと、「にほん」＝「日本」の途中で切れる）
      */
     fun shouldKeepPrevious(
         liveReading: String,
@@ -134,6 +139,7 @@ object LiveText {
     ): Boolean = liveReading.isNotEmpty() &&
         liveReading.length < kanaLength &&
         kana.startsWith(liveReading) &&
-        prefixReading.length <= liveReading.length &&
+        prefixReading.isNotEmpty() &&
+        prefixReading.length < liveReading.length &&
         hasLiveCandidates
 }
