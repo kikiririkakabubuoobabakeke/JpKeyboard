@@ -31,14 +31,20 @@ class CandidateBar(
     private val onCharForm: (CharForm) -> Unit,
     private val onToolbar: (ToolbarButton) -> Unit,
     private val onExpand: () -> Unit,
+    /** 認証コードを押したとき true、閉じたとき false */
+    private val onCode: (use: Boolean) -> Unit = {},
+    /** 登録した語（先頭に出す）を押したとき。入力中の文字全体をこの語で確定する */
+    private val onPinned: (String) -> Unit = {},
 ) : LinearLayout(context) {
+    // 候補バーまわりの色（設定でキーボードと分けられる）
+    private val theme = KeyboardTheme.current(context).bar
 
     /** 文字種ボタン。種類と並びは未決事項なので、まずは2つ。 */
     enum class CharForm(val label: String) { KATAKANA("カナ"), ALPHANUMERIC("EN") }
 
     private val d = resources.displayMetrics.density
-    private val textColor = context.getColor(R.color.key_text)
-    private val dividerColor = context.getColor(R.color.candidate_divider)
+    private val textColor = theme.text
+    private val dividerColor = theme.divider
     /** 左端に残す余白。選択中の枠線が画面端に張り付かないようにする */
     private val leftGutter = (8 * d).toInt()
     /** 候補の文字の左右に取る余白。枠線と文字が近づかないようにする */
@@ -71,13 +77,38 @@ class CandidateBar(
     }
     private val formButtons = LinearLayout(context).apply { orientation = HORIZONTAL }
 
+    /** 届いた認証コード。入力中でないときに、ツールバーの代わりに出す */
+    private var code: String? = null
+    private val codeText = TextView(context).apply {
+        setTextColor(textColor)
+        gravity = Gravity.CENTER_VERTICAL
+        background = theme.selectedCell(context)
+        setPadding((14 * d).toInt(), 0, (14 * d).toInt(), 0)
+        setOnClickListener { onCode(true) }
+    }
+    private val codeRow = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(leftGutter, 0, 0, 0)
+        addView(codeText, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
+        addView(TextView(context).apply {
+            text = "✕"
+            setTextColor(theme.hint)
+            gravity = Gravity.CENTER
+            contentDescription = "認証コードを閉じる"
+            background = theme.ripple()
+            setOnClickListener { onCode(false) }
+        }, LayoutParams((44 * d).toInt(), LayoutParams.MATCH_PARENT))
+        visibility = View.GONE
+    }
+
     /** 変換一覧を開く・閉じるボタン。入力中だけ出す */
     private val expandButton = ImageView(context).apply {
         setImageResource(R.drawable.ic_expand_more)
         imageTintList = ColorStateList.valueOf(textColor)
         contentDescription = "変換一覧"
         scaleType = ImageView.ScaleType.CENTER
-        background = context.getDrawable(R.drawable.candidate_ripple)
+        background = theme.ripple()
         setOnClickListener { onExpand() }
     }
 
@@ -93,6 +124,8 @@ class CandidateBar(
         val selected: Int = 0,
         /** 文節候補がまだないときに出す読み。候補ではないので枠を付けない */
         val hint: String? = null,
+        /** 登録した語。候補の前に出す。選択の番号（selected）には数えない */
+        val pinned: List<String> = emptyList(),
     )
 
     private var composing = false
@@ -104,6 +137,9 @@ class CandidateBar(
     /** 候補のセルと区切り線。打つたびに候補が入れ替わるので、作り直さずに使い回す */
     private val cellPool = ArrayList<TextView>()
     private val dividerPool = ArrayList<View>()
+    private val pinnedPool = ArrayList<TextView>()
+    /** 登録した語。入力中の読みで前方一致したもの */
+    private var pinned: List<String> = emptyList()
     private var hintView: TextView? = null
     private var scrollAnimator: ObjectAnimator? = null
     private var shownAt = 0L
@@ -116,9 +152,10 @@ class CandidateBar(
 
     init {
         orientation = HORIZONTAL
-        setBackgroundColor(context.getColor(R.color.keyboard_bg))
+        setBackgroundColor(theme.background)
         addView(scroll, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         addView(toolbar, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+        addView(codeRow, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         addView(expandButton, LayoutParams((44 * d).toInt(), LayoutParams.MATCH_PARENT))
         addView(formButtons, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
         for (form in CharForm.entries) {
@@ -136,7 +173,7 @@ class CandidateBar(
                 imageTintList = ColorStateList.valueOf(textColor)
                 contentDescription = b.label
                 scaleType = ImageView.ScaleType.CENTER
-                background = context.getDrawable(R.drawable.candidate_ripple)
+                background = theme.ripple()
                 setOnClickListener { onToolbar(b) }
             }, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         }
@@ -151,7 +188,15 @@ class CandidateBar(
     ) {
         removeCallbacks(applyPending)
         pendingRerank = null
-        show(Shown(candidates, english, selected, hint))
+        show(Shown(candidates, english, selected, hint, pinned = if (english) emptyList() else pinned))
+    }
+
+    /** 候補の前に出す登録した語。候補とは別に持つので、候補を出し直しても消えない */
+    fun setPinned(words: List<String>) {
+        if (words == pinned) return
+        pinned = words
+        pendingRerank = pendingRerank?.copy(pinned = words)
+        if (!shown.english) show(shown.copy(pinned = words))
     }
 
     /**
@@ -162,7 +207,7 @@ class CandidateBar(
         selected: Int = 0,
         hint: String? = null,
     ) {
-        val next = Shown(candidates, selected = selected, hint = hint)
+        val next = Shown(candidates, selected = selected, hint = hint, pinned = pinned)
         if (next == shown) return
         pendingRerank = next
         applyRerank(next)
@@ -194,9 +239,7 @@ class CandidateBar(
         // 背景は選択の有無が変わったときだけ作り直す（使い回しのセルは前の状態を覚えている）
         if (cell.tag == selected) return
         cell.tag = selected
-        cell.background = context.getDrawable(
-            if (selected) R.drawable.candidate_selected_bg else R.drawable.candidate_ripple,
-        )
+        cell.background = if (selected) theme.selectedCell(context) else theme.ripple()
         // 背景の drawable が持つ余白で文字の左右が詰まらないよう、必要なときだけ付け直す
         if (cell.paddingLeft != cellPad || cell.paddingRight != cellPad) {
             cell.setPadding(cellPad, 0, cellPad, 0)
@@ -214,11 +257,29 @@ class CandidateBar(
         if (words.isNotEmpty()) setCandidates(words, english = true)
     }
 
+    /** 届いた認証コード。null なら出さない */
+    fun setOneTimeCode(code: String?) {
+        if (code == this.code) return
+        this.code = code
+        if (code != null) {
+            codeText.text = android.text.SpannableStringBuilder("認証コード  ").apply {
+                val start = length
+                append(code)
+                setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), start, length, 0)
+                setSpan(android.text.style.RelativeSizeSpan(1.15f), start, length, 0)
+            }
+            codeText.setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx() * 0.85f)
+        }
+        updateVisibility()
+    }
+
     private fun updateVisibility() {
-        val hasCandidates = shown.candidates.isNotEmpty() || shown.hint != null
-        val list = if (composing) hasCandidates else suggestions.isNotEmpty()
+        val hasCandidates = shown.candidates.isNotEmpty() || shown.hint != null || shown.pinned.isNotEmpty()
+        val showCode = !composing && code != null
+        val list = if (composing) hasCandidates else suggestions.isNotEmpty() && !showCode
         scroll.visibility = if (list) View.VISIBLE else View.GONE
-        toolbar.visibility = if (list) View.GONE else View.VISIBLE
+        codeRow.visibility = if (showCode) View.VISIBLE else View.GONE
+        toolbar.visibility = if (list || showCode) View.GONE else View.VISIBLE
     }
 
     /** 入力中かどうか。入力中でなければツールバーを出し、文字種ボタンは押せなくする（位置は変えない） */
@@ -261,8 +322,16 @@ class CandidateBar(
         shownAt = SystemClock.uptimeMillis()
         list.removeAllViews()
         candidateViews.clear()
+        var dividers = 0
+        next.pinned.forEachIndexed { i, word ->
+            if (i > 0) list.addView(dividerAt(dividers++))
+            val cell = pinnedCell(i)
+            cell.text = word
+            cell.setOnClickListener { onPinned(word) }
+            list.addView(cell)
+        }
         next.candidates.forEachIndexed { i, c ->
-            if (i > 0) list.addView(dividerAt(i - 1))
+            if (i > 0 || next.pinned.isNotEmpty()) list.addView(dividerAt(dividers++))
             val cell = candidateCell(i)
             cell.text = c
             setCellSelected(cell, !next.english && i == next.selected)
@@ -271,6 +340,7 @@ class CandidateBar(
             candidateViews += cell
         }
         if (next.candidates.isEmpty() && next.hint != null) {
+            if (next.pinned.isNotEmpty()) list.addView(dividerAt(dividers++))
             list.addView(hintCell(next.hint))
         }
         updateVisibility()
@@ -364,7 +434,7 @@ class CandidateBar(
         setTextColor(textColor)
         gravity = Gravity.CENTER
         minWidth = (44 * d).toInt()
-        background = context.getDrawable(R.drawable.charform_bg)
+        background = theme.formButton(context)
         // 背景を先に付ける。drawable の余白に上書きされないよう、padding は最後に設定する
         val pad = (5 * d).toInt()
         setPadding(pad, 0, pad, 0)
@@ -385,10 +455,26 @@ class CandidateBar(
         return cellPool[index].apply { setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx()) }
     }
 
+    /** index 番目の登録した語のセル。候補と見分けられるよう、アクセントの色で出す */
+    private fun pinnedCell(index: Int): TextView {
+        while (pinnedPool.size <= index) {
+            pinnedPool += TextView(context).apply {
+                setTextColor(theme.accent)
+                gravity = Gravity.CENTER
+                minWidth = (44 * d).toInt()
+                isSingleLine = true
+                background = theme.ripple()
+                setPadding(cellPad, 0, cellPad, 0)
+                layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT)
+            }
+        }
+        return pinnedPool[index].apply { setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx()) }
+    }
+
     /** 文節候補がまだないときの読み。候補と区別するため、枠もタップも付けない */
     private fun hintCell(text: String): View {
         val view = hintView ?: TextView(context).apply {
-            setTextColor(context.getColor(R.color.key_hint))
+            setTextColor(theme.hint)
             gravity = Gravity.CENTER
             setPadding(cellPad, 0, cellPad, 0)
             isSingleLine = true

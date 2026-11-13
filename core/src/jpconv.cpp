@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <optional>
@@ -13,6 +14,10 @@
 #include "dict.h"
 #include "llama.h"
 #include "prompt.h"
+
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 using namespace jpconv;
 
@@ -46,6 +51,7 @@ struct jpconv_model {
     int n_vocab = 0;
     int n_seq_max = 0;
     int n_ctx = 0;
+    int n_ubatch = 0;
     // 候補の終わりを表すトークン（終端トークンと区切り文字）。zenz は EOS ではなく別の終端トークンを出す
     std::vector<bool> is_terminator;
     std::vector<llama_token> terminators;
@@ -62,7 +68,7 @@ struct jpconv_model {
     // （azooKey の ZenzContext が直前の入力との共通部分を使い回すのと同じ考え方）
     bool reuse_prompt = true;
     std::vector<llama_token> kept_prompt;
-    // 推論が途中で失敗・打ち切りになり、残っている計算結果を信用できない
+    // 推論が途中で失敗し、残っている計算結果を信用できない（打ち切りは含めない。decode を参照）
     bool kept_dirty = false;
 };
 
@@ -226,10 +232,23 @@ private:
     AbortState abort_;
 };
 
+// llama_decode の戻り値のうち、打ち切りのコールバックで止まったことを表すもの
+constexpr int kDecodeAborted = 2;
+
+// バッチを流す。呼ぶ前に、kept_prompt を「このバッチが流れなかったときに系列0に残っているプロンプト」にしておくこと
+// （系列0のプロンプトの位置を流し直すときは、先に kept_prompt を縮める）。
+//
+// 打鍵のたびに前の推論を打ち切るので、打ち切りはふつうに打っていても頻繁に起きる（確かめ直しは打鍵の少しあとに始まって
+// 数十ms走るので、次の打鍵に重なりやすい）。打ち切りのたびに計算結果を全部捨てると、次の呼び出しで文脈と読みを
+// 毎回流し直すことになり、使い回しがいちばん効くはずの場面で効かない。
+// llama.cpp は、打ち切られたとき、流しかけたぶん（その ubatch の各系列の位置から後ろ）を自分で取り除いてから返す。
+// バッチが1つの ubatch に収まっていれば、KV キャッシュは呼ぶ前の状態に戻っているので、kept_prompt はそのまま使える。
+// 複数の ubatch に分かれたバッチは前半が残るので信用しない。打ち切り以外の失敗も信用しない
 int decode(jpconv_model *m, llama_batch &b, const AbortState &abort) {
     const int rc = llama_decode(m->ctx, b);
     if (rc == 0) return JPCONV_OK;
-    m->kept_dirty = true;
+    const bool rolled_back = rc == kDecodeAborted && b.n_tokens <= m->n_ubatch;
+    if (!rolled_back) m->kept_dirty = true;
     return cancelled(abort) ? JPCONV_CANCELLED : JPCONV_ERR_DECODE;
 }
 
@@ -325,7 +344,9 @@ public:
             }
             base_ = static_cast<int>(n - kept + from) - 1;
         } else if (from == 0) {
-            // プロンプトの最後の1つを流し直して、その位置の logits を取る
+            // プロンプトの最後の1つを流し直して、その位置の logits を取る。
+            // 流し終えるまでは、残っているプロンプトは最後の1つの手前まで（打ち切られたらそこまでしか残らない）
+            if (m_->kept_prompt.size() > n - 1) m_->kept_prompt.resize(n - 1);
             llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(n - 1), -1);
             batch_add(batch_, prompt_[n - 1], static_cast<llama_pos>(n - 1), 0, true);
             base_ = 0;
@@ -450,9 +471,10 @@ int complete_alternatives(Track &writer, size_t n_prompt, std::vector<Alternativ
 
 }  // namespace
 
-extern "C" {
+namespace {
 
-jpconv_model *jpconv_model_load(const char *gguf_path, const jpconv_model_params *params) {
+// gguf_path のモデルを読む。file を渡したら、そのファイルのいまの位置から始まるモデルを読む（gguf_path は使わない）
+jpconv_model *load_model(const char *gguf_path, FILE *file, const jpconv_model_params *params) {
     static std::once_flag backend_once;
     std::call_once(backend_once, [] { llama_backend_init(); });
 
@@ -480,7 +502,7 @@ jpconv_model *jpconv_model_load(const char *gguf_path, const jpconv_model_params
     // CPU だけで動かすときは GPU を一切使わせない（層を載せなくても、既定では GPU の初期化が走る）
     ggml_backend_dev_t no_devices[1] = {nullptr};
     if (mp.n_gpu_layers == 0) mp.devices = no_devices;
-    llama_model *model = llama_model_load_from_file(gguf_path, mp);
+    llama_model *model = file ? llama_model_load_from_file_ptr(file, mp) : llama_model_load_from_file(gguf_path, mp);
     if (!model) return nullptr;
 
     llama_context_params cp = llama_context_default_params();
@@ -510,6 +532,7 @@ jpconv_model *jpconv_model_load(const char *gguf_path, const jpconv_model_params
     m->n_vocab = llama_vocab_n_tokens(m->vocab);
     m->n_seq_max = n_seq_max;
     m->n_ctx = n_ctx;
+    m->n_ubatch = static_cast<int>(llama_n_ubatch(ctx));
     m->zenz_tokenizer = zenz_tokenizer;
     // 汎用モデルの生プロンプトは毎回変わるので、zenz 用のプロンプト再利用はしない
     if (!zenz_tokenizer) m->reuse_prompt = false;
@@ -525,6 +548,42 @@ jpconv_model *jpconv_model_load(const char *gguf_path, const jpconv_model_params
         }
     }
     return m;
+}
+
+}  // namespace
+
+extern "C" {
+
+jpconv_model *jpconv_model_load(const char *gguf_path, const jpconv_model_params *params) {
+    return gguf_path ? load_model(gguf_path, nullptr, params) : nullptr;
+}
+
+jpconv_model *jpconv_model_load_fd(int fd, int64_t offset, const jpconv_model_params *params) {
+#ifdef _WIN32
+    (void)fd; (void)offset; (void)params;
+    return nullptr;
+#else
+    if (fd < 0 || offset < 0) return nullptr;
+    // 読む位置を動かすので、呼び出し側の fd とは別に開き直す（dup は位置を共有するので使わない）
+    char link[64];
+    std::snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+    FILE *file = std::fopen(link, "rb");
+    if (!file) {
+        // /proc がない環境（macOS など）では複製を使う。呼び出し側の読む位置も動くことになる
+        const int copy = dup(fd);
+        if (copy < 0) return nullptr;
+        file = fdopen(copy, "rb");
+        if (!file) {
+            close(copy);
+            return nullptr;
+        }
+    }
+    jpconv_model *m = nullptr;
+    if (fseeko(file, static_cast<off_t>(offset), SEEK_SET) == 0) m = load_model(nullptr, file, params);
+    // 重みはメモリに読み込んである（写像しない読み込み方）ので、ファイルは閉じてよい
+    std::fclose(file);
+    return m;
+#endif
 }
 
 void jpconv_model_free(jpconv_model *m) {

@@ -3,24 +3,26 @@ package dev.jpkeyboard.settings
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
-import androidx.preference.PreferenceCategory
-import androidx.preference.PreferenceFragmentCompat
-import androidx.preference.SwitchPreferenceCompat
+import android.view.Gravity
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.fragment.app.Fragment
+import com.google.android.material.materialswitch.MaterialSwitch
 import dev.jpkeyboard.context.BrowserPackages
 
 /**
- * 変換の文脈を使わないアプリを選ぶ画面。ブラウザは常に対象外なので、オンのまま変えられないようにする。
- * ここで選んだアプリでは、打った文字を文脈として残さない。
+ * 変換の文脈を使わないアプリを選ぶカード型画面。
+ * ブラウザは常に対象外なので固定オン、その他のアプリはスイッチで切り替えられる。
  */
-class ExcludedAppsFragment : PreferenceFragmentCompat() {
+class ExcludedAppsFragment : Fragment() {
 
-    override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
-        preferenceManager.sharedPreferencesName = Prefs.NAME
+    override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         val ctx = requireContext()
         val prefs = Prefs(ctx)
-        val screen = preferenceManager.createPreferenceScreen(ctx)
-        preferenceScreen = screen
-
         val pm = ctx.packageManager
         val browsers = BrowserPackages.query(ctx)
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
@@ -31,29 +33,99 @@ class ExcludedAppsFragment : PreferenceFragmentCompat() {
             .map { it to pm.getApplicationLabel(it).toString() }
             .sortedBy { it.second }
 
-        val browserCat = PreferenceCategory(ctx).apply { title = "ブラウザ（常に対象外）" }
-        val otherCat = PreferenceCategory(ctx).apply { title = "そのほかのアプリ" }
-        screen.addPreference(browserCat)
-        screen.addPreference(otherCat)
+        val browserApps = apps.filter { it.first.packageName in browsers }
+        val otherApps = apps.filter { it.first.packageName !in browsers }
 
-        for ((info, label) in apps) {
-            val isBrowser = info.packageName in browsers
-            val sw = SwitchPreferenceCompat(ctx).apply {
-                // 値は1つの集合で持つので、個々のスイッチは保存しない
-                isPersistent = false
-                title = label
-                summary = info.packageName
-                icon = pm.getApplicationIcon(info)
-                isChecked = isBrowser || info.packageName in prefs.extraContextExcludedPackages
-                isEnabled = !isBrowser
-                setOnPreferenceChangeListener { _, value ->
-                    val set = prefs.extraContextExcludedPackages.toMutableSet()
-                    if (value as Boolean) set += info.packageName else set -= info.packageName
-                    prefs.extraContextExcludedPackages = set
-                    true
+        return SettingsUi.pageScroll(ctx) {
+            if (browserApps.isNotEmpty()) {
+                addView(SettingsUi.sectionHeader(ctx, "ブラウザ（常に対象外）"))
+                addView(
+                    SettingsUi.card(ctx) {
+                        browserApps.forEachIndexed { idx, (info, label) ->
+                            if (idx > 0) addView(SettingsUi.divider(ctx))
+                            addView(appRow(ctx, pm, info, label, checked = true, enabled = false) {})
+                        }
+                    },
+                )
+            }
+
+            addView(SettingsUi.sectionHeader(ctx, "そのほかのアプリ"))
+            addView(
+                SettingsUi.card(ctx) {
+                    otherApps.forEachIndexed { idx, (info, label) ->
+                        if (idx > 0) addView(SettingsUi.divider(ctx))
+                        val checked = info.packageName in prefs.extraContextExcludedPackages
+                        addView(
+                            appRow(ctx, pm, info, label, checked = checked, enabled = true) { next ->
+                                val set = prefs.extraContextExcludedPackages.toMutableSet()
+                                if (next) set += info.packageName else set -= info.packageName
+                                prefs.extraContextExcludedPackages = set
+                            },
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    private fun appRow(
+        ctx: android.content.Context,
+        pm: PackageManager,
+        info: android.content.pm.ApplicationInfo,
+        label: String,
+        checked: Boolean,
+        enabled: Boolean,
+        onToggle: (Boolean) -> Unit,
+    ): View {
+        val iconView = ImageView(ctx).apply {
+            setImageDrawable(pm.getApplicationIcon(info))
+            val s = SettingsUi.dp(ctx, 38f)
+            layoutParams = LinearLayout.LayoutParams(s, s).apply {
+                marginEnd = SettingsUi.dp(ctx, 14f)
+            }
+        }
+        val titleView = TextView(ctx).apply {
+            text = label
+            textSize = 15f
+            setTextColor(SettingsUi.colorOnSurface(ctx))
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        }
+        val pkgView = TextView(ctx).apply {
+            text = info.packageName
+            textSize = 12f
+            setTextColor(SettingsUi.colorOnSurfaceVariant(ctx))
+        }
+        val textCol = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(titleView)
+            addView(pkgView)
+        }
+        val sw = MaterialSwitch(ctx).apply {
+            isChecked = checked
+            isEnabled = enabled
+            isClickable = false
+            isFocusable = false
+        }
+        return LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            val h = SettingsUi.dp(ctx, 16f)
+            val v = SettingsUi.dp(ctx, 12f)
+            setPadding(h, v, h, v)
+            alpha = if (enabled) 1f else 0.65f
+            addView(iconView)
+            addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(sw)
+            if (enabled) {
+                isClickable = true
+                isFocusable = true
+                background = SettingsUi.rippleDrawable(ctx)
+                setOnClickListener {
+                    val next = !sw.isChecked
+                    sw.isChecked = next
+                    onToggle(next)
                 }
             }
-            (if (isBrowser) browserCat else otherCat).addPreference(sw)
         }
     }
 }

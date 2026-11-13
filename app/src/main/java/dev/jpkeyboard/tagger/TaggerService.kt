@@ -3,6 +3,7 @@ package dev.jpkeyboard.tagger
 import android.app.Service
 import android.content.Intent
 import android.os.IBinder
+import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import dev.jpkeyboard.agent.IntentCall
@@ -21,7 +22,19 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class TaggerService : Service() {
 
-    private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "JpKbd.Tagger") }
+    /**
+     * LFM3 を動かすスレッド。優先度を少し下げておく（[WORKER_NICE]）。
+     * LFM3 も変換（zenz）も6本のスレッドで計算するので、同時に走るとコアを取り合う（8コアの端末で、8本で計算すると
+     * 変換が10倍以上遅くなった）。タグ作りは打鍵で止めているが、認証コードの取り出しとエージェントのコマンドは
+     * 打っている最中にも走る。優先度を下げておくと、重なったときだけ変換が優先され、重なっていなければ速さは変わらない。
+     * 計算用のスレッドは llama.cpp が推論のたびにこのスレッドから作るので、ここで決めた優先度を引き継ぐ
+     */
+    private val worker = Executors.newSingleThreadExecutor { r ->
+        Thread({
+            Process.setThreadPriority(WORKER_NICE)
+            r.run()
+        }, "JpKbd.Tagger")
+    }
     private val latestRequest = AtomicInteger(0)
     @Volatile private var handle = 0L
     @Volatile private var loading = false
@@ -47,6 +60,13 @@ class TaggerService : Service() {
             val h = handle
             if (h != 0L) NativeConverter.cancel(h)
             worker.execute { runIntent(requestId, command, callback) }
+        }
+
+        override fun oneTimeCode(requestId: Int, text: String, callback: ITaggerCallback) {
+            latestRequest.set(requestId)
+            val h = handle
+            if (h != 0L) NativeConverter.cancel(h)
+            worker.execute { runOneTimeCode(requestId, text, callback) }
         }
 
         override fun cancel(requestId: Int) {
@@ -196,6 +216,36 @@ class TaggerService : Service() {
         }
     }
 
+    /** 認証コードの取り出し。モデルが読み込まれていなければ読み込まずに諦める（IME 側はルールの結果を使う） */
+    private fun runOneTimeCode(requestId: Int, text: String, callback: ITaggerCallback) {
+        if (latestRequest.get() != requestId) return
+        val h = handle
+        if (h == 0L) {
+            error(callback, requestId, "not ready")
+            return
+        }
+        val started = SystemClock.elapsedRealtime()
+        val raw = try {
+            NativeConverter.generateRaw(h, OneTimeCodePrompt.build(text), MAX_CODE_TOKENS)
+        } catch (e: Exception) {
+            Log.e(TAG, "code generateRaw failed", e)
+            null
+        }
+        if (latestRequest.get() != requestId) return
+        val code = raw?.let { OneTimeCodePrompt.parse(it, text) }
+        // コードも本文も記録しない。見つかったかと時間だけ
+        Log.d(TAG, "code ${if (code != null) "found" else "none"} ${SystemClock.elapsedRealtime() - started}ms")
+        if (code == null) {
+            error(callback, requestId, "no code")
+            return
+        }
+        try {
+            callback.onResult(requestId, org.json.JSONObject().put("code", code).toString())
+        } catch (e: Exception) {
+            Log.w(TAG, "code callback failed", e)
+        }
+    }
+
     private fun error(callback: ITaggerCallback, requestId: Int, message: String) {
         try {
             callback.onError(requestId, message)
@@ -210,9 +260,14 @@ class TaggerService : Service() {
     companion object {
         private const val TAG = "JpKbd.Tagger"
         private const val THREADS = 6
+        /**
+         * LFM3 のスレッドの nice 値。0（ふつう）より低く、10（バックグラウンド。使えるコアまで制限される）よりは高くする
+         */
+        private const val WORKER_NICE = 5
         private const val SEQ_MAX = 1
         private const val N_CTX = 768
         private const val MAX_TOKENS = 80
         private const val MAX_INTENT_TOKENS = 96
+        private const val MAX_CODE_TOKENS = 32
     }
 }

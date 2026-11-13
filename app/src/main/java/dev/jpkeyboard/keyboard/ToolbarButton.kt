@@ -17,6 +17,8 @@ enum class ToolbarButton(val label: String, val icon: Int) {
     TYPE_CLIPBOARD("クリップボードを打ち込む", R.drawable.ic_paste),
     SETTINGS("設定", R.drawable.ic_settings),
     HIDE("キーボードを閉じる", R.drawable.ic_expand_more),
+    /** Gmail の新着から認証コードを探す。設定で Gmail（IMAP）を有効にしたときだけ出す（選ぶ一覧には出さない） */
+    MAIL_CODE("メールの認証コードを探す", R.drawable.ic_mail),
     ;
 
     companion object {

@@ -1,6 +1,7 @@
 package dev.jpkeyboard.input
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -130,5 +131,49 @@ class ComposerTest {
         assertEquals(false, typed("ky").pendingOptions().contains("か"))
         assertEquals(true, typed("n").pendingOptions().containsAll(listOf("な", "に", "ん")))
         assertEquals(emptyList<String>(), typed("ryouri").pendingOptions())
+    }
+    @Test fun lastNCountsAsKanaForLiveConversion() {
+        val c = Composer()
+        "nihon".forEach { c.type(it) }
+        // 表示は打ったとおり。ライブ変換の対象は「ん」まで含める
+        assertEquals("にほn", c.display)
+        assertEquals("にほ", c.kana)
+        assertTrue(c.pendingIsFinalN)
+        assertEquals("にほん", c.kanaWithFinalN)
+        assertEquals("にほん", c.reading)
+        // 続けて母音を打てば「な」行になる
+        c.type('a')
+        assertFalse(c.pendingIsFinalN)
+        assertEquals("にほな", c.kanaWithFinalN)
+    }
+
+    @Test fun otherPendingLettersAreNotCounted() {
+        val c = Composer()
+        "kak".forEach { c.type(it) }
+        assertFalse(c.pendingIsFinalN)
+        assertEquals("か", c.kanaWithFinalN)
+        val d = Composer()
+        "kany".forEach { d.type(it) }
+        // 「ny」は「にゃ」などの途中で、「ん」とは決まらない
+        assertFalse(d.pendingIsFinalN)
+        assertEquals("か", d.kanaWithFinalN)
+    }
+
+    @Test fun pendingLetterReturnsAfterDeletingALiteral() {
+        // 「k」のあとに間違えて Shift で「A」を打った。A を消せば k は打ちかけに戻り、a で「か」になる
+        val c = typed("sak")
+        c.typeLiteral("A")
+        assertEquals("さkA", c.display)
+        c.backspace()
+        assertEquals("さk", c.display)
+        c.type('a')
+        assertEquals("さか", c.display)
+
+        // 「ん」になった n は戻さない（「かん」のまま）
+        val d = typed("kan")
+        d.typeLiteral("B")
+        d.backspace()
+        d.type('o')
+        assertEquals("かんお", d.display)
     }
 }

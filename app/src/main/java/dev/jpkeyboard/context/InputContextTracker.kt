@@ -1,7 +1,9 @@
 package dev.jpkeyboard.context
 
 /**
- * 変換の文脈（いまの入力欄でこのキーボードが打った文字）を持つ。画面の読み取りはしない。
+ * 変換の文脈（いまの入力欄でこのキーボードが打った文字）を持つ。このクラスは画面の読み取りをしない。
+ * 入力欄のカーソルの前の文字は IME 本体が読み、そこから文脈を作るのに [leftFromField] を使う。
+ * ここで持っている文字は、入力欄から読めないとき・カーソルの前に何もないときに使う。
  *
  * リセットの規則は [shouldReset] の1か所にまとめてある。
  * LINE などでトークを切り替えたときに入力欄が作り直されるかは実機で確認する予定で、
@@ -62,6 +64,37 @@ class InputContextTracker(
          * azooKey と同じ40文字に切る。それより多く持っていても使われない。
          */
         const val DEFAULT_MAX_CHARS = 40
+
+        /**
+         * 入力欄から読んだ「カーソルの前の文字」から、変換の左の文脈を作る。
+         *
+         * このキーボードが打った文字だけを文脈にすると、もとからある文章の続きを書くとき・貼り付けたあと・
+         * カーソルを動かしたあとに、文脈がない（または隣り合っていない文字が文脈になる）ので、入力欄を正とする。
+         *
+         * @param before 入力欄から読んだカーソルの前の文字。読めなければ null
+         * @param composing 入力欄に出している入力中の文字。before の末尾に入っているので除く
+         * @param typed 入力中の文字のうちカーソルより前の部分（変換する範囲を決めているとき。決めていなければ composing と同じ）
+         * @param fallback このキーボードがいまの入力欄で打った文字（[context]）。入力欄から読めないとき
+         *   （対応していないアプリ）と、カーソルの前に何もないとき（送信して空になった直後の LINE など。
+         *   同じトークの中では前の発言を文脈として続ける）に使う
+         */
+        fun leftFromField(
+            before: CharSequence?,
+            composing: String,
+            typed: String,
+            fallback: String,
+            maxChars: Int = DEFAULT_MAX_CHARS,
+        ): String {
+            if (before == null) return fallback
+            val text = before.toString()
+            val left = when {
+                composing.isNotEmpty() && text.endsWith(composing) -> text.dropLast(composing.length)
+                typed.isNotEmpty() && text.endsWith(typed) -> text.dropLast(typed.length)
+                // 入力中の文字がまだ入力欄に入っていない
+                else -> text
+            }
+            return if (left.isEmpty()) fallback else left.takeLast(maxChars)
+        }
 
         internal fun shouldReset(prev: FieldInfo?, next: FieldInfo, restarting: Boolean): Boolean {
             if (prev == null) return true

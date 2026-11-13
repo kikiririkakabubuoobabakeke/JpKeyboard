@@ -18,59 +18,176 @@ class Prefs(context: Context) {
     // ---- 見た目と大きさ ----
 
     /** 1段の高さ（dp、縦向き）。数字の列の分だけ縦に伸びるので調整できるようにする */
-    val keyHeightDp: Int get() = sp.getInt(KEY_HEIGHT, 52)
+    var keyHeightDp: Int
+        get() = sp.getInt(KEY_HEIGHT, 52)
+        set(v) = sp.edit().putInt(KEY_HEIGHT, v).apply()
 
     /** 1段の高さ（dp、横向き） */
-    val keyHeightLandscapeDp: Int get() = sp.getInt(KEY_HEIGHT_LANDSCAPE, 40)
+    var keyHeightLandscapeDp: Int
+        get() = sp.getInt(KEY_HEIGHT_LANDSCAPE, 40)
+        set(v) = sp.edit().putInt(KEY_HEIGHT_LANDSCAPE, v).apply()
 
     /** キーの文字の大きさ（%） */
-    val keyTextScalePercent: Int get() = sp.getInt(KEY_TEXT_SCALE, 100)
+    var keyTextScalePercent: Int
+        get() = sp.getInt(KEY_TEXT_SCALE, 100)
+        set(v) = sp.edit().putInt(KEY_TEXT_SCALE, v).apply()
 
     /** 候補バーの高さ（dp） */
-    val candidateHeightDp: Int get() = sp.getInt(CANDIDATE_HEIGHT, 42)
+    var candidateHeightDp: Int
+        get() = sp.getInt(CANDIDATE_HEIGHT, 42)
+        set(v) = sp.edit().putInt(CANDIDATE_HEIGHT, v).apply()
 
     /** キーの上に吹き出しを出す */
-    val keyPreview: Boolean get() = sp.getBoolean(KEY_PREVIEW, true)
+    var keyPreview: Boolean
+        get() = sp.getBoolean(KEY_PREVIEW, true)
+        set(v) = sp.edit().putBoolean(KEY_PREVIEW, v).apply()
+
+    /** SMS や通知で届いた認証コードを候補バーに出す */
+    var oneTimeCode: Boolean
+        get() = sp.getBoolean(ONE_TIME_CODE, true)
+        set(v) = sp.edit().putBoolean(ONE_TIME_CODE, v).apply()
+
+    /** 利用者が選んだキーボードの色。選んでいない色は null（初期値を使う） */
+    data class ThemeColors(
+        val background: Int? = null,
+        val key: Int? = null,
+        val funcKey: Int? = null,
+        val text: Int? = null,
+        val accent: Int? = null,
+        /** 全体に混ぜる色（色合い） */
+        val tint: Int? = null,
+        /** 候補バーまわりの地と文字（null ならキーボードと同じ） */
+        val barBackground: Int? = null,
+        val barText: Int? = null,
+        /** 何も選んでいない色を「システム既定」（以前の既定）にする。false なら「既定」（モノトーン） */
+        val systemBase: Boolean = false,
+    )
+
+    val themeColors: ThemeColors
+        get() = ThemeColors(
+            background = color(THEME_BACKGROUND),
+            key = color(THEME_KEY),
+            funcKey = color(THEME_FUNC_KEY),
+            text = color(THEME_TEXT),
+            accent = color(THEME_ACCENT),
+            tint = color(THEME_TINT),
+            barBackground = color(THEME_BAR_BACKGROUND),
+            barText = color(THEME_BAR_TEXT),
+            systemBase = themeSystemBase,
+        )
+
+    /** 色の土台を「システム既定」にするか（false なら「既定」＝モノトーン） */
+    var themeSystemBase: Boolean
+        get() = sp.getBoolean(THEME_SYSTEM_BASE, false)
+        set(v) = sp.edit().putBoolean(THEME_SYSTEM_BASE, v).apply()
+
+    /** 全体の色合いの強さ（%） */
+    val themeTintPercent: Int get() = sp.getInt(THEME_TINT_PERCENT, 0)
+
+    /** 「#RRGGBB」で保存した色。なければ null */
+    private fun color(key: String): Int? = parseColor(sp.getString(key, null))
+
+    fun setColor(key: String, color: Int?) {
+        sp.edit().apply {
+            if (color == null) remove(key) else putString(key, formatColor(color))
+        }.apply()
+    }
+
+    fun setTintPercent(percent: Int) = sp.edit().putInt(THEME_TINT_PERCENT, percent).apply()
+
+    /** 認証コードを読む Gmail のアカウント。パスワードは Keystore の鍵で暗号化して持つ */
+    val gmailAccount: dev.jpkeyboard.otp.GmailImap.Account?
+        get() {
+            val address = sp.getString(GMAIL_ADDRESS, null)?.takeIf { it.isNotBlank() } ?: return null
+            val sealed = sp.getString(GMAIL_PASSWORD, null) ?: return null
+            val password = dev.jpkeyboard.otp.SecretBox.open(sealed) ?: return null
+            return dev.jpkeyboard.otp.GmailImap.Account(address, password)
+        }
+
+    val gmailAddress: String? get() = sp.getString(GMAIL_ADDRESS, null)
+
+    /** Gmail（IMAP）から認証コードを読む。オフならアカウントを残したまま止める */
+    val gmailEnabled: Boolean get() = sp.getBoolean(GMAIL_ENABLED, false)
+
+    fun setGmailEnabled(enabled: Boolean) = sp.edit().putBoolean(GMAIL_ENABLED, enabled).apply()
+
+    /** Gmail を見てよい状態か（認証コードの機能と Gmail の両方がオンで、アカウントがある） */
+    val gmailActive: Boolean get() = oneTimeCode && gmailEnabled && gmailAddress != null
+
+    fun setGmailAccount(account: dev.jpkeyboard.otp.GmailImap.Account?) {
+        sp.edit().apply {
+            if (account == null) {
+                remove(GMAIL_ADDRESS)
+                remove(GMAIL_PASSWORD)
+            } else {
+                putString(GMAIL_ADDRESS, account.address)
+                putString(GMAIL_PASSWORD, dev.jpkeyboard.otp.SecretBox.seal(account.password))
+            }
+        }.apply()
+    }
 
     // ---- 打鍵の反応 ----
 
-    val vibrate: Boolean get() = sp.getBoolean(VIBRATE, true)
-    val sound: Boolean get() = sp.getBoolean(SOUND, false)
+    var vibrate: Boolean
+        get() = sp.getBoolean(VIBRATE, true)
+        set(v) = sp.edit().putBoolean(VIBRATE, v).apply()
+    var sound: Boolean
+        get() = sp.getBoolean(SOUND, false)
+        set(v) = sp.edit().putBoolean(SOUND, v).apply()
 
     // ---- 入力 ----
 
     /** 数字を全角で入れる。初期値は「常に半角」 */
-    val fullWidthDigits: Boolean get() = sp.getBoolean(FULL_WIDTH_DIGITS, false)
+    var fullWidthDigits: Boolean
+        get() = sp.getBoolean(FULL_WIDTH_DIGITS, false)
+        set(v) = sp.edit().putBoolean(FULL_WIDTH_DIGITS, v).apply()
 
     /** かな入力中の空白を全角にする */
-    val fullWidthSpace: Boolean get() = sp.getBoolean(FULL_WIDTH_SPACE, false)
+    var fullWidthSpace: Boolean
+        get() = sp.getBoolean(FULL_WIDTH_SPACE, false)
+        set(v) = sp.edit().putBoolean(FULL_WIDTH_SPACE, v).apply()
 
     /** 英字入力で文の始めを自動で大文字にする */
-    val autoCaps: Boolean get() = sp.getBoolean(AUTO_CAPS, true)
+    var autoCaps: Boolean
+        get() = sp.getBoolean(AUTO_CAPS, true)
+        set(v) = sp.edit().putBoolean(AUTO_CAPS, v).apply()
 
     /** 空白キーを左右になぞってカーソルを動かす */
-    val spaceCursor: Boolean get() = sp.getBoolean(SPACE_CURSOR, true)
+    var spaceCursor: Boolean
+        get() = sp.getBoolean(SPACE_CURSOR, true)
+        set(v) = sp.edit().putBoolean(SPACE_CURSOR, v).apply()
 
     /** 候補バーに出すツールバーのボタン（入力中でないとき） */
-    val toolbarButtons: List<ToolbarButton>
+    var toolbarButtons: List<ToolbarButton>
         get() {
             val set = sp.getStringSet(TOOLBAR_BUTTONS, null) ?: return ToolbarButton.DEFAULT
             // 前の初期値のまま保存されていれば、新しい初期値（エージェントを足したもの）を使う
             if (set in OLD_TOOLBAR_DEFAULTS) return ToolbarButton.DEFAULT
             return ToolbarButton.entries.filter { it.name in set }
         }
+        set(v) = sp.edit().putStringSet(TOOLBAR_BUTTONS, v.map { it.name }.toSet()).apply()
 
     // ---- フリック ----
 
     /** フリックと判定する距離（dp） */
-    val flickThresholdDp: Int
+    var flickThresholdDp: Int
         // 前の初期値（28）のまま保存されていれば、新しい初期値を使う
         get() = sp.getInt(FLICK_THRESHOLD, DEFAULT_FLICK_THRESHOLD_DP).let { if (it == 28) DEFAULT_FLICK_THRESHOLD_DP else it }
+        set(v) = sp.edit().putInt(FLICK_THRESHOLD, v).apply()
 
     /** 触れてからフリックを受け付けるまでの時間（ms） */
-    val flickMinDurationMs: Int
+    var flickMinDurationMs: Int
         // 前の初期値（120）のまま保存されていれば、新しい初期値を使う
         get() = sp.getInt(FLICK_MIN_DURATION, DEFAULT_FLICK_MIN_DURATION_MS).let { if (it == 120) DEFAULT_FLICK_MIN_DURATION_MS else it }
+        set(v) = sp.edit().putInt(FLICK_MIN_DURATION, v).apply()
+
+    /**
+     * 記号のある向きに指を動かしたとき、フリックではなく別のキーへの打ち直しに切り替わる距離（dp）。
+     * 決めていなければ、フリックと判定する距離の2.5倍（設定できるようにする前の動きと同じ）
+     */
+    var retargetDistanceDp: Int
+        get() = sp.getInt(RETARGET_DISTANCE, 0).takeIf { it > 0 } ?: defaultRetargetDistanceDp(flickThresholdDp)
+        set(v) = sp.edit().putInt(RETARGET_DISTANCE, v).apply()
 
     /** フリックの割り当て（[FlickMap] の書式） */
     var flickMapText: String
@@ -126,10 +243,33 @@ class Prefs(context: Context) {
     }
 
     /** 辞書だけで変換した候補も確かめ直しに足すか */
-    val useDictionary: Boolean get() = sp.getBoolean(USE_DICTIONARY, true)
+    var useDictionary: Boolean
+        get() = sp.getBoolean(USE_DICTIONARY, true)
+        set(v) = sp.edit().putBoolean(USE_DICTIONARY, v).apply()
 
     /** 英字入力で、打ちかけの英単語の続きを候補バーに出すか */
-    val englishPrediction: Boolean get() = sp.getBoolean(ENGLISH_PREDICTION, true)
+    var englishPrediction: Boolean
+        get() = sp.getBoolean(ENGLISH_PREDICTION, true)
+        set(v) = sp.edit().putBoolean(ENGLISH_PREDICTION, v).apply()
+
+    var enginePresetName: String
+        get() {
+            migrateEngineConfig()
+            return sp.getString(ENGINE_CONFIG, EngineConfig.Preset.XSMALL_SMALL.name) ?: EngineConfig.Preset.XSMALL_SMALL.name
+        }
+        set(v) = sp.edit().putString(ENGINE_CONFIG, v).apply()
+
+    var engineDrafterName: String
+        get() = sp.getString(ENGINE_DRAFTER, Drafter.XSMALL.name) ?: Drafter.XSMALL.name
+        set(v) = sp.edit().putString(ENGINE_DRAFTER, v).apply()
+
+    var engineVerifierName: String
+        get() = sp.getString(ENGINE_VERIFIER, ZenzModel.SMALL.name) ?: ZenzModel.SMALL.name
+        set(v) = sp.edit().putString(ENGINE_VERIFIER, v).apply()
+
+    var engineRewriterName: String
+        get() = sp.getString(ENGINE_REWRITER, ZenzModel.XSMALL.name) ?: ZenzModel.XSMALL.name
+        set(v) = sp.edit().putString(ENGINE_REWRITER, v).apply()
 
     // ---- 外部アプリ ----
 
@@ -168,16 +308,52 @@ class Prefs(context: Context) {
     // ---- エージェント ----
 
     /** 端末内の LFM3 を使う */
-    val agentEnabled: Boolean get() = sp.getBoolean(AGENT_ENABLED, true)
+    var agentEnabled: Boolean
+        get() = sp.getBoolean(AGENT_ENABLED, true)
+        set(v) = sp.edit().putBoolean(AGENT_ENABLED, v).apply()
+
+    /**
+     * LFM3 で変換のタグ（話題・文体）を作る。前はエージェントのオン・オフと一緒だったので、
+     * まだ選んでいなければエージェントと同じにする
+     */
+    var lfmTagging: Boolean
+        get() = sp.getBoolean(LFM_TAGGING, agentEnabled)
+        set(v) = sp.edit().putBoolean(LFM_TAGGING, v).apply()
+
+    /** LFM3 で認証コード（英字まじりのものも）を取り出す。まだ選んでいなければエージェントと同じにする */
+    var lfmOneTimeCode: Boolean
+        get() = sp.getBoolean(LFM_ONE_TIME_CODE, agentEnabled)
+        set(v) = sp.edit().putBoolean(LFM_ONE_TIME_CODE, v).apply()
+
+    /** LFM3 をどれかに使う（使わなければモデルを読み込まない） */
+    val lfmNeeded: Boolean get() = agentEnabled || lfmTagging || lfmOneTimeCode
 
     /** キーボードを閉じても LFM3 を読み込んだままにする。オフなら閉じてしばらくたったら止める */
-    val agentResident: Boolean get() = sp.getBoolean(AGENT_RESIDENT, false)
+    var agentResident: Boolean
+        get() = sp.getBoolean(AGENT_RESIDENT, false)
+        set(v) = sp.edit().putBoolean(AGENT_RESIDENT, v).apply()
 
     /** 入力中の読みをその場で漢字かな交じり文にする */
-    val liveConversion: Boolean get() = sp.getBoolean(LIVE_CONVERSION, true)
+    var liveConversion: Boolean
+        get() = sp.getBoolean(LIVE_CONVERSION, true)
+        set(v) = sp.edit().putBoolean(LIVE_CONVERSION, v).apply()
 
-    /** 打ち間違い（濁点・半濁点・小書きの付け忘れ）を直した候補も出すか */
-    val typoCorrection: Boolean get() = sp.getBoolean(TYPO_CORRECTION, true)
+    /**
+     * ライブ変換で、入力中の読みがこの文字数を超えたら、先頭の文節を自動で確定する。0 なら自動では確定しない。
+     * 確定せずに長く打つと、打つたびに全体を変換し直すので、変換が追いつかなくなる
+     */
+    var liveAutoCommitChars: Int
+        get() = sp.getInt(LIVE_AUTO_COMMIT_CHARS, DEFAULT_LIVE_AUTO_COMMIT_CHARS)
+        set(v) = sp.edit().putInt(LIVE_AUTO_COMMIT_CHARS, v).apply()
+
+    /** 打ち間違い（隣のキーを押した）を直した候補も出すか */
+    var typoCorrection: Boolean
+        get() = sp.getBoolean(TYPO_CORRECTION, true)
+        set(v) = sp.edit().putBoolean(TYPO_CORRECTION, v).apply()
+
+    var userWordsText: String
+        get() = sp.getString(USER_WORDS, "").orEmpty()
+        set(v) = sp.edit().putString(USER_WORDS, v).apply()
 
     /**
      * 登録した語。設定画面では1行に「よみ 語」（空白かタブで区切る）で書く。読みはひらがな
@@ -189,10 +365,14 @@ class Prefs(context: Context) {
         }.toList()
 
     /** 並べ直しを始めるまでの待ち時間（仮に100ms。未決事項） */
-    val rerankDelayMs: Int get() = sp.getInt(RERANK_DELAY, 100)
+    var rerankDelayMs: Int
+        get() = sp.getInt(RERANK_DELAY, 100)
+        set(v) = sp.edit().putInt(RERANK_DELAY, v).apply()
 
     /** 候補を表示してから、並べ直しで入れ替えてよくなるまでの時間（仮。未決事項） */
-    val candidateHoldMs: Int get() = sp.getInt(CANDIDATE_HOLD, 300)
+    var candidateHoldMs: Int
+        get() = sp.getInt(CANDIDATE_HOLD, 300)
+        set(v) = sp.edit().putInt(CANDIDATE_HOLD, v).apply()
 
     /** ブラウザ以外に文脈を使わないアプリ */
     var extraContextExcludedPackages: Set<String>
@@ -206,12 +386,12 @@ class Prefs(context: Context) {
 
     /** 設定を初期化する。登録した単語と最近使った記号は残す */
     fun resetSettings() {
-        val words = sp.getString(USER_WORDS, null)
-        val recent = sp.getString(RECENT_SYMBOLS, null)
+        // 登録した単語・最近使った記号・Gmail のアカウント（入れ直すのが手間なもの）は残す
+        val kept = listOf(USER_WORDS, RECENT_SYMBOLS, GMAIL_ADDRESS, GMAIL_PASSWORD)
+            .mapNotNull { key -> sp.getString(key, null)?.let { key to it } }
         sp.edit().clear().apply()
         sp.edit().apply {
-            if (words != null) putString(USER_WORDS, words)
-            if (recent != null) putString(RECENT_SYMBOLS, recent)
+            for ((key, value) in kept) putString(key, value)
         }.apply()
     }
 
@@ -225,6 +405,19 @@ class Prefs(context: Context) {
         const val MAX_RECENT_SYMBOLS = 40
         const val DEFAULT_FLICK_THRESHOLD_DP = 24
         const val DEFAULT_FLICK_MIN_DURATION_MS = 70
+        /**
+         * 自動で確定し始める読みの長さの初期値。実機（S25 Edge）で、読みが20文字までなら確かめ直しが打鍵の95%で
+         * 次の打鍵までに終わり（中央値 55ms）、21〜40文字では 36%（156ms）だった
+         */
+        const val DEFAULT_LIVE_AUTO_COMMIT_CHARS = 20
+        /** 打ち直しに移る距離を決めていないときの、フリックの距離に対する倍率 */
+        private const val DEFAULT_RETARGET_RATIO = 2.5f
+        const val MIN_RETARGET_DISTANCE_DP = 20
+        const val MAX_RETARGET_DISTANCE_DP = 160
+
+        /** 打ち直しに移る距離の初期値（dp）。フリックの距離の2.5倍 */
+        fun defaultRetargetDistanceDp(flickThresholdDp: Int): Int =
+            Math.round(flickThresholdDp * DEFAULT_RETARGET_RATIO).coerceIn(MIN_RETARGET_DISTANCE_DP, MAX_RETARGET_DISTANCE_DP)
         private val OLD_TOOLBAR_DEFAULT = setOf("CURSOR_LEFT", "CURSOR_RIGHT", "TYPE_CLIPBOARD", "SETTINGS", "HIDE")
         private val OLD_TOOLBAR_DEFAULTS = setOf(
             OLD_TOOLBAR_DEFAULT,
@@ -237,6 +430,33 @@ class Prefs(context: Context) {
         const val KEY_TEXT_SCALE = "key_text_scale"
         const val CANDIDATE_HEIGHT = "candidate_height_dp"
         const val KEY_PREVIEW = "key_preview"
+        const val ONE_TIME_CODE = "one_time_code"
+        const val GMAIL_ADDRESS = "gmail_address"
+        const val GMAIL_ENABLED = "gmail_enabled"
+        const val GMAIL_PASSWORD = "gmail_password"
+        const val THEME_BACKGROUND = "theme_background"
+        const val THEME_KEY = "theme_key"
+        const val THEME_FUNC_KEY = "theme_func_key"
+        const val THEME_TEXT = "theme_text"
+        const val THEME_ACCENT = "theme_accent"
+        const val THEME_TINT = "theme_tint"
+        const val THEME_TINT_PERCENT = "theme_tint_percent"
+        const val THEME_BAR_BACKGROUND = "theme_bar_background"
+        const val THEME_BAR_TEXT = "theme_bar_text"
+        const val THEME_SYSTEM_BASE = "theme_system_base"
+        val THEME_COLOR_KEYS = listOf(
+            THEME_BACKGROUND, THEME_KEY, THEME_FUNC_KEY, THEME_TEXT, THEME_ACCENT, THEME_TINT,
+            THEME_BAR_BACKGROUND, THEME_BAR_TEXT,
+        )
+
+        /** 「#RRGGBB」を色に。読めなければ null */
+        fun parseColor(text: String?): Int? {
+            val hex = text?.trim()?.removePrefix("#") ?: return null
+            if (hex.length != 6) return null
+            return hex.toIntOrNull(16)?.let { it or 0xFF000000.toInt() }
+        }
+
+        fun formatColor(color: Int): String = "#%06X".format(color and 0xFFFFFF)
         const val VIBRATE = "vibrate"
         const val SOUND = "sound"
         const val FULL_WIDTH_DIGITS = "full_width_digits"
@@ -247,6 +467,7 @@ class Prefs(context: Context) {
         const val FLICK_THRESHOLD = "flick_threshold_dp"
         const val FLICK_MIN_DURATION = "flick_min_duration_ms"
         const val FLICK_MAP = "flick_map"
+        const val RETARGET_DISTANCE = "retarget_distance_dp"
         const val ENGINE_CONFIG = "engine_config"
         const val ENGINE_DRAFTER = "engine_drafter"
         const val ENGINE_VERIFIER = "engine_verifier"
@@ -259,8 +480,11 @@ class Prefs(context: Context) {
         const val USER_WORDS = "user_words"
         const val TYPO_CORRECTION = "typo_correction"
         const val LIVE_CONVERSION = "live_conversion"
+        const val LIVE_AUTO_COMMIT_CHARS = "live_auto_commit_chars"
         const val ENGLISH_PREDICTION = "english_prediction"
         const val AGENT_ENABLED = "agent_enabled"
+        const val LFM_TAGGING = "lfm_tagging"
+        const val LFM_ONE_TIME_CODE = "lfm_one_time_code"
         const val AGENT_RESIDENT = "agent_resident"
         const val RERANK_DELAY = "rerank_delay_ms"
         const val CANDIDATE_HOLD = "candidate_hold_ms"

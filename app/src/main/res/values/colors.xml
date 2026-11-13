@@ -13,4 +13,28 @@
     <color name="launcher_bg">#FF2F6FE0</color>
     <!-- スペースで選択中の候補の背景 -->
     <color name="candidate_selected_bg">#FFC9DBFF</color>
+    <!-- デフォルト（モノトーン）。地より明るい文字キーと、地より少し暗い機能キーで差を付ける（桜・抹茶と同じ組み立て） -->
+    <color name="mono_keyboard_bg">#FFE6E6E6</color>
+    <color name="mono_key_bg">#FFFBF8FC</color>
+    <color name="mono_func_key_bg">#FFD3D3D3</color>
+    <color name="mono_key_pressed">#FFC0BDBC</color>
+    <color name="mono_key_text">#FF383429</color>
+    <color name="mono_key_hint">#FF8F8C87</color>
+    <color name="mono_balloon_bg">#FFEBE8EB</color>
+    <color name="mono_candidate_divider">#33383429</color>
+    <color name="mono_key_enter">#FF999999</color>
+    <color name="mono_key_enter_text">#FFFFFFFF</color>
+    <color name="mono_balloon_selected">#FFCECCCE</color>
+    <!-- 設定アプリの配色（LiConve）。灰青の文字と差し色、明るい灰色の面 -->
+    <color name="brand_primary">#FF7F8B99</color>
+    <color name="brand_on_primary">#FFFFFFFF</color>
+    <color name="brand_primary_container">#FFE7EAEE</color>
+    <color name="brand_on_primary_container">#FF4C5764</color>
+    <color name="brand_background">#FFFFFFFF</color>
+    <color name="brand_surface_container">#FFF3F3F4</color>
+    <color name="brand_surface_variant">#FFE6E7E9</color>
+    <color name="brand_on_surface">#FF4F5A67</color>
+    <color name="brand_on_surface_variant">#FF8D98A5</color>
+    <color name="brand_outline">#FFB9C0C8</color>
+    <color name="brand_outline_variant">#FFE4E6E9</color>
 </resources>

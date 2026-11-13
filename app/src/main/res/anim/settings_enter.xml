@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 設定画面の行き来。標準の fade_in（500ms）は遅いので、短くして少しだけ横から入れる -->
+<set xmlns:android="http://schemas.android.com/apk/res/android"
+    android:duration="150"
+    android:interpolator="@android:interpolator/decelerate_quad">
+    <alpha android:fromAlpha="0" android:toAlpha="1" />
+    <translate android:fromXDelta="4%" android:toXDelta="0" />
+</set>

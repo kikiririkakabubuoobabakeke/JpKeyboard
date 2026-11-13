@@ -5,14 +5,13 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
 import com.google.android.material.appbar.MaterialToolbar
-import com.google.android.material.color.DynamicColors
 import dev.jpkeyboard.R
 
 /** 設定画面。各項目の画面は同じアクティビティの中で Fragment を切り替えて出す */
 class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPreferenceStartFragmentCallback {
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        DynamicColors.applyToActivityIfAvailable(this)
+        // 壁紙の色（Dynamic Colors）は使わず、LiConve の落ち着いた灰青の配色にそろえる
         super.onCreate(savedInstanceState)
         // 実機で CPU と GPU の速さを比べる（adb から --ez bench true を付けて開いたときだけ）
         runBenchmarkIfRequested(intent)
