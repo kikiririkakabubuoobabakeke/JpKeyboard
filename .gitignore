@@ -18,3 +18,6 @@ core/build-pc/
 *.jks
 app/release/
 
+
+# 学習データ（青空文庫など。リポジトリに入れない）
+data/
