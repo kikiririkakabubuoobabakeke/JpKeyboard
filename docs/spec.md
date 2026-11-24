@@ -530,4 +530,5 @@ Android 15 以降は、認証コードを含む通知の中身を一般のアプ
 - [roadmap.md](roadmap.md): 実装状況と今後の予定
 - [live-conversion.md](live-conversion.md): ライブ変換の設計メモ
 - [tagger-service.md](tagger-service.md): LFM3 タガーの設計
+- [design.md](design.md): 見た目の決まり（ほかのアプリでも同じ見た目を作るための値と作り方）
 - [research-sumire.md](research-sumire.md): 調査メモ
