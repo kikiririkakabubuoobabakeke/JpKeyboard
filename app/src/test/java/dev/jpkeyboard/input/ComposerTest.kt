@@ -176,4 +176,70 @@ class ComposerTest {
         d.type('o')
         assertEquals("かんお", d.display)
     }
+
+    @Test fun insertInMiddle() {
+        val c = typed("kyouhaatui")       // きょうはあつい
+        c.beginInsert(4)                  // 「きょうは」のあと
+        assertTrue(c.isInserting)
+        "totemo".forEach(c::type)
+        assertEquals("きょうはとてもあつい", c.display)
+        assertEquals("きょうはとてもあつい", c.reading)
+        assertEquals(7, c.insertPoint)
+        c.endInsert()
+        assertFalse(c.isInserting)
+        "yo".forEach(c::type)             // 挿入をやめたら末尾に足す
+        assertEquals("きょうはとてもあついよ", c.reading)
+    }
+
+    @Test fun insertPendingStaysAtCursor() {
+        val c = typed("aiu")
+        c.beginInsert(1)
+        c.type('k')
+        assertEquals("あkいう", c.display)
+        assertEquals(2, c.insertPoint)
+        c.type('a')
+        assertEquals("あかいう", c.display)
+        c.beginInsert(0)
+        "hon".forEach(c::type)            // 打ちかけの n は、挿入をやめると ん
+        assertEquals("ほnあかいう", c.display)
+        assertEquals("ほんあかいう", c.reading)
+        assertEquals("ほんあかいう", c.kanaWithFinalN)
+        c.endInsert()
+        assertEquals("ほんあかいう", c.display)
+    }
+
+    @Test fun backspaceWhileInserting() {
+        val c = typed("kyouha")            // きょうは
+        c.beginInsert(2)                    // 「きょ」のあと（「きょ」は1単位のまま、「う」の前）
+        c.backspace()                       // 「ょ」を消す
+        assertEquals("きうは", c.display)
+        assertEquals(1, c.insertPoint)
+        "ma".forEach(c::type)
+        assertEquals("きまうは", c.display)
+        c.backspace()
+        c.backspace()
+        c.backspace()                       // 先頭まで来たら、それ以上は消さない
+        assertEquals("うは", c.display)
+        assertEquals(0, c.insertPoint)
+    }
+
+    @Test fun dropPrefixEndsInsert() {
+        val c = typed("aiueo")
+        c.beginInsert(2)
+        "ka".forEach(c::type)
+        c.dropPrefix(2)
+        assertFalse(c.isInserting)
+        assertEquals("かうえお", c.reading)
+    }
+
+    @Test fun insertEndsWhenEmptied() {
+        val c = typed("ai")
+        c.beginInsert(2)
+        c.backspace()
+        c.backspace()
+        assertFalse(c.isInserting)
+        "u".forEach(c::type)
+        assertFalse(c.isInserting)
+        assertEquals("う", c.display)
+    }
 }

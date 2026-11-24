@@ -1,5 +1,5 @@
 // zenz-v3 のプロンプト組み立て。
-// 書式は Sumire の zenz_bridge.cpp（MIT, KazumaProject/JapaneseKeyboard）と azooKey の Zenzai を参考にした。
+// 書式は zenz（Miwa-Keita/zenz-v3.2）が決めているものに合わせた（azooKey の Zenzai の組み立て方も参考にした）。
 #pragma once
 
 #include <cstdint>

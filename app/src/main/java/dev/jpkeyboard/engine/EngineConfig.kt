@@ -32,9 +32,9 @@ data class EngineConfig(val drafter: Drafter, val verifier: ZenzModel?, val rewr
     enum class Preset(val config: EngineConfig?) {
         /** xsmall が下書きを書き、small が確かめ直す。最初に出る候補の質が高い */
         XSMALL_SMALL(DEFAULT),
-        /** 辞書が下書き、食い違ったら xsmall が書き直し、small が確かめ直す。確かめ直しまでの合計が最も速い */
+        /** 辞書が下書き、食い違ったら xsmall が書き直し、small が確かめ直す。確かめ直しまでの合計が最も速い（「速さ重視」） */
         DICT_SMALL(EngineConfig(Drafter.DICTIONARY, ZenzModel.SMALL, ZenzModel.XSMALL)),
-        /** 辞書が下書き、small が確かめ直して自分で書き直す。xsmall を読み込まないので軽い */
+        /** 辞書が下書き、small が確かめ直して自分で書き直す。xsmall を読み込まないのでメモリが少なくて済む（「メモリ節約」） */
         DICT_SMALL_LITE(EngineConfig(Drafter.DICTIONARY, ZenzModel.SMALL, ZenzModel.SMALL)),
         /** 下書き・確かめ直し・書き直しを個別に選ぶ */
         CUSTOM(null),

@@ -40,6 +40,7 @@ import dev.jpkeyboard.engine.ZenzModel
 import dev.jpkeyboard.keyboard.KeyboardPreview
 import dev.jpkeyboard.keyboard.KeyboardTheme
 import dev.jpkeyboard.keyboard.KeyboardView
+import dev.jpkeyboard.keyboard.KeyboardFont
 import dev.jpkeyboard.keyboard.ToolbarButton
 import dev.jpkeyboard.otp.GmailImap
 import dev.jpkeyboard.otp.OneTimeCodeListener
@@ -215,8 +216,6 @@ class SettingsFragment : Fragment() {
                     SettingsUi.sliderRow(
                         ctx,
                         title = "自動で確定し始める長さ",
-                        summary = "ライブ変換で、入力中の読みがこの文字数を超えたら、先頭の文節から自動で確定する。" +
-                            "長いまま打ち続けると変換が追いつかなくなる。0 なら自動では確定しない",
                         value = prefs.liveAutoCommitChars,
                         min = 0,
                         max = 60,
@@ -247,7 +246,27 @@ class SettingsFragment : Fragment() {
                 }
                 addView(engineRow.root)
                 addView(SettingsUi.divider(ctx))
-                addView(SettingsUi.actionRow(ctx, title = "単語の登録", showChevron = true) { showUserWordsDialog(ctx) }.root)
+                addView(SettingsUi.actionRow(ctx, title = "単語の登録", showChevron = true) { openFragment(UserWordsFragment(), "単語の登録") }.root)
+                addView(SettingsUi.divider(ctx))
+                addView(
+                    SettingsUi.switchRow(ctx, title = "クリップボードの履歴を残す", checked = prefs.clipboardHistoryEnabled) {
+                        prefs.clipboardHistoryEnabled = it
+                    }.root,
+                )
+                addView(SettingsUi.divider(ctx))
+                addView(
+                    SettingsUi.actionRow(ctx, title = "クリップボードの履歴を消す") {
+                        AppDialogBuilder(ctx)
+                            .setTitle("クリップボードの履歴を消す")
+                            .setMessage("残している履歴をすべて消します。")
+                            .setPositiveButton("消す") { _, _ ->
+                                prefs.clipboardHistory = emptyList()
+                                Toast.makeText(ctx, "クリップボードの履歴を消しました", Toast.LENGTH_SHORT).show()
+                            }
+                            .setNegativeButton("キャンセル", null)
+                            .show()
+                    }.root,
+                )
                 addView(SettingsUi.divider(ctx))
                 addView(
                     SettingsUi.actionRow(ctx, title = "文脈を使わないアプリ", showChevron = true) {
@@ -267,29 +286,6 @@ class SettingsFragment : Fragment() {
                 addView(SettingsUi.switchRow(ctx, title = "空白を全角", checked = prefs.fullWidthSpace) { prefs.fullWidthSpace = it }.root)
             },
         )
-    }
-
-    /** 単語の登録（1行に「よみ 単語」） */
-    private fun showUserWordsDialog(ctx: Context) {
-        val pad = SettingsUi.dp(ctx, 20f)
-        val editor = EditText(ctx).apply {
-            setText(prefs.userWordsText)
-            minLines = 7
-            gravity = Gravity.TOP or Gravity.START
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-            hint = "ななしたろう 名無し太郎\n0901111111 0901111111"
-        }
-        val box = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, SettingsUi.dp(ctx, 8f), pad, 0)
-            addView(editor)
-        }
-        MaterialAlertDialogBuilder(ctx)
-            .setTitle("単語の登録（よみ 単語）")
-            .setView(box)
-            .setPositiveButton("保存") { _, _ -> prefs.userWordsText = editor.text.toString().trim() }
-            .setNegativeButton("キャンセル", null)
-            .show()
     }
 
     private fun buildKeysPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
@@ -328,8 +324,6 @@ class SettingsFragment : Fragment() {
                     SettingsUi.sliderRow(
                         ctx,
                         title = "打ち直しに移る距離",
-                        summary = "記号のある向きでも、これ以上指を動かすと、指の下のキーへの打ち直しになる。" +
-                            "短いと隣のキーの文字が入りやすく、長いと記号が入りやすい。フリックの距離より短くはならない",
                         value = prefs.retargetDistanceDp,
                         min = Prefs.MIN_RETARGET_DISTANCE_DP,
                         max = Prefs.MAX_RETARGET_DISTANCE_DP,
@@ -355,42 +349,91 @@ class SettingsFragment : Fragment() {
                 val tbRow = SettingsUi.actionRow(ctx, title = "ツールバーのボタン", showChevron = true)
                 tbRow.root.setOnClickListener { showToolbarButtonsDialog(ctx) }
                 addView(tbRow.root)
+                addView(SettingsUi.divider(ctx))
+                val latinRow = SettingsUi.actionRow(ctx, title = "キーボードの英字の字", summary = prefs.keyboardFontLatin.label, showChevron = true)
+                latinRow.root.setOnClickListener {
+                    showKeyboardFontDialog(ctx, "キーボードの英字の字", prefs.keyboardFontLatin, { it.label }) {
+                        prefs.keyboardFontLatin = it
+                        latinRow.summaryView.text = it.label
+                    }
+                }
+                addView(latinRow.root)
+                addView(SettingsUi.divider(ctx))
+                val jaRow = SettingsUi.actionRow(ctx, title = "キーボードの日本語の字", summary = prefs.keyboardFontJapanese.label, showChevron = true)
+                jaRow.root.setOnClickListener {
+                    showKeyboardFontDialog(ctx, "キーボードの日本語の字", prefs.keyboardFontJapanese, { it.label }) {
+                        prefs.keyboardFontJapanese = it
+                        jaRow.summaryView.text = it.label
+                    }
+                }
+                addView(jaRow.root)
             },
         )
         addView(
             SettingsUi.card(ctx) {
                 addView(
-                    SettingsUi.sliderRow(ctx, title = "キーの高さ（縦）", value = prefs.keyHeightDp, min = 36, max = 72, unit = " dp") {
+                    SettingsUi.sliderRow(ctx, title = "縦向きのキーの高さ", value = prefs.keyHeightDp, min = 36, max = 72, unit = " dp") {
                         prefs.keyHeightDp = it
                     }.root,
                 )
                 addView(SettingsUi.divider(ctx))
                 addView(
-                    SettingsUi.sliderRow(ctx, title = "キーの高さ（横）", value = prefs.keyHeightLandscapeDp, min = 28, max = 60, unit = " dp") {
+                    SettingsUi.sliderRow(ctx, title = "横向きのキーの高さ", value = prefs.keyHeightLandscapeDp, min = 28, max = 60, unit = " dp") {
                         prefs.keyHeightLandscapeDp = it
                     }.root,
                 )
                 addView(SettingsUi.divider(ctx))
                 addView(
-                    SettingsUi.sliderRow(ctx, title = "キーの文字の大きさ", value = prefs.keyTextScalePercent, min = 70, max = 140, step = 5, unit = "%") {
+                    SettingsUi.sliderRow(ctx, title = "キーの文字の大きさ", value = prefs.keyTextScalePercent, min = 60, max = 160, step = 5, unit = "%") {
                         prefs.keyTextScalePercent = it
                     }.root,
                 )
                 addView(SettingsUi.divider(ctx))
                 addView(
-                    SettingsUi.sliderRow(ctx, title = "候補バーの高さ", value = prefs.candidateHeightDp, min = 32, max = 60, unit = " dp") {
+                    SettingsUi.sliderRow(ctx, title = "候補バーの高さ", value = prefs.candidateHeightDp, min = 28, max = 52, unit = " dp") {
                         prefs.candidateHeightDp = it
+                    }.root,
+                )
+                addView(SettingsUi.divider(ctx))
+                addView(
+                    SettingsUi.sliderRow(ctx, title = "候補の文字の大きさ", value = prefs.candidateTextScalePercent, min = 60, max = 160, step = 5, unit = "%") {
+                        prefs.candidateTextScalePercent = it
+                    }.root,
+                )
+                addView(SettingsUi.divider(ctx))
+                addView(
+                    SettingsUi.sliderRow(ctx, title = "ツールバーのボタンの大きさ", value = prefs.toolbarIconScalePercent, min = 60, max = 160, step = 5, unit = "%") {
+                        prefs.toolbarIconScalePercent = it
                     }.root,
                 )
             },
         )
     }
 
+    /** キーボードの字を選ぶ。次にキーボードを出したときから変わる */
+    private fun showKeyboardFontDialog(
+        ctx: Context,
+        title: String,
+        current: KeyboardFont,
+        label: (KeyboardFont) -> String,
+        onChosen: (KeyboardFont) -> Unit,
+    ) {
+        val fonts = KeyboardFont.entries
+        AppDialogBuilder(ctx)
+            .setTitle(title)
+            .setSingleChoiceItems(fonts.map(label).toTypedArray(), fonts.indexOf(current)) { dialog, which ->
+                onChosen(fonts[which])
+                dialog.dismiss()
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
     private fun showToolbarButtonsDialog(ctx: Context) {
         val selectable = ToolbarButton.entries.filter { it != ToolbarButton.MAIL_CODE }
         val current = prefs.toolbarButtons.toSet()
         val checked = BooleanArray(selectable.size) { selectable[it] in current }
-        MaterialAlertDialogBuilder(ctx)
+        AppDialogBuilder(ctx)
             .setTitle("ツールバーのボタン")
             .setMultiChoiceItems(selectable.map { it.label }.toTypedArray(), checked) { _, which, isChecked ->
                 checked[which] = isChecked
@@ -500,7 +543,7 @@ class SettingsFragment : Fragment() {
                         smsPermission.launch(android.Manifest.permission.READ_SMS)
                     }
                 }
-                val gmailSw = SettingsUi.switchRow(ctx, title = "Gmail（IMAP）", checked = prefs.gmailEnabled) { enabled ->
+                val gmailSw = SettingsUi.switchRow(ctx, title = "Gmail", checked = prefs.gmailEnabled) { enabled ->
                     prefs.setGmailEnabled(enabled)
                     if (!enabled) GmailImap.stop()
                     updateOneTimeCodeAccess()
@@ -677,7 +720,7 @@ class SettingsFragment : Fragment() {
         onSelected: (value: String, label: String) -> Unit,
     ) {
         val checked = values.indexOf(currentValue).coerceAtLeast(0)
-        MaterialAlertDialogBuilder(ctx)
+        AppDialogBuilder(ctx)
             .setTitle(title)
             .setSingleChoiceItems(labels, checked) { dialog, which ->
                 onSelected(values[which], labels[which])
@@ -699,7 +742,7 @@ class SettingsFragment : Fragment() {
             setPadding(pad, SettingsUi.dp(ctx, 8f), pad, 0)
             addView(input)
         }
-        MaterialAlertDialogBuilder(ctx)
+        AppDialogBuilder(ctx)
             .setTitle(title)
             .setView(box)
             .setPositiveButton("保存") { _, _ -> onSave(input.text.toString().trim()) }
@@ -754,7 +797,7 @@ class SettingsFragment : Fragment() {
             setText(prefs.gmailAddress ?: "")
         }
         val password = EditText(ctx).apply {
-            hint = "アプリパスワード（16文字）"
+            hint = "16文字のアプリパスワード"
             setSingleLine()
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
@@ -765,7 +808,7 @@ class SettingsFragment : Fragment() {
             addView(address)
             addView(password)
         }
-        val builder = MaterialAlertDialogBuilder(ctx)
+        val builder = AppDialogBuilder(ctx)
             .setTitle("Gmail から読み取る")
             .setView(content)
             .setPositiveButton("確かめて保存", null)
@@ -815,13 +858,13 @@ class SettingsFragment : Fragment() {
         row.summaryView.text = when {
             downloader != null -> "ダウンロード中…"
             file != null -> "ダウンロード済み"
-            else -> "未ダウンロード（1.1GB）"
+            else -> "未ダウンロード（約1.1GB）"
         }
     }
 
     private fun confirmDeleteModel() {
         val ctx = context ?: return
-        MaterialAlertDialogBuilder(ctx)
+        AppDialogBuilder(ctx)
             .setTitle("LFM3 モデルを削除")
             .setMessage("端末内のモデル（約1.1GB）を削除します。")
             .setPositiveButton("削除") { _, _ ->
@@ -836,7 +879,7 @@ class SettingsFragment : Fragment() {
 
     private fun confirmResetSettings() {
         val ctx = context ?: return
-        MaterialAlertDialogBuilder(ctx)
+        AppDialogBuilder(ctx)
             .setTitle("設定を初期化")
             .setMessage("登録した単語・最近使った記号・Gmail のアカウントは残ります。")
             .setPositiveButton("初期化") { _, _ ->
@@ -871,7 +914,7 @@ class SettingsFragment : Fragment() {
         }
 
         val model = Lfm3Model.Downloader(ctx.applicationContext)
-        val dialog = MaterialAlertDialogBuilder(ctx)
+        val dialog = AppDialogBuilder(ctx)
             .setTitle("LFM3 モデルをダウンロード")
             .setView(content)
             .setNegativeButton("キャンセル") { _, _ ->
@@ -927,7 +970,7 @@ class SettingsFragment : Fragment() {
             if (downloader !== model || progressBar !== bar || progressText !== label) return@post
             bar.progress = percent
             val mb = 1024L * 1024L
-            label.text = "${percent / 10}%（${received / mb} / ${total / mb} MB）"
+            label.text = "${percent / 10}%・${received / mb} / ${total / mb} MB"
         }
     }
 

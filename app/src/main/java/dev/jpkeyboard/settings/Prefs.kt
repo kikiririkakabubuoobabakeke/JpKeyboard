@@ -27,14 +27,48 @@ class Prefs(context: Context) {
         get() = sp.getInt(KEY_HEIGHT_LANDSCAPE, 40)
         set(v) = sp.edit().putInt(KEY_HEIGHT_LANDSCAPE, v).apply()
 
-    /** キーの文字の大きさ（%） */
+    /**
+     * キーの文字の大きさ（%）。100% は以前の 70%（[TEXT_SCALE_BASE]）。
+     * 以前の値（key_text_scale）があれば、今の単位に直して使う
+     */
     var keyTextScalePercent: Int
-        get() = sp.getInt(KEY_TEXT_SCALE, 100)
-        set(v) = sp.edit().putInt(KEY_TEXT_SCALE, v).apply()
+        get() = rescaledPercent(KEY_TEXT_SCALE_V2, KEY_TEXT_SCALE)
+        set(v) = sp.edit().putInt(KEY_TEXT_SCALE_V2, v).apply()
+
+    /** キーボードの英字の字の種類 */
+    var keyboardFontLatin: dev.jpkeyboard.keyboard.KeyboardFont
+        get() = dev.jpkeyboard.keyboard.KeyboardFont.of(sp.getString(KEYBOARD_FONT_LATIN, null), dev.jpkeyboard.keyboard.KeyboardFont.DEFAULT_LATIN)
+        set(v) = sp.edit().putString(KEYBOARD_FONT_LATIN, v.name).apply()
+
+    /** キーボードの日本語（かな・漢字）の字の種類 */
+    var keyboardFontJapanese: dev.jpkeyboard.keyboard.KeyboardFont
+        get() = dev.jpkeyboard.keyboard.KeyboardFont.of(sp.getString(KEYBOARD_FONT_JAPANESE, null), dev.jpkeyboard.keyboard.KeyboardFont.DEFAULT_JAPANESE)
+        set(v) = sp.edit().putString(KEYBOARD_FONT_JAPANESE, v.name).apply()
+
+    /**
+     * 候補の文字の大きさ（%。候補バーの高さから決めた大きさに掛ける）。100% は以前の 70%（[TEXT_SCALE_BASE]）。
+     * 以前の値（candidate_text_scale）があれば、今の単位に直して使う
+     */
+    var candidateTextScalePercent: Int
+        get() = rescaledPercent(CANDIDATE_TEXT_SCALE_V2, CANDIDATE_TEXT_SCALE)
+        set(v) = sp.edit().putInt(CANDIDATE_TEXT_SCALE_V2, v).apply()
+
+    /** ツールバーのボタンの大きさ（%）。100% は以前の大きさの 70%（[TEXT_SCALE_BASE]） */
+    var toolbarIconScalePercent: Int
+        get() = sp.getInt(TOOLBAR_ICON_SCALE, 100)
+        set(v) = sp.edit().putInt(TOOLBAR_ICON_SCALE, v).apply()
+
+    /** 以前の単位（今の 100% が 70%）で保存した大きさを、今の単位に直す（5% 刻み）。なければ 100% */
+    private fun rescaledPercent(key: String, oldKey: String): Int {
+        if (sp.contains(key)) return sp.getInt(key, 100)
+        val old = sp.getInt(oldKey, -1)
+        if (old <= 0) return 100
+        return (Math.round(old / TEXT_SCALE_BASE / 5f) * 5)
+    }
 
     /** 候補バーの高さ（dp） */
     var candidateHeightDp: Int
-        get() = sp.getInt(CANDIDATE_HEIGHT, 42)
+        get() = sp.getInt(CANDIDATE_HEIGHT, 40)
         set(v) = sp.edit().putInt(CANDIDATE_HEIGHT, v).apply()
 
     /** キーの上に吹き出しを出す */
@@ -161,7 +195,7 @@ class Prefs(context: Context) {
     var toolbarButtons: List<ToolbarButton>
         get() {
             val set = sp.getStringSet(TOOLBAR_BUTTONS, null) ?: return ToolbarButton.DEFAULT
-            // 前の初期値のまま保存されていれば、新しい初期値（エージェントを足したもの）を使う
+            // 前の初期値のまま保存されていれば、新しい初期値を使う
             if (set in OLD_TOOLBAR_DEFAULTS) return ToolbarButton.DEFAULT
             return ToolbarButton.entries.filter { it.name in set }
         }
@@ -356,13 +390,11 @@ class Prefs(context: Context) {
         set(v) = sp.edit().putString(USER_WORDS, v).apply()
 
     /**
-     * 登録した語。設定画面では1行に「よみ 語」（空白かタブで区切る）で書く。読みはひらがな
+     * 登録した語（読み, 語）。保存は1行に「よみ 語」（空白かタブで区切る）のテキストで、テキストで編集するときもこの形
      */
-    val userWords: List<Pair<String, String>>
-        get() = sp.getString(USER_WORDS, "").orEmpty().lineSequence().mapNotNull { line ->
-            val parts = line.trim().split(Regex("[\\s\u3000]+"), limit = 2)
-            if (parts.size == 2 && parts[0].isNotEmpty() && parts[1].isNotEmpty()) parts[0] to parts[1] else null
-        }.toList()
+    var userWords: List<Pair<String, String>>
+        get() = parseUserWords(sp.getString(USER_WORDS, "").orEmpty())
+        set(v) = sp.edit().putString(USER_WORDS, v.joinToString("\n") { (r, w) -> "$r $w" }).apply()
 
     /** 並べ直しを始めるまでの待ち時間（仮に100ms。未決事項） */
     var rerankDelayMs: Int
@@ -379,15 +411,45 @@ class Prefs(context: Context) {
         get() = sp.getStringSet(CONTEXT_EXCLUDED, emptySet())!!
         set(v) = sp.edit().putStringSet(CONTEXT_EXCLUDED, v).apply()
 
+    /** 文脈を使ってよいブラウザ。ブラウザは初めは文脈を使わず、ここに入れたものだけ使う */
+    var contextAllowedBrowsers: Set<String>
+        get() = sp.getStringSet(CONTEXT_ALLOWED_BROWSERS, emptySet())!!
+        set(v) = sp.edit().putStringSet(CONTEXT_ALLOWED_BROWSERS, v).apply()
+
     /** 最近使った絵文字・記号（新しい順） */
     var recentSymbols: List<String>
         get() = sp.getString(RECENT_SYMBOLS, null)?.split('\n')?.filter { it.isNotEmpty() } ?: emptyList()
         set(v) = sp.edit().putString(RECENT_SYMBOLS, v.joinToString("\n")).apply()
 
-    /** 設定を初期化する。登録した単語と最近使った記号は残す */
+    /** コピーしたものを履歴に残す */
+    var clipboardHistoryEnabled: Boolean
+        get() = sp.getBoolean(CLIPBOARD_HISTORY_ENABLED, true)
+        set(v) = sp.edit().putBoolean(CLIPBOARD_HISTORY_ENABLED, v).apply()
+
+    /** クリップボードの履歴（新しい順）。改行を含むことがあるので JSON の配列で持つ */
+    var clipboardHistory: List<String>
+        get() = runCatching {
+            val a = org.json.JSONArray(sp.getString(CLIPBOARD_HISTORY, "[]"))
+            List(a.length()) { a.getString(it) }
+        }.getOrDefault(emptyList())
+        set(v) = sp.edit().putString(CLIPBOARD_HISTORY, org.json.JSONArray(v).toString()).apply()
+
+    /** 履歴の先頭に足す（同じものは前から消して先頭へ）。長すぎるものは残さない */
+    fun addClipboardHistory(text: String) {
+        if (text.isBlank() || text.length > MAX_CLIPBOARD_CHARS) return
+        val now = clipboardHistory
+        if (now.firstOrNull() == text) return
+        clipboardHistory = (listOf(text) + now.filter { it != text }).take(MAX_CLIPBOARD_HISTORY)
+    }
+
+    fun removeClipboardHistory(text: String) {
+        clipboardHistory = clipboardHistory.filter { it != text }
+    }
+
+    /** 設定を初期化する。登録した単語・最近使った記号・クリップボードの履歴は残す */
     fun resetSettings() {
-        // 登録した単語・最近使った記号・Gmail のアカウント（入れ直すのが手間なもの）は残す
-        val kept = listOf(USER_WORDS, RECENT_SYMBOLS, GMAIL_ADDRESS, GMAIL_PASSWORD)
+        // 登録した単語・最近使った記号・クリップボードの履歴・Gmail のアカウント（入れ直すのが手間なもの）は残す
+        val kept = listOf(USER_WORDS, RECENT_SYMBOLS, CLIPBOARD_HISTORY, GMAIL_ADDRESS, GMAIL_PASSWORD)
             .mapNotNull { key -> sp.getString(key, null)?.let { key to it } }
         sp.edit().clear().apply()
         sp.edit().apply {
@@ -422,13 +484,31 @@ class Prefs(context: Context) {
         private val OLD_TOOLBAR_DEFAULTS = setOf(
             OLD_TOOLBAR_DEFAULT,
             setOf("SYMBOLS") + OLD_TOOLBAR_DEFAULT,
+            // 絵文字・エージェント・貼り付け・設定・閉じる（2026-11 までの初期値）
+            setOf("SYMBOLS", "AGENT", "TYPE_CLIPBOARD", "SETTINGS", "HIDE"),
+            // すべて選択・切り取り・コピー・貼り付け（クリップボードの履歴を足す前の初期値）
+            setOf("SELECT_ALL", "CUT", "COPY", "TYPE_CLIPBOARD"),
         )
         const val RECENT_SYMBOLS = "recent_symbols"
+        const val CONTEXT_ALLOWED_BROWSERS = "context_allowed_browsers"
+        const val CLIPBOARD_HISTORY = "clipboard_history"
+        const val CLIPBOARD_HISTORY_ENABLED = "clipboard_history_enabled"
+        private const val MAX_CLIPBOARD_HISTORY = 50
+        private const val MAX_CLIPBOARD_CHARS = 5000
 
         const val KEY_HEIGHT = "key_height_dp"
         const val KEY_HEIGHT_LANDSCAPE = "key_height_landscape_dp"
         const val KEY_TEXT_SCALE = "key_text_scale"
         const val CANDIDATE_HEIGHT = "candidate_height_dp"
+        const val CANDIDATE_TEXT_SCALE = "candidate_text_scale"
+        const val CANDIDATE_TEXT_SCALE_V2 = "candidate_text_scale_v2"
+        const val KEY_TEXT_SCALE_V2 = "key_text_scale_v2"
+        const val TOOLBAR_ICON_SCALE = "toolbar_icon_scale"
+
+        /** 文字の大きさ 100% のときに、もとの大きさ（キーの高さ・候補バーの高さから決めた大きさ）に掛ける割合 */
+        const val TEXT_SCALE_BASE = 0.7f
+        const val KEYBOARD_FONT_LATIN = "keyboard_font_latin"
+        const val KEYBOARD_FONT_JAPANESE = "keyboard_font_japanese"
         const val KEY_PREVIEW = "key_preview"
         const val ONE_TIME_CODE = "one_time_code"
         const val GMAIL_ADDRESS = "gmail_address"
@@ -450,6 +530,12 @@ class Prefs(context: Context) {
         )
 
         /** 「#RRGGBB」を色に。読めなければ null */
+        /** 1行に「よみ 語」のテキストを (読み, 語) の並びにする。形の合わない行は飛ばす */
+        fun parseUserWords(text: String): List<Pair<String, String>> = text.lineSequence().mapNotNull { line ->
+            val parts = line.trim().split(Regex("[\\s\u3000]+"), limit = 2)
+            if (parts.size == 2 && parts[0].isNotEmpty() && parts[1].isNotEmpty()) parts[0] to parts[1] else null
+        }.toList()
+
         fun parseColor(text: String?): Int? {
             val hex = text?.trim()?.removePrefix("#") ?: return null
             if (hex.length != 6) return null

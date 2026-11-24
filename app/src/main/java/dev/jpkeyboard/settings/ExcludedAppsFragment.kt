@@ -16,7 +16,7 @@ import dev.jpkeyboard.context.BrowserPackages
 
 /**
  * 変換の文脈を使わないアプリを選ぶカード型画面。
- * ブラウザは常に対象外なので固定オン、その他のアプリはスイッチで切り替えられる。
+ * ブラウザは初めはオン（文脈を使わない）で、ほかのアプリと同じくスイッチで切り替えられる。
  */
 class ExcludedAppsFragment : Fragment() {
 
@@ -38,12 +38,20 @@ class ExcludedAppsFragment : Fragment() {
 
         return SettingsUi.pageScroll(ctx) {
             if (browserApps.isNotEmpty()) {
-                addView(SettingsUi.sectionHeader(ctx, "ブラウザ（常に対象外）"))
+                addView(SettingsUi.sectionHeader(ctx, "ブラウザ"))
                 addView(
                     SettingsUi.card(ctx) {
                         browserApps.forEachIndexed { idx, (info, label) ->
                             if (idx > 0) addView(SettingsUi.divider(ctx))
-                            addView(appRow(ctx, pm, info, label, checked = true, enabled = false) {})
+                            // オンが「文脈を使わない」。ブラウザは初めはオンで、オフにしたものだけ文脈を使う
+                            val checked = info.packageName !in prefs.contextAllowedBrowsers
+                            addView(
+                                appRow(ctx, pm, info, label, checked = checked, enabled = true) { next ->
+                                    val set = prefs.contextAllowedBrowsers.toMutableSet()
+                                    if (next) set -= info.packageName else set += info.packageName
+                                    prefs.contextAllowedBrowsers = set
+                                },
+                            )
                         }
                     },
                 )

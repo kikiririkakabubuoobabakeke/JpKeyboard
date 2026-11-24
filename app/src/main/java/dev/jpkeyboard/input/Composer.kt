@@ -26,13 +26,48 @@ class Composer {
     /** pending の各文字の、隣のキーの候補 */
     private val pendingAlts = ArrayList<List<KeyAlt>>()
 
+    /**
+     * 途中に文字を入れているとき（挿入）の、入れる位置（chunks の何番目の前か）。末尾に足しているときは null。
+     * 挿入中は、打ちかけのローマ字（pending）もこの位置にある
+     */
+    private var cursor: Int? = null
+    private val insertIndex: Int get() = cursor ?: chunks.size
+    private fun head(): List<Chunk> = chunks.subList(0, insertIndex)
+    private fun tail(): List<Chunk> = chunks.subList(insertIndex, chunks.size)
+
+    /** 途中に文字を入れているか（すべて消して空になったら、挿入も終わり） */
+    val isInserting: Boolean get() = cursor != null && !isEmpty
+
+    /** 文字を入れる位置（表示の先頭から何文字目か）。挿入中でなければ末尾 */
+    val insertPoint: Int get() = head().sumOf { it.kana.length } + pending.length
+
+    /** 先頭から at 文字のところに、これから打つ文字を入れるようにする */
+    fun beginInsert(at: Int) {
+        endInsert()
+        flushPending()
+        cursor = splitAt(at.coerceIn(0, kanaLength))
+    }
+
+    /** 挿入をやめて、末尾に足す状態に戻す。打ちかけのローマ字はその位置で決める */
+    fun endInsert() {
+        if (cursor == null) return
+        flushPending()
+        cursor = null
+    }
+
+    /** 単位を入れる位置に足す（挿入中なら位置を1つ進める） */
+    private fun addChunk(chunk: Chunk) {
+        chunks.add(insertIndex, chunk)
+        cursor?.let { cursor = it + 1 }
+    }
+
     val isEmpty: Boolean get() = chunks.isEmpty() && pending.isEmpty()
 
     /** ローマ字の途中（「k」だけ打った状態など）なら true */
     val hasPending: Boolean get() = pending.isNotEmpty()
 
     /** 表示用：変換済みのかな＋未確定のローマ字。 */
-    val display: String get() = chunks.joinToString("") { it.kana } + pending
+    val display: String get() = head().joinToString("") { it.kana } + pending + tail().joinToString("") { it.kana }
 
     /** 確定したかなだけ（ローマ字の途中は含まない）。ライブ変換の読みに使う */
     val kana: String get() = chunks.joinToString("") { it.kana }
@@ -50,7 +85,8 @@ class Composer {
      * 確定したかなに、打ちかけが「n」だけならその「ん」を足したもの。それ以外の打ちかけ（「k」など）は含めない。
      * ライブ変換は、これを変換の対象にする（「nihon」と打ったところで「にほん」を変換する）
      */
-    val kanaWithFinalN: String get() = if (pendingIsFinalN) kana + "ん" else kana
+    val kanaWithFinalN: String
+        get() = head().joinToString("") { it.kana } + (if (pendingIsFinalN) "ん" else "") + tail().joinToString("") { it.kana }
 
     /** 先頭から kanaChars 文字ぶんのかなを除いた、残りのかな＋ローマ字 */
     fun displayAfterKana(kanaChars: Int): String {
@@ -61,10 +97,10 @@ class Composer {
 
     /** 確定時の読み：末尾の「n」は「ん」として扱う。 */
     val reading: String
-        get() = chunks.joinToString("") { it.kana } + finalizePending(pending.toString())
+        get() = head().joinToString("") { it.kana } + finalizePending(pending.toString()) + tail().joinToString("") { it.kana }
 
     /** 打ったとおりのローマ字。 */
-    val romaji: String get() = chunks.joinToString("") { it.romaji } + pending
+    val romaji: String get() = head().joinToString("") { it.romaji } + pending + tail().joinToString("") { it.romaji }
 
     /** 変換済みのかなの文字数（未確定のローマ字は含まない）。範囲を決めて変換するときの上限 */
     val kanaLength: Int get() = chunks.sumOf { it.kana.length }
@@ -94,11 +130,13 @@ class Composer {
 
     /** 先頭から n 文字を取り除く（その部分だけ確定したとき） */
     fun dropPrefix(n: Int) {
+        endInsert()
         chunks.subList(0, splitAt(n)).clear()
     }
 
     /** 先頭から数えて index 番目（0始まり）のかなを1文字消す */
     fun deleteCharAt(index: Int) {
+        endInsert()
         if (index < 0 || index >= kanaLength) return
         splitAt(index + 1)
         chunks.removeAt(splitAt(index))
@@ -118,6 +156,7 @@ class Composer {
                 val tail = kana.substring(n - seen)
                 chunks[i] = Chunk(head, head)
                 chunks.add(i + 1, Chunk(tail, tail))
+                cursor?.let { if (it > i) cursor = it + 1 }
                 return i + 1
             }
             seen += kana.length
@@ -129,6 +168,7 @@ class Composer {
         chunks.clear()
         pending.clear()
         pendingAlts.clear()
+        cursor = null
     }
 
     /**
@@ -136,6 +176,7 @@ class Composer {
      * alts は、隣のキーを押したかもしれない候補（打ち間違いの補正に使う）
      */
     fun type(c: Char, alts: List<KeyAlt> = emptyList()) {
+        if (isEmpty) cursor = null
         if (c in 'A'..'Z') {
             typeLiteral(c.toString())
             return
@@ -150,6 +191,8 @@ class Composer {
      * 単位の途中で切れるときは、その単位は使わない
      */
     fun keyTypos(length: Int): KeyTypos? {
+        // 途中にローマ字の打ちかけがあると、読みの位置が単位の位置とずれる
+        if (cursor != null && pending.isNotEmpty()) return null
         val positions = ArrayList<Int>()
         val chars = ArrayList<Int>()
         val costs = ArrayList<Float>()
@@ -181,8 +224,9 @@ class Composer {
 
     /** かな変換を通さずにそのまま入れる（数字など）。 */
     fun typeLiteral(text: String) {
+        if (isEmpty) cursor = null
         flushPending()
-        chunks.add(Chunk(text, text))
+        addChunk(Chunk(text, text))
     }
 
     /** 1文字消す。未確定のローマ字があればそれを、なければ最後のかなを1文字。 */
@@ -195,11 +239,14 @@ class Composer {
             if (pending.isEmpty()) restoreTentative()
             return
         }
-        val last = if (chunks.isEmpty()) return else chunks.removeAt(chunks.lastIndex)
+        // 挿入中は、入れる位置の直前を消す
+        if (insertIndex == 0) return
+        val last = chunks.removeAt(insertIndex - 1)
+        cursor?.let { cursor = it - 1 }
         if (last.kana.length > 1) {
             val rest = last.kana.dropLast(1)
             // 「きゃ」→「き」のように一部だけ残る場合、元のローマ字はわからないのでかなを入れておく
-            chunks.add(Chunk(rest, rest))
+            addChunk(Chunk(rest, rest))
             return
         }
         // かなを消したあとに、打ち間違いで残った英字が出てきたら、それもローマ字の途中に戻す
@@ -212,9 +259,10 @@ class Composer {
         val back = StringBuilder()
         val backAlts = ArrayList<List<KeyAlt>>()
         while (true) {
-            val last = chunks.lastOrNull() ?: break
+            val last = chunks.getOrNull(insertIndex - 1) ?: break
             if (!last.tentative || (lettersOnly && last.kana != last.romaji)) break
-            val removed = chunks.removeAt(chunks.lastIndex)
+            val removed = chunks.removeAt(insertIndex - 1)
+            cursor?.let { cursor = it - 1 }
             back.insert(0, removed.romaji)
             backAlts.addAll(0, removed.alts.takeIf { it.size == removed.romaji.length } ?: List(removed.romaji.length) { emptyList() })
         }
@@ -248,7 +296,7 @@ class Composer {
 
     /** pending の先頭から romajiUsed の長さ分を消費して chunk を足す。 */
     private fun emit(kana: String, romajiUsed: String, tentative: Boolean = false) {
-        chunks.add(Chunk(kana, romajiUsed, tentative, takeAlts(romajiUsed.length)))
+        addChunk(Chunk(kana, romajiUsed, tentative, takeAlts(romajiUsed.length)))
         pending.delete(0, romajiUsed.length)
     }
 
@@ -269,7 +317,7 @@ class Composer {
             // 打ちかけの英字は、あとに入れた文字を消したらローマ字の途中に戻せるようにしておく
             // （「k」のあとに間違えて Shift で「A」→ A を消す → k が途中に戻り、a で「か」になる）
             val letters = p != "n" && p.all { it in 'a'..'z' }
-            chunks.add(Chunk(finalizePending(p), p, tentative = letters, alts = takeAlts(p.length)))
+            addChunk(Chunk(finalizePending(p), p, tentative = letters, alts = takeAlts(p.length)))
             pending.clear()
         }
     }

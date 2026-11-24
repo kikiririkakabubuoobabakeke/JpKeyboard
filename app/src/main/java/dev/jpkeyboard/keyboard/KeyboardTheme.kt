@@ -7,7 +7,9 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
+import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
+import android.view.Gravity
 import dev.jpkeyboard.R
 import dev.jpkeyboard.settings.Prefs
 
@@ -38,34 +40,41 @@ data class KeyboardTheme(
     /** 押したときに広がる波紋だけの背景（候補など） */
     fun ripple(): Drawable = RippleDrawable(ColorStateList.valueOf(pressed), null, ColorDrawable(Color.WHITE))
 
-    /** スペースで選んでいる候補：塗らずに差し色の枠で示す */
+    /** 線の太さ。高密度の画面でも細く見えるよう、0.7dp（1画素より細くはしない） */
+    fun lineWidth(context: Context): Float = (0.7f * context.resources.displayMetrics.density).coerceAtLeast(1f)
+
+    /** 地の色にノイズを重ねた、紙のような背景 */
+    fun paper(context: Context): Drawable = Paper.drawable(context, background)
+
+    /** スペースで選んでいる候補：塗らずに、文字の下に差し色の線を引いて示す */
     fun selectedCell(context: Context): Drawable {
+        val d = context.resources.displayMetrics.density
+        val line = GradientDrawable().apply { setColor(accent) }
+        // 下線は文字の幅に合わせ、下から少し上げる
+        val layers = LayerDrawable(arrayOf(line)).apply {
+            setLayerGravity(0, Gravity.BOTTOM or Gravity.FILL_HORIZONTAL)
+            setLayerHeight(0, (1.5f * d).toInt().coerceAtLeast(2))
+            setLayerInset(0, (10 * d).toInt(), 0, (10 * d).toInt(), (7 * d).toInt())
+        }
+        return RippleDrawable(ColorStateList.valueOf(pressed), layers, ColorDrawable(Color.WHITE))
+    }
+
+    /** 文字種ボタンなど：候補と見分けがつくよう、塗らずに細い線の四角で囲む */
+    fun formButton(context: Context): Drawable {
         val d = context.resources.displayMetrics.density
         val frame = GradientDrawable().apply {
             setColor(Color.TRANSPARENT)
-            setStroke((1 * d).toInt().coerceAtLeast(1), accent)
-            cornerRadius = 12 * d
+            setStroke(lineWidth(context).toInt().coerceAtLeast(1), strongLine)
         }
         return RippleDrawable(
             ColorStateList.valueOf(pressed),
-            InsetDrawable(frame, (4 * d).toInt(), (5 * d).toInt(), (4 * d).toInt(), (5 * d).toInt()),
+            InsetDrawable(frame, (4 * d).toInt(), (7 * d).toInt(), (4 * d).toInt(), (7 * d).toInt()),
             null,
         )
     }
 
-    /** 文字種ボタンなど：候補と見分けがつくよう、角丸の地を付ける */
-    fun formButton(context: Context): Drawable {
-        val d = context.resources.displayMetrics.density
-        val fill = GradientDrawable().apply {
-            setColor(funcKey)
-            cornerRadius = 12 * d
-        }
-        return RippleDrawable(
-            ColorStateList.valueOf(pressed),
-            InsetDrawable(fill, (3 * d).toInt(), (6 * d).toInt(), (3 * d).toInt(), (6 * d).toInt()),
-            null,
-        )
-    }
+    /** 枠に使う、区切り線より少しだけ濃い線の色 */
+    val strongLine: Int get() = mix(background, text, 0.28f)
 
     companion object {
         /** いまの色。キーボードの各ビューは作るときにこれを読む。色を変えたらビューを作り直す */
@@ -82,8 +91,9 @@ data class KeyboardTheme(
         }
 
         /**
-         * 何も選んでいないときの色。端末の明るい・暗いの表示に合わせて変わる。
-         * system が false なら「デフォルト」（モノトーン）、true なら「システム既定」（青い差し色の、以前のデフォルト）
+         * 何も選んでいないときの色。
+         * system が false なら「デフォルト」（白に近い地のモノトーン。端末が暗い表示でも白のまま）、
+         * true なら「システム既定」（青い差し色の、以前のデフォルト。端末の明るい・暗いの表示に合わせて変わる）
          */
         fun defaults(context: Context, system: Boolean = false): KeyboardTheme = if (system) systemDefaults(context) else KeyboardTheme(
             background = context.getColor(R.color.mono_keyboard_bg),
