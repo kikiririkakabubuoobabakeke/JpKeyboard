@@ -996,6 +996,13 @@ class JpInputMethodService : InputMethodService() {
                 val form = formText()
                 if (composer.isEmpty) {
                     performEnter()
+                } else if (latinRun.active && !latinOnly() && form == null) {
+                    // 日本語のあとに Shift で打った英字の途中の Enter は、英字の部分だけを決めて、かな入力に戻す
+                    // （全体は入力中のまま。もう一度 Enter で全体を確定する）。英字だけなら、いつもどおり確定する
+                    latinRun.end()
+                    latinCandidates = emptyList()
+                    liveSuspended = false
+                    refreshComposing(resetCandidates = true)
                 } else if (form != null) {
                     // 文字種ボタンで選んだ文字種で確定する
                     formPreview = null
