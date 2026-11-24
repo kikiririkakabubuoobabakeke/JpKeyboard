@@ -1,5 +1,6 @@
 #include "text_service.h"
 
+#include <algorithm>
 #include <new>
 #include <string>
 
@@ -332,7 +333,70 @@ void select_end(TfEditCookie ec, ITfContext *context, ITfRange *range) {
     end->Release();
 }
 
+// カーソルを range の先頭から offset 文字のところに置く（挿入の位置）
+void select_at(TfEditCookie ec, ITfContext *context, ITfRange *range, size_t offset) {
+    ITfRange *at = nullptr;
+    if (FAILED(range->Clone(&at))) return;
+    at->Collapse(ec, TF_ANCHOR_START);
+    LONG shifted = 0;
+    at->ShiftStart(ec, static_cast<LONG>(offset), &shifted, nullptr);
+    at->Collapse(ec, TF_ANCHOR_START);
+    TF_SELECTION sel{};
+    sel.range = at;
+    sel.style.ase = TF_AE_NONE;
+    sel.style.fInterimChar = FALSE;
+    context->SetSelection(ec, 1, &sel);
+    at->Release();
+}
+
+// 入力欄の文字を最大 max 文字読む。埋め込みの印（画像など）は除く
+std::wstring range_text(TfEditCookie ec, ITfRange *range, ULONG max) {
+    std::wstring buf(max, L'\0');
+    ULONG got = 0;
+    if (FAILED(range->GetText(ec, 0, &buf[0], max, &got))) return {};
+    buf.resize(got);
+    buf.erase(std::remove(buf.begin(), buf.end(), static_cast<wchar_t>(TS_CHAR_EMBEDDED)), buf.end());
+    return buf;
+}
+
+// 変換の文脈にする、カーソルの前と後ろの文字数（余分に読んでおき、LiveSession が切る）
+constexpr LONG kSurroundingLeft = 64;
+constexpr LONG kSurroundingRight = 64;
+
 }  // namespace
+
+void TextService::read_surrounding(ITfContext *context) {
+    if (!session_ || !context) return;
+    std::wstring left, right;
+    bool ok = false;
+    EditSession::read(context, client_, [&](TfEditCookie ec) {
+        TF_SELECTION sel{};
+        ULONG fetched = 0;
+        if (FAILED(context->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) || fetched == 0 || !sel.range) return;
+        ITfRange *before = nullptr;
+        if (SUCCEEDED(sel.range->Clone(&before))) {
+            before->Collapse(ec, TF_ANCHOR_START);
+            LONG shifted = 0;
+            if (SUCCEEDED(before->ShiftStart(ec, -kSurroundingLeft, &shifted, nullptr))) {
+                left = range_text(ec, before, static_cast<ULONG>(kSurroundingLeft));
+                ok = true;
+            }
+            before->Release();
+        }
+        ITfRange *after = nullptr;
+        if (SUCCEEDED(sel.range->Clone(&after))) {
+            after->Collapse(ec, TF_ANCHOR_END);
+            LONG shifted = 0;
+            if (SUCCEEDED(after->ShiftEnd(ec, kSurroundingRight, &shifted, nullptr))) {
+                right = range_text(ec, after, static_cast<ULONG>(kSurroundingRight));
+            }
+            after->Release();
+        }
+        sel.range->Release();
+    });
+    // 読めなかったアプリでは、いままでどおり、このキーボードで確定した文字だけを文脈にする
+    if (ok) session_->set_surrounding(left, right);
+}
 
 void TextService::apply_view(TfEditCookie ec, ITfContext *context) {
     if (!session_) return;
@@ -365,7 +429,11 @@ void TextService::apply_view(TfEditCookie ec, ITfContext *context) {
                     focus->Release();
                 }
             }
-            select_end(ec, context, range);
+            if (view.caret != LiveView::kNoCaret && view.caret < view.composition.size()) {
+                select_at(ec, context, range, view.caret);
+            } else {
+                select_end(ec, context, range);
+            }
             range->Release();
         }
     } else if (composition_) {
@@ -382,7 +450,10 @@ void TextService::apply_view(TfEditCookie ec, ITfContext *context) {
 
 void TextService::update_candidates(TfEditCookie ec, ITfContext *context, const LiveView &view) {
     if (!candidates_) return;
-    if (!view.candidates_visible || !composition_) {
+    // 候補を選んでいないときは、打っている間の候補（登録した語・英単語の予測）があれば、番号なしで出す
+    const bool suggestions = !view.candidates_visible && !view.suggestions.empty();
+    showing_suggestions_ = false;
+    if ((!view.candidates_visible && !suggestions) || !composition_) {
         candidates_->hide();
         return;
     }
@@ -404,7 +475,12 @@ void TextService::update_candidates(TfEditCookie ec, ITfContext *context, const 
             MapWindowPoints(info.hwndCaret, nullptr, reinterpret_cast<POINT *>(&rc), 2);
         }
     }
-    candidates_->show(rc, view.candidates, view.selected);
+    if (suggestions) {
+        showing_suggestions_ = true;
+        candidates_->show(rc, view.suggestions, view.suggestion_selected, false);
+    } else {
+        candidates_->show(rc, view.candidates, view.selected, true);
+    }
 }
 
 LRESULT CALLBACK TextService::window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -473,7 +549,10 @@ void TextService::on_held_timer() {
 }
 
 void TextService::on_candidate_click(int number) {
-    if (!session_ || !composition_context_ || !session_->select_number(number)) return;
+    if (!session_ || !composition_context_) return;
+    // 打っている間の候補は1ページに収まる（多くて6個）ので、番号がそのまま先頭からの位置
+    const bool picked = showing_suggestions_ ? session_->pick_suggestion(number - 1) : session_->select_number(number);
+    if (!picked) return;
     ITfContext *context = composition_context_;
     context->AddRef();
     EditSession::run(context, client_, false, [this, context](TfEditCookie ec) {

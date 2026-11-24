@@ -19,6 +19,9 @@ public:
 
     // body を編集セッションの中で動かす。sync なら、すぐに（キーの処理の中など）
     static HRESULT run(ITfContext *context, TfClientId client, bool sync, std::function<void(TfEditCookie)> body);
+    // body を読むだけの編集セッションの中で、すぐに動かす。すぐに動かせなければ動かさずに false
+    // （後で動かすことはしないので、body は呼び出し元の変数を参照してよい）
+    static bool read(ITfContext *context, TfClientId client, std::function<void(TfEditCookie)> body);
 
 private:
     virtual ~EditSession() = default;

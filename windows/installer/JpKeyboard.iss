@@ -34,6 +34,8 @@ Source: "..\..\build32\Release\JpKeyboardTip.dll"; DestDir: "{app}"; DestName: "
 Source: "..\..\build64\Release\models\zenz-v3.2-xsmall-Q5_K_M.gguf"; DestDir: "{app}\models"; Flags: ignoreversion
 Source: "..\..\build64\Release\models\zenz-v3.2-small-Q5_K_M.gguf"; DestDir: "{app}\models"; Flags: ignoreversion
 Source: "..\..\build64\Release\models\azookey-dict.jpdict"; DestDir: "{app}\models"; Flags: ignoreversion
+; 英単語の予測の一覧（なければ予測を出さないだけ）
+Source: "..\..\build64\Release\models\en-words.txt"; DestDir: "{app}\models"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "keyboard_list.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "THIRD_PARTY_NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 

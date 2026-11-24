@@ -42,4 +42,18 @@ HRESULT EditSession::run(ITfContext *context, TfClientId client, bool sync, std:
     return FAILED(hr) ? hr : session_hr;
 }
 
+bool EditSession::read(ITfContext *context, TfClientId client, std::function<void(TfEditCookie)> body) {
+    if (!context) return false;
+    bool ran = false;
+    auto *session = new EditSession([&ran, &body](TfEditCookie ec) {
+        ran = true;
+        body(ec);
+    });
+    HRESULT session_hr = S_OK;
+    // TF_ES_SYNC だけなので、すぐに動かせなければ TF_E_SYNCHRONOUS で断られ、後回しにはならない
+    const HRESULT hr = context->RequestEditSession(client, session, TF_ES_READ | TF_ES_SYNC, &session_hr);
+    session->Release();
+    return SUCCEEDED(hr) && SUCCEEDED(session_hr) && ran;
+}
+
 }  // namespace jpkbd

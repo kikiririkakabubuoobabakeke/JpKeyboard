@@ -37,7 +37,7 @@ Put-File (Join-Path $Build64 "JpKeyboardTip.dll") (Join-Path $dest "JpKeyboardTi
 if (Test-Path (Join-Path $Build32 "JpKeyboardTip.dll")) {
     Put-File (Join-Path $Build32 "JpKeyboardTip.dll") (Join-Path $dest "JpKeyboardTip32.dll")
 }
-foreach ($m in "zenz-v3.2-xsmall-Q5_K_M.gguf", "zenz-v3.2-small-Q5_K_M.gguf", "azookey-dict.jpdict") {
+foreach ($m in "zenz-v3.2-xsmall-Q5_K_M.gguf", "zenz-v3.2-small-Q5_K_M.gguf", "azookey-dict.jpdict", "en-words.txt") {
     $src = Join-Path $Models $m
     if (Test-Path $src) { Copy-Item $src (Join-Path $dest "models\$m") -Force }
 }

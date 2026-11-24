@@ -65,14 +65,18 @@ private:
     ~TextService();
 
     // キー
-    enum class Key { None, Char, Space, Enter, Backspace, Escape, Up, Down, Number, Function, Swallow };
+    enum class Key { None, Char, Space, Enter, Backspace, Escape, Up, Down, Left, Right, Tab, Number, Function, Swallow };
     struct KeyAction {
         Key key = Key::None;
         wchar_t ch = 0;
         int number = 0;
+        bool shift = false;
     };
     KeyAction classify(WPARAM vk, LPARAM lp) const;
     void handle(ITfContext *context, const KeyAction &action);
+
+    // 入力を始める前に、入力欄のカーソルの前後の文字を読んで、変換の文脈にする
+    void read_surrounding(ITfContext *context);
 
     // 表示を入力欄に反映する（編集セッションの中）
     void apply_view(TfEditCookie ec, ITfContext *context);
@@ -115,6 +119,8 @@ private:
     std::unique_ptr<CandidateWindow> candidates_;
     LanguageBarButton *language_bar_ = nullptr;
     bool open_ = true;
+    // 候補ウィンドウに、打っている間の候補（登録した語・英単語の予測）を出しているか
+    bool showing_suggestions_ = false;
 };
 
 }  // namespace jpkbd

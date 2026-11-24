@@ -16,8 +16,9 @@ public:
     explicit CandidateWindow(std::function<void(int)> on_click) : on_click_(std::move(on_click)) {}
     ~CandidateWindow();
 
-    // anchor（入力中の文字の位置。画面の座標）の下に出す
-    void show(const RECT &anchor, const std::vector<std::wstring> &candidates, int selected);
+    // anchor（入力中の文字の位置。画面の座標）の下に出す。numbered でなければ番号を付けない
+    // （打っている間の候補。Tab で選ぶので、下に「Tab で選ぶ」と出す）
+    void show(const RECT &anchor, const std::vector<std::wstring> &candidates, int selected, bool numbered = true);
     void hide();
 
 private:
@@ -34,6 +35,7 @@ private:
     UINT dpi_ = 96;
     std::vector<std::wstring> candidates_;
     int selected_ = -1;
+    bool numbered_ = true;
 };
 
 }  // namespace jpkbd

@@ -22,17 +22,25 @@ add_library(jpkbd_common STATIC
     common/symbols.cpp
     common/protocol.cpp
     common/live_text.cpp
-    common/live.cpp)
+    common/live.cpp
+    common/key_typo.cpp
+    common/pinned_words.cpp)
 target_include_directories(jpkbd_common PUBLIC common)
 
 if(NOT JPKBD_TIP_ONLY)
     add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../core ${CMAKE_BINARY_DIR}/core)
-    add_library(jpkbd_engine STATIC server/engine.cpp)
+    add_library(jpkbd_engine STATIC server/engine.cpp server/config.cpp server/english_words.cpp)
     target_link_libraries(jpkbd_engine PUBLIC jpconv_core jpkbd_common)
 
     # ライブ変換を本物の変換につないで、キーの並びで試す（PC でも動く）
     add_executable(jpkbd_live_test tools/live_test.cpp)
     target_link_libraries(jpkbd_live_test PRIVATE jpkbd_engine)
+
+    # 共通部分と設定の読み込みの単体テスト（モデルは要らない。PC でも動く）
+    add_executable(jpkbd_common_test tools/common_test.cpp)
+    target_link_libraries(jpkbd_common_test PRIVATE jpkbd_engine)
+    enable_testing()
+    add_test(NAME jpkbd_common_test COMMAND jpkbd_common_test)
 endif()
 
 if(WIN32)

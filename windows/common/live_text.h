@@ -65,6 +65,8 @@ std::vector<std::wstring> with_katakana(std::vector<std::wstring> candidates, co
 class LatinRun {
 public:
     bool active() const { return active_; }
+    // 英字の続きが始まる位置（入力中の文字の先頭から数えた文字数）。英字の続きでなければ意味はない
+    size_t start() const { return start_; }
     // 大文字を打つ直前に呼ぶ。display_length は、大文字を足す前の入力中の文字の長さ
     void begin(size_t display_length) {
         if (active_) return;

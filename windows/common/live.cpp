@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "key_typo.h"
 #include "symbols.h"
 #include "text.h"
 
@@ -11,16 +12,12 @@ namespace {
 
 // 変換に渡す左の文脈の文字数。変換の中核も40文字に切る
 constexpr size_t kMaxContext = 40;
+// 変換に渡す右の文脈（入力欄のカーソルの後ろ）の文字数。Android 版と同じ
+constexpr size_t kMaxRightContext = 50;
 
 // 打ちかけの「n」を「ん」として変換した結果を、表示に反映するまで待つ時間（最後の打鍵から）。
 // 「の」「に」などの n と母音の間はこれより短いので、打っている途中には反映されない
 constexpr int kFinalNShowMs = 300;
-
-// 入力中の読みがこの文字数を超えたら、先頭の文節を、表示している変換のまま自動で確定する。
-// 打つたびに読み全体を変換し直すので、確定せずに長く打つと、確かめ直しが次の打鍵までに終わらなくなる
-// （Android の実機で、読みが20文字までなら打鍵の95%で終わるが、21〜40文字で36%）。
-// 確定した部分は左の文脈として残るので、後ろの変換の手がかりは減らない
-constexpr size_t kAutoCommitChars = 20;
 
 int index_of(const std::vector<std::wstring> &list, const std::wstring &s) {
     const auto it = std::find(list.begin(), list.end(), s);
@@ -41,6 +38,43 @@ bool LiveSession::latin_only() const {
     return std::none_of(reading.begin(), reading.end(), [](wchar_t c) { return c >= L'ぁ' && c <= L'ゖ'; });
 }
 
+// Shift で打ち始めた英字のうち、いま打っている語（最後の空白より後ろ、入れる位置まで）。
+// 英字とアポストロフィだけでなければ空（英単語の予測を出さない）
+std::wstring LiveSession::latin_word() const {
+    if (!latin_.active()) return {};
+    const std::wstring display = composer_.display();
+    const size_t end = std::min(composer_.insert_point(), display.size());
+    const size_t start = std::min(latin_.start(), end);
+    std::wstring word = display.substr(start, end - start);
+    const size_t space = word.find_last_of(L' ');
+    if (space != std::wstring::npos) word.erase(0, space + 1);
+    const bool letters = std::all_of(word.begin(), word.end(), [](wchar_t c) {
+        return (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') || c == L'\'';
+    });
+    return letters ? word : std::wstring();
+}
+
+// 打っている間に出す候補。Shift で打ち始めた英字の途中なら英単語の予測（先頭は打ったままの語）、
+// そうでなければ登録した語（入力中の読み全体で前方一致するもの。ローマ字の打ちかけは除いて比べる）
+std::vector<std::wstring> LiveSession::suggestions() const {
+    if (!composing() || manual_ || form_ != Form::None) return {};
+    if (latin_.active() && options_.english_prediction) {
+        const std::wstring word = latin_word();
+        if (!word.empty() && completions_for_ == word && !completions_.empty()) {
+            std::vector<std::wstring> out{word};
+            for (const auto &c : completions_) if (!contains(out, c)) out.push_back(c);
+            return out;
+        }
+    }
+    if (user_words_.empty()) return {};
+    return pinned_words(user_words_, composer_.has_pending() ? composer_.kana_with_final_n() : composer_.reading());
+}
+
+void LiveSession::set_surrounding(const std::wstring &left, const std::wstring &right) {
+    context_ = left.size() > kMaxContext ? left.substr(left.size() - kMaxContext) : left;
+    right_ = right.substr(0, std::min(right.size(), kMaxRightContext));
+}
+
 void LiveSession::key_pressed(bool typed) {
     last_key_at_ = Clock::now();
     last_key_typed_ = typed;
@@ -51,26 +85,40 @@ void LiveSession::type_char(wchar_t c) {
     form_ = Form::None;
     deleted_ = false;
     manual_ = false;
-    // 続きを打ったら、消したあとで止めていたライブ変換の表示に戻す
-    suspended_ = false;
+    suggestion_index_ = -1;
+    // 続きを打ったら、消したあとで止めていたライブ変換の表示に戻す（挿入中は、かなのまま見せる）
+    suspended_ = composer_.inserting();
     drop_held();
-    // Shift で大文字を打ったら、確定するまで英字のまま入れる（「Mac」が「Mあc」にならないように）
-    if (c >= L'A' && c <= L'Z') latin_.begin(composer_.display().size());
-    if (latin_.active() || (c >= L'0' && c <= L'9')) {
-        composer_.type_literal(std::wstring(1, c));
+    if (c >= L'0' && c <= L'9') {
+        // 数字はかな変換を通さずに入れる（設定で全角にする）
+        composer_.type_literal(std::wstring(1, options_.full_width_digits ? static_cast<wchar_t>(c - L'0' + L'０') : c));
     } else {
-        composer_.type(c);
+        // Shift で大文字を打ったら、確定するまで英字のまま入れる（「Mac」が「Mあc」にならないように）
+        if (c >= L'A' && c <= L'Z') latin_.begin(composer_.insert_point());
+        if (latin_.active()) composer_.type_literal(std::wstring(1, c)); else composer_.type(c);
     }
     refresh();
 }
 
 bool LiveSession::space() {
-    if (!composing()) return false;
+    if (!composing()) {
+        // 入力中でないときは、設定で全角にしていれば全角の空白を入れる（そうでなければアプリに任せる）
+        if (!options_.full_width_space) return false;
+        key_pressed(false);
+        commit_text(L"　");
+        return true;
+    }
+    key_pressed(false);
+    // 挿入中の空白は、挿入をやめるだけ（変換も確定もしない）
+    if (composer_.inserting()) {
+        end_insert();
+        return true;
+    }
     // 「n」で終わる読みの変換を待たせていたら、先に反映する（その変換を選ぶ）
     use_held();
-    key_pressed(false);
     form_ = Form::None;
     deleted_ = false;
+    suggestion_index_ = -1;
     if (latin_.active()) {
         // 英字を打っている間は、空白も英字の続きとして入れる（確定は Enter）
         composer_.type_literal(L" ");
@@ -87,8 +135,30 @@ bool LiveSession::space() {
     return true;
 }
 
+// 打っている間に出している候補（登録した語・英単語の予測）を、順に選ぶ
+bool LiveSession::tab(bool backward) {
+    if (!composing()) return false;
+    key_pressed(false);
+    const std::vector<std::wstring> list = suggestions();
+    if (list.empty()) return true;
+    const int n = static_cast<int>(list.size());
+    if (suggestion_index_ < 0 || suggestion_index_ >= n) {
+        suggestion_index_ = backward ? n - 1 : 0;
+    } else {
+        suggestion_index_ = ((suggestion_index_ + (backward ? -1 : 1)) % n + n) % n;
+    }
+    return true;
+}
+
 bool LiveSession::up() {
-    if (!composing() || latin_.active()) return composing();
+    if (!composing()) return false;
+    // 英字の途中は、英単語の予測を選ぶ
+    if (latin_.active()) return tab(true);
+    if (composer_.inserting()) {
+        key_pressed(false);
+        end_insert();
+        return true;
+    }
     use_held();
     key_pressed(false);
     form_ = Form::None;
@@ -101,7 +171,13 @@ bool LiveSession::up() {
 }
 
 bool LiveSession::down() {
-    if (!composing() || latin_.active()) return composing();
+    if (!composing()) return false;
+    if (latin_.active()) return tab(false);
+    if (composer_.inserting()) {
+        key_pressed(false);
+        end_insert();
+        return true;
+    }
     use_held();
     key_pressed(false);
     form_ = Form::None;
@@ -115,9 +191,16 @@ bool LiveSession::down() {
 
 bool LiveSession::enter() {
     if (!composing()) return false;
+    key_pressed(false);
+    // 挿入中の Enter は、挿入をやめるだけ（変換も確定もしない）
+    if (composer_.inserting()) {
+        end_insert();
+        return true;
+    }
+    // Tab で選んだ候補（登録した語・英単語の予測）があれば、それにする
+    if (suggestion_index_ >= 0 && pick_suggestion(suggestion_index_)) return true;
     // 「n」で終わる読みの変換を待たせていたら、先に反映する（その変換で確定する）
     use_held();
-    key_pressed(false);
     deleted_ = false;
     if (form_ != Form::None) {
         const std::wstring text = form_text();
@@ -145,12 +228,13 @@ bool LiveSession::backspace() {
     key_pressed(false);
     form_ = Form::None;
     drop_held();
+    suggestion_index_ = -1;
     // 消したあとは、かなのまま見せる。続けて文字を打つかスペースを押すまで、ライブ変換の表示には戻さない
-    // （すぐ変換し直すと、どこまで消したのかが分かりにくい）
+    // （すぐ変換し直すと、どこまで消したのかが分かりにくい）。挿入中は、入れる位置の前を消す
     clear_live();
     composer_.backspace();
     // 間違えて Shift で打った大文字まで消したら、かな入力に戻す
-    latin_.on_deleted(composer_.display().size(), composer_.display().size());
+    latin_.on_deleted(composer_.insert_point(), composer_.display().size());
     deleted_ = true;
     suspended_ = !composer_.empty();
     refresh();
@@ -160,6 +244,15 @@ bool LiveSession::backspace() {
 bool LiveSession::escape() {
     if (!composing()) return false;
     key_pressed(false);
+    // 挿入中は、挿入をやめるだけ。Tab で候補を選んでいれば、選ぶのをやめるだけ（入力中の文字は捨てない）
+    if (composer_.inserting()) {
+        end_insert();
+        return true;
+    }
+    if (suggestion_index_ >= 0) {
+        suggestion_index_ = -1;
+        return true;
+    }
     if (form_ != Form::None) {
         form_ = Form::None;
         return true;
@@ -197,6 +290,7 @@ bool LiveSession::select_number(int number) {
 bool LiveSession::function_key(int f) {
     if (!composing()) return false;
     key_pressed(false);
+    if (f >= 6 && f <= 10 && f != 8 && composer_.inserting()) end_insert();
     switch (f) {
         case 6: form_ = Form::Hiragana; return true;
         case 7: form_ = Form::Katakana; return true;
@@ -204,6 +298,87 @@ bool LiveSession::function_key(int f) {
         case 10: form_ = Form::HalfWidth; return true;
         default: return false;
     }
+}
+
+// 入力中に ← を押したら、その位置に文字を入れる（挿入）。候補を選んでいる最中などは何もしない
+// （入力中の文字の外にカーソルを出さない）
+bool LiveSession::left() {
+    if (!composing()) return false;
+    if (manual_ || form_ != Form::None) return true;
+    key_pressed(false);
+    const size_t at = composer_.insert_point();
+    if (at > 0) begin_insert_at(at - 1);
+    return true;
+}
+
+// 挿入中に → を押したら、入れる位置を右に動かす。末尾まで来たら挿入をやめる
+bool LiveSession::right() {
+    if (!composing()) return false;
+    if (!composer_.inserting()) return true;
+    key_pressed(false);
+    const size_t at = composer_.insert_point() + 1;
+    if (at >= composer_.display().size()) {
+        end_insert();
+    } else {
+        begin_insert_at(at);
+    }
+    return true;
+}
+
+// 入れる位置を決める。挿入中は、かなのまま見せる
+void LiveSession::begin_insert_at(size_t at) {
+    drop_held();
+    suggestion_index_ = -1;
+    // 英字の続きは終える（途中に入れた大文字から、また始まる）
+    latin_.end();
+    composer_.begin_insert(at);
+    clear_live();
+    suspended_ = true;
+}
+
+// 挿入をやめて末尾に足す状態に戻し、入力中の文字全体をライブ変換の表示に戻す
+void LiveSession::end_insert() {
+    composer_.end_insert();
+    clear_live();
+    suspended_ = false;
+    // 続けて打っているわけではないので、待たずにすぐ確かめ直す
+    deleted_ = true;
+    refresh(true);
+}
+
+bool LiveSession::pick_suggestion(int index) {
+    const std::vector<std::wstring> list = suggestions();
+    suggestion_index_ = -1;
+    if (index < 0 || static_cast<size_t>(index) >= list.size()) return false;
+    key_pressed(false);
+    if (latin_.active() && !latin_word().empty() && list.front() == latin_word()) {
+        pick_latin_word(list[static_cast<size_t>(index)]);
+        return true;
+    }
+    // 登録した語は、入力中の文字全体をその語にして確定する
+    commit_text(list[static_cast<size_t>(index)]);
+    clear_all();
+    return true;
+}
+
+// 英単語の予測を選んだ：打っている語をその語に置き換えて、英字の続きを終える（次に打つ字はかなに戻る）。
+// 入力中の文字が英字だけなら、そのまま確定する
+void LiveSession::pick_latin_word(const std::wstring &word) {
+    const std::wstring typed = latin_word();
+    for (size_t i = 0; i < typed.size(); ++i) composer_.backspace();
+    composer_.type_literal(word);
+    latin_.end();
+    completions_.clear();
+    completions_for_.clear();
+    const std::wstring reading = composer_.reading();
+    if (std::none_of(reading.begin(), reading.end(), [](wchar_t c) { return c >= L'ぁ' && c <= L'ゖ'; })) {
+        commit_text(reading);
+        clear_all();
+        return;
+    }
+    suspended_ = false;
+    deleted_ = true;
+    refresh(true);
 }
 
 void LiveSession::commit_all() {
@@ -221,11 +396,12 @@ void LiveSession::refresh(bool reset_candidates) {
         return;
     }
     if (latin_only()) {
-        // 英字だけのとき（「Mac」）は変換せず、そのまま確定できるようにする
+        // 英字だけのとき（「Mac」）は変換せず、そのまま確定できるようにする。英単語の予測だけを頼む
         clear_live();
         drop_held();
         current_candidates_ = {composer_.reading()};
         candidate_reading_ = composer_.reading();
+        request();
         return;
     }
     // 一部を確定した直後は、前の候補を残さない
@@ -239,13 +415,22 @@ void LiveSession::refresh(bool reset_candidates) {
 
 void LiveSession::request() {
     ConvertRequest r;
-    r.reading = request_reading();
-    if (r.reading.empty()) return;
+    // 英字だけのときは変換せず、英単語の予測だけを頼む
+    r.reading = latin_only() ? std::wstring() : request_reading();
+    if (options_.english_prediction) r.complete = latin_word();
+    if (r.reading.empty() && r.complete.empty()) return;
     // 新しく変換を頼むので、待たせていた結果はもう使わない
     drop_held();
     r.id = next_id_++;
     r.left = context_;
-    r.clause_of = live_kana();
+    r.right = right_;
+    r.config_version = config_version_;
+    if (!r.reading.empty()) {
+        r.clause_of = live_kana();
+        // ローマ字にならずに英字が残っていれば、隣のキーで直した読みも渡す（打ち間違いの補正）
+        const Composer::TypedLetters typed = composer_.typed_letters(r.reading.size());
+        if (!typed.editable.empty()) r.typo_fixes = whole_fixes(typed.letters, typed.editable);
+    }
     r.immediate = deleted_;
     deleted_ = false;
     awaiting_ = r.id;
@@ -258,7 +443,19 @@ void LiveSession::request() {
     request_(r);
 }
 
+void LiveSession::apply_config(const ConvertResult &result) {
+    if (!result.has_config) return;
+    config_version_ = result.config_version;
+    options_ = result.options;
+    user_words_ = result.user_words;
+}
+
 void LiveSession::on_result(const ConvertResult &result) {
+    apply_config(result);
+    if (!result.complete.empty() && result.complete == latin_word()) {
+        completions_for_ = result.complete;
+        completions_ = result.completions;
+    }
     if (result.ranked) {
         apply_ranked(result);
         return;
@@ -519,8 +716,9 @@ void LiveSession::rank_shown() {
     r.id = next_id_++;
     r.reading = reading;
     r.left = context_;
-    // 読みの後ろの文字：文全体の変換のうち、この文節より後ろの部分（分かっていれば）
-    if (!whole && live_tail_) r.right = *live_tail_;
+    r.config_version = config_version_;
+    // 読みの後ろの文字：文全体の変換のうち、この文節より後ろの部分（分かっていれば）と、入力欄のカーソルの後ろ
+    r.right = (!whole && live_tail_ ? *live_tail_ : std::wstring()) + right_;
     r.rank.assign(list.begin() + 1, list.end());
     r.rank_add_dictionary = whole;
     rank_id_ = r.id;
@@ -532,7 +730,11 @@ void LiveSession::rank_shown() {
 bool LiveSession::auto_commit_head() {
     if (manual_ || suspended_ || select_first_pending_ || !last_key_typed_ || form_ != Form::None) return false;
     const std::wstring kana = live_kana();
-    if (kana.size() <= kAutoCommitChars || !live_surface_) return false;
+    // 打つたびに読み全体を変換し直すので、確定せずに長く打つと、確かめ直しが次の打鍵までに終わらなくなる
+    // （Android の実機で、読みが20文字までなら打鍵の95%で終わるが、21〜40文字で36%）。
+    // 確定した部分は左の文脈として残るので、後ろの変換の手がかりは減らない
+    const size_t limit = options_.auto_commit_chars;
+    if (limit == 0 || kana.size() <= limit || !live_surface_) return false;
     // 先頭の文節の表記が「表示している変換のその部分」だと分かっているときだけ（確定で表示が変わらないように）
     if (live_index_ != 0 || !live_tail_ || live_reading_.empty() || live_reading_.size() >= kana.size() ||
         !starts_with(kana, live_reading_)) {
@@ -634,6 +836,11 @@ void LiveSession::clear_all() {
     clear_live();
     drop_held();
     latin_.end();
+    // 右の文脈は、次に入力を始めるときに読み直す
+    right_.clear();
+    completions_.clear();
+    completions_for_.clear();
+    suggestion_index_ = -1;
     suspended_ = false;
     form_ = Form::None;
     current_candidates_.clear();
@@ -654,6 +861,13 @@ LiveView LiveSession::take_view() {
     v.candidates_visible = candidates_visible() && form_ == Form::None;
     v.candidates = current_candidates_;
     v.selected = manual_ ? live_index_ : -1;
+    if (composer_.inserting() && form_ == Form::None) v.caret = composer_.insert_point();
+    if (!v.candidates_visible) {
+        v.suggestions = suggestions();
+        if (suggestion_index_ >= 0 && static_cast<size_t>(suggestion_index_) < v.suggestions.size()) {
+            v.suggestion_selected = suggestion_index_;
+        }
+    }
     return v;
 }
 

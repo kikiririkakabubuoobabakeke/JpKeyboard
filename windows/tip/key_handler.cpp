@@ -24,15 +24,21 @@ TextService::KeyAction TextService::classify(WPARAM vk, LPARAM lp) const {
     // Ctrl・Alt との組み合わせはアプリに任せる
     if (GetKeyState(VK_CONTROL) < 0 || GetKeyState(VK_MENU) < 0) return a;
     const bool composing = session_->composing();
+    a.shift = GetKeyState(VK_SHIFT) < 0;
     switch (vk) {
-        case VK_SPACE: a.key = composing ? Key::Space : Key::None; return a;
+        // 入力中でないときの空白は、全角の空白にする設定のときだけ使う（Shift+空白は半角のまま）
+        case VK_SPACE: a.key = composing || (session_->takes_idle_space() && !a.shift) ? Key::Space : Key::None; return a;
         case VK_RETURN: a.key = composing ? Key::Enter : Key::None; return a;
         case VK_BACK: a.key = composing ? Key::Backspace : Key::None; return a;
         case VK_ESCAPE: a.key = composing ? Key::Escape : Key::None; return a;
         case VK_UP: a.key = composing ? Key::Up : Key::None; return a;
         case VK_DOWN: a.key = composing ? Key::Down : Key::None; return a;
+        // ← → は入力中の文字の途中に入れる位置を動かす。Tab は打っている間の候補（登録した語・英単語の予測）を選ぶ
+        case VK_LEFT: a.key = composing ? Key::Left : Key::None; return a;
+        case VK_RIGHT: a.key = composing ? Key::Right : Key::None; return a;
+        case VK_TAB: a.key = composing ? Key::Tab : Key::None; return a;
         // 入力中にカーソルが入力中の文字から出ないよう、入力中は使って何もしない
-        case VK_LEFT: case VK_RIGHT: case VK_HOME: case VK_END: case VK_DELETE: case VK_TAB: case VK_PRIOR: case VK_NEXT:
+        case VK_HOME: case VK_END: case VK_DELETE: case VK_PRIOR: case VK_NEXT:
             a.key = composing ? Key::Swallow : Key::None;
             return a;
         case VK_F6: case VK_F7: case VK_F8: case VK_F9: case VK_F10:
@@ -54,6 +60,8 @@ TextService::KeyAction TextService::classify(WPARAM vk, LPARAM lp) const {
 }
 
 void TextService::handle(ITfContext *context, const KeyAction &a) {
+    // 入力を始めるときは、入力欄のカーソルの前後の文字を変換の文脈にする
+    if (a.key == Key::Char && !session_->composing()) read_surrounding(context);
     switch (a.key) {
         case Key::Char: session_->type_char(a.ch); break;
         case Key::Space: session_->space(); break;
@@ -62,6 +70,9 @@ void TextService::handle(ITfContext *context, const KeyAction &a) {
         case Key::Escape: session_->escape(); break;
         case Key::Up: session_->up(); break;
         case Key::Down: session_->down(); break;
+        case Key::Left: session_->left(); break;
+        case Key::Right: session_->right(); break;
+        case Key::Tab: session_->tab(a.shift); break;
         case Key::Number: session_->select_number(a.number); break;
         case Key::Function: session_->function_key(a.number); break;
         case Key::Swallow: case Key::None: return;

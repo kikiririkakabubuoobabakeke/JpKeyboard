@@ -4,9 +4,25 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace jpkbd {
+
+// テキストサービスの側で使う設定。サーバーが設定ファイルから読んで、結果に付けて渡す
+// （テキストサービスは各アプリの中で動くので、ストアアプリなどではファイルを読めない）。既定値は Android 版と同じ
+struct ClientOptions {
+    // ライブ変換で、入力中の読みがこの文字数を超えたら先頭の文節を自動で確定する。0 なら自動では確定しない
+    uint32_t auto_commit_chars = 20;
+    bool english_prediction = true;  // Shift で打ち始めた英字の途中に、英単語の予測を出す
+    bool full_width_space = false;   // 入力中でないときの空白を全角にする
+    bool full_width_digits = false;  // 数字を全角で入れる
+
+    bool operator==(const ClientOptions &o) const {
+        return auto_commit_chars == o.auto_commit_chars && english_prediction == o.english_prediction &&
+               full_width_space == o.full_width_space && full_width_digits == o.full_width_digits;
+    }
+};
 
 struct ConvertRequest {
     uint32_t id = 0;
@@ -19,6 +35,12 @@ struct ConvertRequest {
     std::vector<std::wstring> rank;
     // 並べ直すとき、reading を辞書だけで変換した候補も足す（読み全体の候補を選んでいるとき）
     bool rank_add_dictionary = false;
+    // 打ち間違いを直した読みの候補と、その起きにくさ（ローマ字にならずに英字が残ったとき。key_typo.h）
+    std::vector<std::pair<std::wstring, float>> typo_fixes;
+    // 空でなければ、この英字で始まる英単語の予測も求める（Shift で打ち始めた英字の途中）。reading は空でもよい
+    std::wstring complete;
+    // テキストサービスが持っている設定の版。サーバーの版と違えば、結果に設定と登録した語を付けてもらう
+    uint32_t config_version = 0;
 };
 
 struct ConvertResult {
@@ -33,6 +55,14 @@ struct ConvertResult {
     std::wstring clause_tail_reading;
     // 並べ直しの結果（要求の rank に対するもの）。candidates が並べ直した順
     bool ranked = false;
+    // 英単語の予測（要求の complete に対するもの。complete はその写し）。頻度の高い順で、打った語そのものは含めない
+    std::wstring complete;
+    std::vector<std::wstring> completions;
+    // 設定と登録した語（要求の config_version がサーバーの版と違ったときだけ。has_config が true）
+    bool has_config = false;
+    uint32_t config_version = 0;
+    ClientOptions options;
+    std::vector<std::pair<std::wstring, std::wstring>> user_words;  // 読みと語
 };
 
 std::string encode(const ConvertRequest &r);

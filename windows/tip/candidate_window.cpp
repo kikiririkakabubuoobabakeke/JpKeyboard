@@ -57,7 +57,11 @@ void CandidateWindow::ensure_window() {
                             nullptr, nullptr, g_instance, this);
 }
 
-void CandidateWindow::show(const RECT &anchor, const std::vector<std::wstring> &candidates, int selected) {
+namespace {
+constexpr wchar_t kTabHint[] = L"Tab で選ぶ";
+}  // namespace
+
+void CandidateWindow::show(const RECT &anchor, const std::vector<std::wstring> &candidates, int selected, bool numbered) {
     if (candidates.empty()) {
         hide();
         return;
@@ -66,6 +70,7 @@ void CandidateWindow::show(const RECT &anchor, const std::vector<std::wstring> &
     if (!hwnd_) return;
     candidates_ = candidates;
     selected_ = selected;
+    numbered_ = numbered;
     const UINT dpi = dpi_for_point(POINT{anchor.left, anchor.bottom});
     if (dpi != dpi_ || !font_) {
         dpi_ = dpi;
@@ -87,7 +92,9 @@ void CandidateWindow::show(const RECT &anchor, const std::vector<std::wstring> &
     SelectObject(dc, old);
     ReleaseDC(hwnd_, dc);
     const int pages = (static_cast<int>(candidates_.size()) + kPageSize - 1) / kPageSize;
-    const int height = (end - start) * row_height() + (pages > 1 ? row_height() : 0) + scale(8);
+    // 下の行：何ページ目か、または（番号なしで出していて、まだ選んでいなければ）Tab で選べること
+    const bool footer = pages > 1 || (!numbered_ && selected_ < 0);
+    const int height = (end - start) * row_height() + (footer ? row_height() : 0) + scale(8);
 
     // 入力中の文字の下に出す。画面の下にはみ出すなら上に出す
     MONITORINFO mi{sizeof(mi)};
@@ -129,9 +136,11 @@ void CandidateWindow::paint(HDC dc) {
         RECT number = row;
         number.left += scale(6);
         number.right = number.left + scale(18);
-        SetTextColor(dc, kNumber);
-        const wchar_t digit[2] = {static_cast<wchar_t>(L'1' + (i - start)), 0};
-        DrawTextW(dc, digit, 1, &number, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+        if (numbered_) {
+            SetTextColor(dc, kNumber);
+            const wchar_t digit[2] = {static_cast<wchar_t>(L'1' + (i - start)), 0};
+            DrawTextW(dc, digit, 1, &number, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+        }
         RECT text = row;
         text.left = number.right + scale(6);
         SetTextColor(dc, kText);
@@ -139,10 +148,11 @@ void CandidateWindow::paint(HDC dc) {
                   DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX | DT_END_ELLIPSIS);
     }
     const int pages = (static_cast<int>(candidates_.size()) + kPageSize - 1) / kPageSize;
-    if (pages > 1) {
-        // 何ページ目か
+    if (pages > 1 || (!numbered_ && selected_ < 0)) {
+        // 何ページ目か。番号なしで出していて、まだ選んでいなければ、Tab で選べること
         RECT footer{rc.left, top + (end - start) * row_height(), rc.right - scale(8), top + (end - start + 1) * row_height()};
-        const std::wstring label = std::to_wstring(start / kPageSize + 1) + L" / " + std::to_wstring(pages);
+        const std::wstring label = pages > 1 ? std::to_wstring(start / kPageSize + 1) + L" / " + std::to_wstring(pages)
+                                             : std::wstring(kTabHint);
         SetTextColor(dc, kNumber);
         DrawTextW(dc, label.c_str(), static_cast<int>(label.size()), &footer, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
     }

@@ -1,11 +1,14 @@
 // 変換サーバー。zenz と辞書を1回だけ読み込み、各アプリのテキストサービスから名前付きパイプで変換を受ける。
 // CapsLock を全角・半角の切り替えに使うためのキーボードのフックもここに置く（アプリごとの DLL では全体を見られない）。
 //
+// 設定と登録した語は %APPDATA%\JpKeyboard に置く（settings.ini・words.txt・words.json。config.h）。
+//
 // ログオン時に起動する（install.ps1 が登録する）。同じセッションで2つ目は起動しない。
 #include <windows.h>
 
 #include <algorithm>
 #include <cstdio>
+#include <filesystem>
 #include <string>
 #include <thread>
 
@@ -27,6 +30,14 @@ std::wstring exe_dir() {
     return s.substr(0, s.find_last_of(L'\\'));
 }
 
+// 設定と登録した語の置き場所（%APPDATA%\JpKeyboard）。分からなければ空（既定値で動く）
+std::filesystem::path config_dir() {
+    wchar_t dir[MAX_PATH];
+    const DWORD n = GetEnvironmentVariableW(L"APPDATA", dir, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return {};
+    return std::filesystem::path(std::wstring(dir)) / L"JpKeyboard";
+}
+
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
@@ -39,11 +50,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     Engine engine;
     std::string error;
     const DWORD t0 = GetTickCount();
-    if (!engine.load(to_utf8(exe_dir() + L"\\models"), threads, error)) {
+    if (!engine.load(to_utf8(exe_dir() + L"\\models"), threads, config_dir(), error)) {
         log_line(L"model load failed: " + from_utf8(error));
         return 1;
     }
-    log_line(L"models loaded in " + std::to_wstring(GetTickCount() - t0) + L"ms threads=" + std::to_wstring(threads));
+    static const wchar_t *const kPresetNames[] = {L"standard", L"fast", L"lite"};
+    log_line(L"models loaded in " + std::to_wstring(GetTickCount() - t0) + L"ms threads=" + std::to_wstring(threads) +
+             L" engine=" + kPresetNames[static_cast<int>(engine.settings().preset)]);
 
     DWORD session = 0;
     ProcessIdToSessionId(GetCurrentProcessId(), &session);

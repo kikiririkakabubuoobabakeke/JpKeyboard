@@ -91,19 +91,59 @@ bool is_ascii_consonant(wchar_t c) { return c >= L'a' && c <= L'z' && std::wstri
 
 }  // namespace
 
-std::wstring Composer::kana() const {
+std::wstring Composer::kana() const { return join_kana(0, chunks_.size()); }
+
+std::wstring Composer::join_kana(size_t from, size_t to) const {
     std::wstring out;
-    for (const auto &c : chunks_) out += c.kana;
+    for (size_t i = from; i < to && i < chunks_.size(); ++i) out += chunks_[i].kana;
     return out;
 }
 
 std::wstring Composer::romaji() const {
-    std::wstring out;
-    for (const auto &c : chunks_) out += c.romaji;
-    return out + pending_;
+    std::wstring head, tail;
+    for (size_t i = 0; i < chunks_.size(); ++i) (i < insert_index() ? head : tail) += chunks_[i].romaji;
+    return head + pending_ + tail;
+}
+
+void Composer::begin_insert(size_t at) {
+    end_insert();
+    flush_pending();
+    cursor_ = split_at(std::min(at, kana_length()));
+}
+
+void Composer::end_insert() {
+    if (cursor_ == kNoCursor) return;
+    flush_pending();
+    cursor_ = kNoCursor;
+}
+
+// 単位を入れる位置に足す（挿入中なら位置を1つ進める）
+void Composer::add_chunk(const Chunk &chunk) {
+    chunks_.insert(chunks_.begin() + static_cast<std::ptrdiff_t>(insert_index()), chunk);
+    if (cursor_ != kNoCursor) ++cursor_;
+}
+
+Composer::TypedLetters Composer::typed_letters(size_t length) const {
+    TypedLetters out;
+    // 途中にローマ字の打ちかけがあると、読みの位置が単位の位置とずれる
+    if (cursor_ != kNoCursor && !pending_.empty()) return out;
+    size_t pos = 0;
+    for (const auto &chunk : chunks_) {
+        if (pos + chunk.kana.size() > length) break;
+        // ローマ字にならずに残った英字（「kp」の k・p）は、読み全体を打ち直して直す
+        const bool leftover = chunk.tentative && chunk.kana == chunk.romaji &&
+                              std::all_of(chunk.romaji.begin(), chunk.romaji.end(), [](wchar_t c) { return c >= L'a' && c <= L'z'; });
+        for (const wchar_t ch : chunk.romaji) {
+            if (leftover) out.editable.push_back(out.letters.size());
+            out.letters += ch;
+        }
+        pos += chunk.kana.size();
+    }
+    return out;
 }
 
 void Composer::drop_prefix(size_t n) {
+    end_insert();
     const size_t at = split_at(n);
     chunks_.erase(chunks_.begin(), chunks_.begin() + static_cast<std::ptrdiff_t>(at));
 }
@@ -119,6 +159,7 @@ size_t Composer::split_at(size_t n) {
             const std::wstring tail = kana.substr(n - seen);
             chunks_[i] = Chunk{head, head};
             chunks_.insert(chunks_.begin() + static_cast<std::ptrdiff_t>(i) + 1, Chunk{tail, tail});
+            if (cursor_ != kNoCursor && cursor_ > i) ++cursor_;
             return i + 1;
         }
         seen += kana.size();
@@ -127,6 +168,7 @@ size_t Composer::split_at(size_t n) {
 }
 
 void Composer::type(wchar_t c) {
+    if (empty()) cursor_ = kNoCursor;
     if (c >= L'A' && c <= L'Z') {
         type_literal(std::wstring(1, c));
         return;
@@ -136,8 +178,9 @@ void Composer::type(wchar_t c) {
 }
 
 void Composer::type_literal(const std::wstring &text) {
+    if (empty()) cursor_ = kNoCursor;
     flush_pending();
-    chunks_.push_back(Chunk{text, text});
+    add_chunk(Chunk{text, text});
 }
 
 void Composer::backspace() {
@@ -147,12 +190,15 @@ void Composer::backspace() {
         if (pending_.empty()) restore_tentative();
         return;
     }
-    if (chunks_.empty()) return;
-    const Chunk last = chunks_.back();
-    chunks_.pop_back();
+    // 挿入中は、入れる位置の直前を消す
+    const size_t at = insert_index();
+    if (at == 0) return;
+    const Chunk last = chunks_[at - 1];
+    chunks_.erase(chunks_.begin() + static_cast<std::ptrdiff_t>(at) - 1);
+    if (cursor_ != kNoCursor) --cursor_;
     if (last.kana.size() > 1) {
         const std::wstring rest = last.kana.substr(0, last.kana.size() - 1);
-        chunks_.push_back(Chunk{rest, rest});
+        add_chunk(Chunk{rest, rest});
         return;
     }
     // かなを消したあとに、打ち間違いで残った英字が出てきたら、それもローマ字の途中に戻す（「ん」「っ」は戻さない）
@@ -161,11 +207,13 @@ void Composer::backspace() {
 
 void Composer::restore_tentative(bool letters_only) {
     std::wstring back;
-    while (!chunks_.empty()) {
-        const Chunk &last = chunks_.back();
+    while (insert_index() > 0) {
+        const size_t at = insert_index() - 1;
+        const Chunk last = chunks_[at];
         if (!last.tentative || (letters_only && last.kana != last.romaji)) break;
         back.insert(0, last.romaji);
-        chunks_.pop_back();
+        chunks_.erase(chunks_.begin() + static_cast<std::ptrdiff_t>(at));
+        if (cursor_ != kNoCursor) --cursor_;
     }
     if (back.empty()) return;
     pending_ += back;
@@ -194,7 +242,7 @@ void Composer::drain() {
 }
 
 void Composer::emit(const std::wstring &kana, const std::wstring &romaji_used, bool tentative) {
-    chunks_.push_back(Chunk{kana, romaji_used, tentative});
+    add_chunk(Chunk{kana, romaji_used, tentative});
     pending_.erase(0, romaji_used.size());
 }
 
@@ -204,7 +252,7 @@ void Composer::flush_pending() {
     // （「k」のあとに間違えて Shift で「A」→ A を消す → k が途中に戻り、a で「か」になる）
     const bool letters = pending_ != L"n" &&
                          std::all_of(pending_.begin(), pending_.end(), [](wchar_t c) { return c >= L'a' && c <= L'z'; });
-    chunks_.push_back(Chunk{finalize_pending(pending_), pending_, letters});
+    add_chunk(Chunk{finalize_pending(pending_), pending_, letters});
     pending_.clear();
 }
 
