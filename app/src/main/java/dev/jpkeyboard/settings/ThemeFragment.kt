@@ -18,7 +18,6 @@ import android.widget.TextView
 import androidx.preference.Preference
 import androidx.preference.PreferenceCategory
 import androidx.preference.PreferenceFragmentCompat
-import androidx.preference.SeekBarPreference
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import dev.jpkeyboard.R
@@ -61,7 +60,7 @@ class ThemeFragment : PreferenceFragmentCompat() {
         // システム既定：以前の既定（青い差し色）。これも端末の表示に合わせる
         Preset("システム既定", null, null, null, null, null, system = true),
         // LiConve：白いキーと灰色の地に、灰青の文字と差し色
-        Preset("LiConve", 0xFFE9EBEE.toInt(), 0xFFFFFFFF.toInt(), 0xFFD9DDE2.toInt(), 0xFF5B6673.toInt(), 0xFF94A0AE.toInt()),
+        Preset("雲", 0xFFE9EBEE.toInt(), 0xFFFFFFFF.toInt(), 0xFFD9DDE2.toInt(), 0xFF5B6673.toInt(), 0xFF94A0AE.toInt()),
         Preset("夜空", 0xFF121826.toInt(), 0xFF1E2638.toInt(), 0xFF161D2C.toInt(), 0xFFE6EAF2.toInt(), 0xFF7AA2F7.toInt()),
         Preset("墨", 0xFF1A1A1A.toInt(), 0xFF2B2B2B.toInt(), 0xFF222222.toInt(), 0xFFEDEDED.toInt(), 0xFFE0A030.toInt()),
         Preset("桜", 0xFFF6E9EC.toInt(), 0xFFFFFFFF.toInt(), 0xFFEBD5DA.toInt(), 0xFF3A2A2E.toInt(), 0xFFD9668A.toInt()),
@@ -153,15 +152,10 @@ class ThemeFragment : PreferenceFragmentCompat() {
             colorCat.addPreference(p)
         }
         colorCat.addPreference(
-            SeekBarPreference(ctx).apply {
-                key = Prefs.THEME_TINT_PERCENT
-                title = "色合いの強さ（%）"
-                min = 0
-                max = 60
-                seekBarIncrement = 5
-                showSeekBarValue = true
-                setDefaultValue(0)
-            },
+            SliderPreference(
+                ctx, titleText = "色合いの強さ", min = 0, max = 60, step = 5, unit = "%",
+                read = { prefs.themeTintPercent }, write = { prefs.setTintPercent(it) },
+            ).apply { key = Prefs.THEME_TINT_PERCENT },
         )
         colorCat.addPreference(
             Preference(ctx).apply {
@@ -170,7 +164,7 @@ class ThemeFragment : PreferenceFragmentCompat() {
                     Prefs.THEME_COLOR_KEYS.forEach { prefs.setColor(it, null) }
                     prefs.setTintPercent(0)
                     prefs.themeSystemBase = false
-                    findPreference<SeekBarPreference>(Prefs.THEME_TINT_PERCENT)?.value = 0
+                    findPreference<SliderPreference>(Prefs.THEME_TINT_PERCENT)?.value = 0
                     refresh()
                     true
                 }
@@ -193,7 +187,7 @@ class ThemeFragment : PreferenceFragmentCompat() {
             p.summary = if (chosen != null) {
                 Prefs.formatColor(chosen)
             } else {
-                "デフォルト（${if (slot.key == Prefs.THEME_TINT) "なし" else Prefs.formatColor(shown)}）"
+                if (slot.key == Prefs.THEME_TINT) "なし" else "デフォルト ${Prefs.formatColor(shown)}"
             }
         }
     }
@@ -213,7 +207,7 @@ class ThemeFragment : PreferenceFragmentCompat() {
     }
 
     private fun choosePreset() {
-        MaterialAlertDialogBuilder(requireContext())
+        AppDialogBuilder(requireContext())
             .setTitle("色の組み合わせ")
             .setItems(presets.map { it.name }.toTypedArray()) { _, which ->
                 val p = presets[which]
@@ -364,7 +358,7 @@ class ThemeFragment : PreferenceFragmentCompat() {
                     // 色合いを選んだのに強さが 0 のままだと何も変わらないので、ほどほどの強さにする
                     if (slot.key == Prefs.THEME_TINT && prefs.themeTintPercent == 0) {
                         prefs.setTintPercent(20)
-                        findPreference<SeekBarPreference>(Prefs.THEME_TINT_PERCENT)?.value = 20
+                        findPreference<SliderPreference>(Prefs.THEME_TINT_PERCENT)?.value = 20
                     }
                     refresh()
                     dialog?.dismiss()
@@ -375,7 +369,7 @@ class ThemeFragment : PreferenceFragmentCompat() {
                 bottomMargin = (16 * d).toInt()
             },
         )
-        dialog = MaterialAlertDialogBuilder(ctx)
+        dialog = AppDialogBuilder(ctx)
             .setTitle(slot.title)
             .setView(content)
             .show()

@@ -45,9 +45,12 @@ class KeyboardPreview(
 
     private val d = resources.displayMetrics.density
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val shadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x22000000 }
+    private val line = Paint()
+    /** 紙のざらつき。地の色が変わったら作り直す */
+    private var paper: Paper.Layer? = null
+    private var paperFor = 0
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = KeyboardFonts.regular(context); textAlign = Paint.Align.CENTER }
     private val rect = RectF()
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -61,25 +64,29 @@ class KeyboardPreview(
         val kana = mode == KeyboardView.Mode.KANA
         canvas.drawColor(t.background)
         val w = width.toFloat()
+        line.color = t.divider
+        line.strokeWidth = t.lineWidth(context)
         val barH = height * 0.16f
         val rows = KeyboardLayout.rows
         val rowH = (height - barH) / rows.size
         val gap = 2 * d
-        val radius = 8f * d
+        // 文字の大きさは、設定の「キーの文字の大きさ」「候補の文字の大きさ」に合わせる
+        val prefs = dev.jpkeyboard.settings.Prefs(context)
+        val keyScale = prefs.keyTextScalePercent / 100f * dev.jpkeyboard.settings.Prefs.TEXT_SCALE_BASE
+        val candidateScale = prefs.candidateTextScalePercent / 100f * dev.jpkeyboard.settings.Prefs.TEXT_SCALE_BASE
 
-        // 候補バー：候補バーまわりの色で描く。1 つ目を選んでいる（差し色の枠）
+        // 候補バー：候補バーまわりの色で描く。1 つ目を選んでいる（差し色の下線）
         fill.color = t.bar.background
         canvas.drawRect(0f, 0f, w, barH, fill)
-        text.textSize = barH * 0.42f
+        text.textSize = barH * 0.42f * candidateScale
         text.color = t.bar.text
         val cellW = w / candidates.size
         candidates.forEachIndexed { i, c ->
             val cx = cellW * i + cellW / 2
             if (i == 0) {
-                stroke.color = t.accent
-                stroke.strokeWidth = maxOf(1f, d)
-                rect.set(cellW * i + 4 * d, 5 * d, cellW * (i + 1) - 4 * d, barH - 5 * d)
-                canvas.drawRoundRect(rect, 6 * d, 6 * d, stroke)
+                // 選んでいる候補は、文字の下の差し色の線で示す
+                fill.color = t.accent
+                canvas.drawRect(cellW * i + 10 * d, barH - 6 * d - 1.5f * d, cellW * (i + 1) - 10 * d, barH - 6 * d, fill)
             } else {
                 fill.color = t.bar.divider
                 canvas.drawRect(cellW * i, barH * 0.3f, cellW * i + maxOf(1f, d * 0.7f), barH * 0.7f, fill)
@@ -96,28 +103,58 @@ class KeyboardPreview(
             val top = barH + rowH * r
             for (key in row) {
                 val kw = unit * key.weight
-                rect.set(x + gap, top + gap, x + kw - gap, top + rowH - gap)
+                rect.set(x, top, x + kw, top + rowH)
                 val charAction = key.action as? KeyAction.Text
                 val pressed = charAction?.c == pressedKeyChar
-                if (!pressed) {
-                    canvas.drawRoundRect(rect.left, rect.top + d * 0.7f, rect.right, rect.bottom + d * 0.7f, radius, radius, shadow)
-                }
+                // 札にせず、キーの範囲をそのまま平らに塗る（文字キーは地と同じ色）
                 fill.color = when {
                     pressed -> t.pressed
-                    key.action == KeyAction.Enter -> t.accent
                     key.action is KeyAction.Text || key.action == KeyAction.Space -> t.key
                     else -> t.funcKey
                 }
-                canvas.drawRoundRect(rect, radius, radius, fill)
+                if (fill.color != t.background) canvas.drawRect(rect, fill)
                 if (pressed) pressedRect = RectF(rect)
+                x += kw
+            }
+        }
+        if (paperFor != t.background || paper == null) {
+            paper = Paper.Layer(context, t.background)
+            paperFor = t.background
+        }
+        paper?.draw(canvas, 0f, barH, w, height.toFloat())
+
+        // キーの境目の線：段の境目は端から端まで、キーの境目は上下を少し短く
+        rows.forEachIndexed { r, row ->
+            val inset = w * KeyboardLayout.horizontalInsetRatio(r)
+            val unit = (w - inset * 2) / row.sumOf { it.weight.toDouble() }.toFloat()
+            val top = barH + rowH * r
+            canvas.drawLine(0f, top, w, top, line)
+            var x = inset
+            row.forEachIndexed { i, key ->
+                if (i > 0 || inset > 0f) canvas.drawLine(x, top + rowH * 0.2f, x, top + rowH * 0.8f, line)
+                x += unit * key.weight
+            }
+            if (inset > 0f) canvas.drawLine(x, top + rowH * 0.2f, x, top + rowH * 0.8f, line)
+        }
+
+        rows.forEachIndexed { r, row ->
+            val inset = w * KeyboardLayout.horizontalInsetRatio(r)
+            val rowW = w - inset * 2
+            val unit = rowW / row.sumOf { it.weight.toDouble() }.toFloat()
+            var x = inset
+            val top = barH + rowH * r
+            for (key in row) {
+                val kw = unit * key.weight
+                rect.set(x + gap, top + gap, x + kw - gap, top + rowH - gap)
+                val charAction = key.action as? KeyAction.Text
                 val label = labelOf(key.action, kana)
-                text.color = if (key.action == KeyAction.Enter) t.accentText else t.text
-                text.textSize = rowH * if (label.length > 1) 0.28f else 0.42f
+                text.color = if (key.action == KeyAction.Enter) t.accent else t.text
+                text.textSize = rowH * keyScale * if (label.length > 1) 0.28f else 0.42f
                 canvas.drawText(label, rect.centerX(), rect.centerY() - (text.ascent() + text.descent()) / 2, text)
 
                 if (charAction != null) {
                     text.color = t.hint
-                    text.textSize = rowH * 0.19f
+                    text.textSize = rowH * keyScale * 0.19f
                     val hx = rect.left + text.textSize * 0.68f
                     flickMap.get(charAction.c, FlickDirection.UP)?.let { raw ->
                         val sym = FlickMap.resolveSymbol(raw, kana)
@@ -147,7 +184,10 @@ class KeyboardPreview(
             val bh = rowH * 1.25f
             rect.set(k.centerX() - bw / 2, k.top - bh - gap, k.centerX() + bw / 2, k.top - gap)
             fill.color = t.balloon
-            canvas.drawRoundRect(rect, radius * 1.5f, radius * 1.5f, fill)
+            canvas.drawRect(rect, fill)
+            stroke.color = t.strongLine
+            stroke.strokeWidth = t.lineWidth(context)
+            canvas.drawRect(rect, stroke)
             text.color = t.text
             text.textSize = bh * 0.46f
             canvas.drawText(pressedKeyChar.toString(), rect.centerX(), rect.centerY() - (text.ascent() + text.descent()) / 2, text)

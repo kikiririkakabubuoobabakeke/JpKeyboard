@@ -34,14 +34,18 @@ class CandidatePanel(
     private val grid = GridFlow(context, theme.divider)
 
     init {
-        setBackgroundColor(theme.background)
+        background = theme.paper(context)
         addView(grid, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
+
+    /** 候補の文字の大きさの割合（候補バーと同じ設定） */
+    var textScale: Float = CandidateBar.DEFAULT_TEXT_SCALE
 
     fun setItems(items: List<Item>) {
         grid.removeAllViews()
         items.forEachIndexed { i, item ->
             grid.addView(TextView(context).apply {
+                typeface = KeyboardFonts.regular(context)
                 text = item.kind?.let { kind ->
                     // 添え書き（「カタカナ」など）は小さく薄く
                     SpannableString("${item.text} $kind").apply {
@@ -50,9 +54,9 @@ class CandidatePanel(
                         setSpan(ForegroundColorSpan(theme.hint), start, length, 0)
                     }
                 } ?: item.text
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f * textScale)
                 setTextColor(theme.text)
-                if (item.kind == null && items.indexOfFirst { it.kind == null } == i) typeface = Typeface.DEFAULT_BOLD
+                if (item.kind == null && items.indexOfFirst { it.kind == null } == i) typeface = KeyboardFonts.bold(context)
                 gravity = Gravity.CENTER
                 maxLines = 1
                 val h = (16 * d).toInt()

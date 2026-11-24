@@ -55,11 +55,19 @@ class CandidateBar(
         set(value) {
             field = value
             // 文字種ボタンの文字も合わせ直す
-            for (i in 0 until formButtons.childCount) (formButtons.getChildAt(i) as TextView).setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx())
+            for (i in 0 until formButtons.childCount) (formButtons.getChildAt(i) as? TextView)?.setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx())
+        }
+
+    /** 候補の文字の大きさ（バーの高さから決めた大きさに掛ける割合。設定の「候補の文字の大きさ」） */
+    var textScale: Float = DEFAULT_TEXT_SCALE
+        set(value) {
+            if (field == value) return
+            field = value
+            for (i in 0 until formButtons.childCount) (formButtons.getChildAt(i) as? TextView)?.setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx())
         }
 
     private fun layoutParamsHeight() = barHeightPx
-    private fun textSizePx() = (barHeightPx * 0.42f).coerceIn(14 * d, 24 * d)
+    private fun textSizePx() = (barHeightPx * 0.42f * textScale).coerceIn(10 * d, 28 * d)
 
     private val list = LinearLayout(context).apply {
         orientation = HORIZONTAL
@@ -80,6 +88,7 @@ class CandidateBar(
     /** 届いた認証コード。入力中でないときに、ツールバーの代わりに出す */
     private var code: String? = null
     private val codeText = TextView(context).apply {
+        typeface = KeyboardFonts.regular(context)
         setTextColor(textColor)
         gravity = Gravity.CENTER_VERTICAL
         background = theme.selectedCell(context)
@@ -92,6 +101,7 @@ class CandidateBar(
         setPadding(leftGutter, 0, 0, 0)
         addView(codeText, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
         addView(TextView(context).apply {
+            typeface = KeyboardFonts.regular(context)
             text = "✕"
             setTextColor(theme.hint)
             gravity = Gravity.CENTER
@@ -102,9 +112,30 @@ class CandidateBar(
         visibility = View.GONE
     }
 
+    /**
+     * ツールバーのボタン（と変換一覧のボタン）の絵の大きさ。もとの絵（24dp）に掛ける割合
+     * （設定の「ツールバーのボタンの大きさ」。100% はもとの 7 割）
+     */
+    var iconScale: Float = DEFAULT_ICON_SCALE
+        set(value) {
+            if (field == value) return
+            field = value
+            setToolbarButtons(toolbarButtons)
+            expandButton.setImageDrawable(icon(R.drawable.ic_expand_more))
+        }
+
+    private var toolbarButtons: List<ToolbarButton> = emptyList()
+
+    /** 絵を iconScale の大きさで描くようにしたもの（ImageView は絵のもとの大きさのまま真ん中に置く） */
+    private fun icon(res: Int): android.graphics.drawable.Drawable {
+        val size = (24 * d * iconScale).toInt().coerceAtLeast(1)
+        val src = context.getDrawable(res)!!.mutate()
+        return android.graphics.drawable.LayerDrawable(arrayOf(src)).apply { setLayerSize(0, size, size) }
+    }
+
     /** 変換一覧を開く・閉じるボタン。入力中だけ出す */
     private val expandButton = ImageView(context).apply {
-        setImageResource(R.drawable.ic_expand_more)
+        setImageDrawable(icon(R.drawable.ic_expand_more))
         imageTintList = ColorStateList.valueOf(textColor)
         contentDescription = "変換一覧"
         scaleType = ImageView.ScaleType.CENTER
@@ -152,13 +183,14 @@ class CandidateBar(
 
     init {
         orientation = HORIZONTAL
-        setBackgroundColor(theme.background)
+        background = theme.paper(context)
         addView(scroll, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         addView(toolbar, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         addView(codeRow, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         addView(expandButton, LayoutParams((44 * d).toInt(), LayoutParams.MATCH_PARENT))
         addView(formButtons, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
         for (form in CharForm.entries) {
+            formButtons.addView(formDivider(), LayoutParams((1 * d).toInt().coerceAtLeast(1), LayoutParams.MATCH_PARENT))
             formButtons.addView(formCell(form.label) { onCharForm(form) })
         }
         setToolbarButtons(ToolbarButton.DEFAULT)
@@ -166,10 +198,11 @@ class CandidateBar(
     }
 
     fun setToolbarButtons(buttons: List<ToolbarButton>) {
+        toolbarButtons = buttons
         toolbar.removeAllViews()
         for (b in buttons) {
             toolbar.addView(ImageView(context).apply {
-                setImageResource(b.icon)
+                setImageDrawable(icon(b.icon))
                 imageTintList = ColorStateList.valueOf(textColor)
                 contentDescription = b.label
                 scaleType = ImageView.ScaleType.CENTER
@@ -274,9 +307,9 @@ class CandidateBar(
     }
 
     private fun updateVisibility() {
-        val hasCandidates = shown.candidates.isNotEmpty() || shown.hint != null || shown.pinned.isNotEmpty()
         val showCode = !composing && code != null
-        val list = if (composing) hasCandidates else suggestions.isNotEmpty() && !showCode
+        // 入力中は、候補がまだ届いていなくてもツールバーは出さない（打った直後にツールバーが一瞬見えてから消えないように）
+        val list = if (composing) true else suggestions.isNotEmpty() && !showCode
         scroll.visibility = if (list) View.VISIBLE else View.GONE
         codeRow.visibility = if (showCode) View.VISIBLE else View.GONE
         toolbar.visibility = if (list || showCode) View.GONE else View.VISIBLE
@@ -290,7 +323,7 @@ class CandidateBar(
         expandButton.visibility = if (composing) View.VISIBLE else View.GONE
         if (!composing) setExpanded(false)
         for (i in 0 until formButtons.childCount) {
-            formButtons.getChildAt(i).apply {
+            (formButtons.getChildAt(i) as? TextView)?.apply {
                 isEnabled = composing
                 alpha = if (composing) 1f else 0.3f
             }
@@ -425,27 +458,44 @@ class CandidateBar(
     companion object {
         /** どの候補も選んでいない（枠を出さない） */
         const val NO_SELECTION = -1
+
+        /** ツールバーの絵の大きさの既定（設定の 100%。もとの絵の 7 割） */
+        const val DEFAULT_ICON_SCALE = 0.7f
+
+        /** 候補の文字の大きさの既定（設定の 100%。バーの高さから決めた大きさの 7 割） */
+        const val DEFAULT_TEXT_SCALE = 0.7f
     }
 
     /** 文字種ボタン */
     private fun formCell(text: String, onClick: () -> Unit): View = TextView(context).apply {
+        typeface = KeyboardFonts.regular(context)
         this.text = text
         setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx())
         setTextColor(textColor)
         gravity = Gravity.CENTER
         minWidth = (44 * d).toInt()
-        background = theme.formButton(context)
-        // 背景を先に付ける。drawable の余白に上書きされないよう、padding は最後に設定する
-        val pad = (5 * d).toInt()
-        setPadding(pad, 0, pad, 0)
+        // 候補と同じく、枠で囲まずに平らに置き、候補との境目は短い縦の線で示す（[formDivider]）
+        background = theme.ripple()
+        setPadding(cellPad, 0, cellPad, 0)
         setOnClickListener { onClick() }
         layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT)
+    }
+
+    /** 文字種ボタンの前の区切り線。候補の区切り線（[dividerAt]）と同じく、バーの高さの 45% の長さで真ん中に引く */
+    private fun formDivider(): View = object : View(context) {
+        private val paint = android.graphics.Paint().apply { color = dividerColor }
+
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            val inset = height * 0.275f
+            canvas.drawRect(0f, inset, width.toFloat(), height - inset, paint)
+        }
     }
 
     /** index 番目の候補のセル。なければ作る。文字の大きさは候補バーの高さに合わせ直す */
     private fun candidateCell(index: Int): TextView {
         while (cellPool.size <= index) {
             cellPool += TextView(context).apply {
+                typeface = KeyboardFonts.regular(context)
                 setTextColor(textColor)
                 gravity = Gravity.CENTER
                 minWidth = (44 * d).toInt()
@@ -459,6 +509,7 @@ class CandidateBar(
     private fun pinnedCell(index: Int): TextView {
         while (pinnedPool.size <= index) {
             pinnedPool += TextView(context).apply {
+                typeface = KeyboardFonts.regular(context)
                 setTextColor(theme.accent)
                 gravity = Gravity.CENTER
                 minWidth = (44 * d).toInt()
@@ -474,6 +525,7 @@ class CandidateBar(
     /** 文節候補がまだないときの読み。候補と区別するため、枠もタップも付けない */
     private fun hintCell(text: String): View {
         val view = hintView ?: TextView(context).apply {
+            typeface = KeyboardFonts.regular(context)
             setTextColor(theme.hint)
             gravity = Gravity.CENTER
             setPadding(cellPad, 0, cellPad, 0)

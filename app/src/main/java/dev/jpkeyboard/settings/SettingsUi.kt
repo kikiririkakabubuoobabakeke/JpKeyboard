@@ -20,8 +20,9 @@ import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.slider.Slider
 
 /**
- * モダンな Material 3 カード型の設定画面をコードから組み立てるための UI ビルダ。
- * テーマ属性（Dynamic Colors / ダークモード対応）から色を解決し、統一感のあるカード・行・スイッチ・スライダーを提供する。
+ * 設定画面をコードから組み立てるための UI ビルダ。
+ * カード（塗った面）は使わず、紙のような地の上に細い線で区切りを引く、平らでモノトーンの見た目にする。
+ * 色はテーマ属性（ダークモード対応）から取る。
  */
 internal object SettingsUi {
 
@@ -44,6 +45,24 @@ internal object SettingsUi {
     fun colorOnSurface(ctx: Context) = attrColor(ctx, com.google.android.material.R.attr.colorOnSurface, 0xFF1B1C1E.toInt())
     fun colorOnSurfaceVariant(ctx: Context) = attrColor(ctx, com.google.android.material.R.attr.colorOnSurfaceVariant, 0xFF44474F.toInt())
     fun colorOutlineVariant(ctx: Context) = attrColor(ctx, com.google.android.material.R.attr.colorOutlineVariant, 0x22808080)
+    fun colorOutline(ctx: Context) = attrColor(ctx, com.google.android.material.R.attr.colorOutline, 0x55808080)
+
+    /** 細い線の太さ（0.7dp。1画素より細くはしない） */
+    fun hairline(ctx: Context): Int = (0.7f * ctx.resources.displayMetrics.density).toInt().coerceAtLeast(1)
+
+    /** 上と下に細い線を引くだけの背景（項目のまとまりの区切り） */
+    private class RuleDrawable(private val color: Int, private val width: Int) : android.graphics.drawable.Drawable() {
+        private val paint = android.graphics.Paint().apply { this.color = this@RuleDrawable.color }
+        override fun draw(canvas: android.graphics.Canvas) {
+            val b = bounds
+            canvas.drawRect(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), (b.top + width).toFloat(), paint)
+            canvas.drawRect(b.left.toFloat(), (b.bottom - width).toFloat(), b.right.toFloat(), b.bottom.toFloat(), paint)
+        }
+        override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+        override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) { paint.colorFilter = colorFilter }
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity() = android.graphics.PixelFormat.TRANSLUCENT
+    }
 
     /** 画面全体のスクロールコンテナ */
     fun pageScroll(ctx: Context, init: LinearLayout.() -> Unit): ScrollView {
@@ -61,78 +80,76 @@ internal object SettingsUi {
         }
     }
 
-    /** セクションの見出し */
+    /** セクションの見出し。小さく薄い字で、字間を少し空ける */
     fun sectionHeader(ctx: Context, title: String): TextView = TextView(ctx).apply {
         text = title
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-        setTextColor(colorPrimary(ctx))
-        setTypeface(typeface, Typeface.BOLD)
-        setPadding(dp(ctx, 8f), dp(ctx, 18f), dp(ctx, 8f), dp(ctx, 6f))
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        setTextColor(colorOnSurfaceVariant(ctx))
+        letterSpacing = 0.08f
+        setPadding(0, dp(ctx, 22f), 0, dp(ctx, 6f))
     }
 
-    /** 角丸カード（中に複数の行を並べる） */
+    /**
+     * 項目のまとまり（中に複数の行を並べる）。塗った面や角丸にはせず、上下に細い線を引くだけ。
+     * 枠の色を指定したときは、四角い細い線で囲む
+     */
     fun card(ctx: Context, strokeColor: Int? = null, bgColor: Int? = null, init: LinearLayout.() -> Unit): MaterialCardView {
         val inner = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
+            if (strokeColor == null) background = RuleDrawable(colorOutline(ctx), hairline(ctx))
             init()
         }
         return MaterialCardView(ctx).apply {
-            // 大きめの角丸で、枠線なしの柔らかい面にする（LiConve の雰囲気）。枠の色を指定したときだけ線を引く
-            radius = dp(ctx, 28f).toFloat()
+            radius = 0f
             cardElevation = 0f
-            setCardBackgroundColor(bgColor ?: colorSurfaceContainer(ctx))
-            strokeWidth = if (strokeColor != null) dp(ctx, 1f) else 0
+            setCardBackgroundColor(bgColor ?: Color.TRANSPARENT)
+            strokeWidth = if (strokeColor != null) hairline(ctx) else 0
             if (strokeColor != null) setStrokeColor(strokeColor)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply {
-                topMargin = dp(ctx, 6f)
-                bottomMargin = dp(ctx, 6f)
+                // まとまりどうしの線が二重に見えないよう、間を空ける
+                topMargin = dp(ctx, 10f)
+                bottomMargin = dp(ctx, 10f)
             }
             addView(inner, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
     }
 
-    /** カード内の区切り線 */
+    /** まとまりの中の行の区切り線 */
     fun divider(ctx: Context): View = View(ctx).apply {
         setBackgroundColor(colorOutlineVariant(ctx))
-        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 1f)).apply {
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, hairline(ctx)).apply {
             marginStart = dp(ctx, 16f)
             marginEnd = dp(ctx, 16f)
         }
     }
 
-    /** アイコン付きの丸背景 */
-    fun iconBadge(ctx: Context, iconRes: Int, tint: Int = colorPrimary(ctx), bg: Int = colorPrimaryContainer(ctx)): View {
-        val size = dp(ctx, 42f)
-        val pad = dp(ctx, 10f)
+    /** 行の先頭のアイコン。丸い地は付けず、線の絵だけを薄い色で出す */
+    fun iconBadge(ctx: Context, iconRes: Int, tint: Int = colorOnSurfaceVariant(ctx)): View {
+        val size = dp(ctx, 36f)
+        val pad = dp(ctx, 8f)
         return ImageView(ctx).apply {
             setImageResource(iconRes)
             imageTintList = ColorStateList.valueOf(tint)
             setPadding(pad, pad, pad, pad)
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(bg)
-            }
             layoutParams = LinearLayout.LayoutParams(size, size).apply {
                 marginEnd = dp(ctx, 14f)
             }
         }
     }
 
-    /** ステータスバッジ（「有効」「設定済み」などのピル型ラベル） */
+    /** ステータスバッジ（「有効」「設定済み」などのラベル）。塗らずに細い線の四角で囲む */
     fun statusBadge(ctx: Context, label: String, active: Boolean): TextView = TextView(ctx).apply {
         text = label
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-        setTypeface(typeface, Typeface.BOLD)
-        val fg = if (active) colorOnPrimaryContainer(ctx) else colorOnSurfaceVariant(ctx)
-        val bg = if (active) colorPrimaryContainer(ctx) else colorSurfaceVariant(ctx)
+        val fg = if (active) colorOnSurface(ctx) else colorOnSurfaceVariant(ctx)
         setTextColor(fg)
-        setPadding(dp(ctx, 10f), dp(ctx, 4f), dp(ctx, 10f), dp(ctx, 4f))
+        setPadding(dp(ctx, 8f), dp(ctx, 3f), dp(ctx, 8f), dp(ctx, 3f))
         background = GradientDrawable().apply {
-            cornerRadius = dp(ctx, 99f).toFloat()
-            setColor(bg)
+            setColor(Color.TRANSPARENT)
+            setStroke(hairline(ctx), if (active) fg else colorOutline(ctx))
         }
     }
 
@@ -151,7 +168,7 @@ internal object SettingsUi {
             text = title
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             setTextColor(colorOnSurface(ctx))
-            setTypeface(typeface, Typeface.BOLD)
+            // 見出しも太字にせず、全体を薄く軽く見せる
         }
         val summaryView = TextView(ctx).apply {
             text = summary.orEmpty()
@@ -255,24 +272,20 @@ internal object SettingsUi {
         max: Int,
         step: Int = 1,
         unit: String = "",
+        /** true なら、指を離したときだけ onChanged を呼ぶ（動かしている途中は値の表示だけ変える） */
+        onlyOnRelease: Boolean = false,
         onChanged: (Int) -> Unit,
     ): SliderRowHandles {
         val titleView = TextView(ctx).apply {
             text = title
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             setTextColor(colorOnSurface(ctx))
-            setTypeface(typeface, Typeface.BOLD)
+            // 見出しも太字にせず、全体を薄く軽く見せる
         }
         val valueView = TextView(ctx).apply {
             text = "$value$unit"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(colorPrimary(ctx))
-            setPadding(dp(ctx, 10f), dp(ctx, 3f), dp(ctx, 10f), dp(ctx, 3f))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(ctx, 99f).toFloat()
-                setColor(colorPrimaryContainer(ctx))
-            }
+            setTextColor(colorOnSurfaceVariant(ctx))
         }
         val header = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -288,6 +301,16 @@ internal object SettingsUi {
             setPadding(0, dp(ctx, 2f), 0, 0)
         }
         val slider = Slider(ctx).apply {
+            // 太い帯と刻みの点はやめて、細い線と細い縦棒のつまみにする
+            trackHeight = dp(ctx, 2f)
+            isTickVisible = false
+            thumbWidth = dp(ctx, 3f)
+            thumbHeight = dp(ctx, 22f)
+            thumbTrackGapSize = dp(ctx, 4f)
+            trackActiveTintList = ColorStateList.valueOf(colorOnSurfaceVariant(ctx))
+            trackInactiveTintList = ColorStateList.valueOf(colorOutline(ctx))
+            thumbTintList = ColorStateList.valueOf(colorOnSurface(ctx))
+            haloRadius = 0
             valueFrom = min.toFloat()
             valueTo = max.toFloat()
             stepSize = if (step > 1) step.toFloat() else 1f
@@ -298,7 +321,13 @@ internal object SettingsUi {
             addOnChangeListener { _, fl, fromUser ->
                 val v = fl.toInt()
                 valueView.text = "$v$unit"
-                if (fromUser) onChanged(v)
+                if (fromUser && !onlyOnRelease) onChanged(v)
+            }
+            if (onlyOnRelease) {
+                addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
+                    override fun onStartTrackingTouch(slider: Slider) = Unit
+                    override fun onStopTrackingTouch(slider: Slider) = onChanged(slider.value.toInt())
+                })
             }
         }
         val root = LinearLayout(ctx).apply {

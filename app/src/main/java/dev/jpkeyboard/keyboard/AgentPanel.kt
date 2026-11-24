@@ -41,7 +41,25 @@ class AgentPanel(
     private val onClose: () -> Unit,
     /** 入力欄をタップしたとき（キーボードの入力先をこの欄にする） */
     private val onInputTap: () -> Unit,
+    /** 高さ・余白の倍率。候補バーの高さに合わせる（[scalesFor]） */
+    private val sizeScale: Float = 1f,
+    /** 文字の大きさの倍率。候補の文字の大きさに合わせる（[scalesFor]） */
+    private val textScale: Float = 1f,
 ) : LinearLayout(context) {
+    companion object {
+        /** このパネルの大きさを決めたときの候補バーの高さ（dp）。倍率 1 のときの見た目はこの高さの候補バーに合わせてある */
+        private const val DESIGN_BAR_DP = 42f
+
+        /**
+         * 候補バーの高さ（dp）と候補の文字の大きさの割合（バーの高さから決めた大きさに掛ける割合）から、
+         * パネルの (高さの倍率, 文字の倍率) を決める。候補バーと同じ比率で大きくなったり小さくなったりする
+         */
+        fun scalesFor(barHeightDp: Int, candidateTextScale: Float): Pair<Float, Float> {
+            val size = barHeightDp / DESIGN_BAR_DP
+            return size to size * candidateTextScale
+        }
+    }
+
     // 候補バーまわりの色（設定でキーボードと分けられる）
     private val theme = KeyboardTheme.current(context).bar
 
@@ -49,19 +67,19 @@ class AgentPanel(
     private val textColor = theme.text
     private val hintColor = theme.hint
     private val accent = theme.accent
-    private val funcBg = theme.funcKey
 
     // キーボード自身の画面の中なので、フォーカスは取らせない（取るとシステムの入力の対象になってしまう）。
     // 文字はキーボードから [connection] で書き込む
     private val inputView = EditText(context).apply {
+        typeface = KeyboardFonts.regular(context)
         setTextColor(textColor)
         setHintTextColor(hintColor)
-        textSize = 14f
+        textSize = 14f * textScale
         maxLines = 2
         isVerticalScrollBarEnabled = false
         gravity = Gravity.CENTER_VERTICAL or Gravity.START
         setPadding(dp(12), 0, dp(12), 0)
-        background = rounded(funcBg, dp(12).toFloat(), stroke = true)
+        background = rounded(Color.TRANSPARENT, 0f, stroke = true)
         showSoftInputOnFocus = false
         isFocusable = false
         isFocusableInTouchMode = false
@@ -95,8 +113,9 @@ class AgentPanel(
     }
     private var renderedActions: List<ExternalAction> = emptyList()
     private val statusView = TextView(context).apply {
+        typeface = KeyboardFonts.regular(context)
         setTextColor(textColor)
-        textSize = 15f
+        textSize = 15f * textScale
         setTextIsSelectable(true)
         setPadding(dp(4), dp(2), dp(4), dp(2))
     }
@@ -129,7 +148,7 @@ class AgentPanel(
 
     init {
         orientation = VERTICAL
-        setBackgroundColor(theme.background)
+        background = theme.paper(context)
         setPadding(dp(12), dp(8), dp(12), dp(8))
         addView(header(), LayoutParams(LayoutParams.MATCH_PARENT, dp(40)))
         // プレビューは入力欄の上に出す。下に足すと「実行」の位置が動いて押しにくくなる
@@ -172,9 +191,9 @@ class AgentPanel(
      */
     fun setEditing(on: Boolean) {
         inputView.background = if (on) {
-            rounded(theme.key, dp(12).toFloat(), stroke = true, strokeColor = textColor)
+            rounded(Color.TRANSPARENT, 0f, stroke = true, strokeColor = textColor)
         } else {
-            rounded(funcBg, dp(12).toFloat(), stroke = true)
+            rounded(Color.TRANSPARENT, 0f, stroke = true)
         }
     }
 
@@ -234,9 +253,10 @@ class AgentPanel(
         gravity = Gravity.CENTER_VERTICAL
         addView(
             TextView(context).apply {
+                typeface = KeyboardFonts.regular(context)
                 text = "エージェント"
                 setTextColor(textColor)
-                textSize = 16f
+                textSize = 16f * textScale
                 setTypeface(typeface, Typeface.BOLD)
             },
             LayoutParams(0, LayoutParams.MATCH_PARENT, 1f),
@@ -299,47 +319,53 @@ class AgentPanel(
     }
 
     private fun chip(label: String): TextView = TextView(context).apply {
+        typeface = KeyboardFonts.regular(context)
         text = label
         setTextColor(textColor)
-        textSize = 14f
+        textSize = 14f * textScale
         gravity = Gravity.CENTER
         textAlignment = View.TEXT_ALIGNMENT_CENTER
         includeFontPadding = false
         setPadding(dp(14), 0, dp(14), 0)
-        background = pressable(funcBg, null)
+        background = pressable(Color.TRANSPARENT, theme.strongLine)
         isClickable = true
         isFocusable = true
     }
 
     private fun button(label: String, primary: Boolean = false, size: Float = 14f): TextView = TextView(context).apply {
+        typeface = KeyboardFonts.regular(context)
         text = label
-        setTextColor(if (primary) theme.accentText else textColor)
-        textSize = size
+        setTextColor(if (primary) accent else textColor)
+        textSize = size * textScale
         gravity = Gravity.CENTER
         textAlignment = View.TEXT_ALIGNMENT_CENTER
         includeFontPadding = false
-        background = ripple(if (primary) accent else funcBg, dp(18).toFloat())
+        // 塗らずに線で囲む。「実行」だけ差し色の線にする
+        background = ripple(if (primary) accent else theme.strongLine)
         isClickable = true
         isFocusable = true
     }
 
+    /** 四角い面。線は細く（入力先にしている欄や押しているボタンなど、文字の色の線は少し太く） */
     private fun rounded(color: Int, radius: Float, stroke: Boolean = false, strokeColor: Int? = null): GradientDrawable =
         GradientDrawable().apply {
             cornerRadius = radius
             setColor(color)
-            if (stroke) setStroke(dp(if (strokeColor != null) 2 else 1), strokeColor ?: theme.pressed)
+            if (stroke) setStroke(if (strokeColor == textColor) dp(1).coerceAtLeast(2) else line, strokeColor ?: theme.strongLine)
         }
+
+    private val line get() = theme.lineWidth(context).toInt().coerceAtLeast(1)
 
     /**
      * 操作ボタン（検索・翻訳・貼り付けなど）の背景。押しているあいだは、選んでいる入力欄と同じように
      * 明るくして枠を太く濃くする（枠の色が決まっているボタンは、その色のまま太くする）
      */
     private fun pressable(color: Int, strokeColor: Int?): StateListDrawable {
-        val radius = dp(18).toFloat()
+        val radius = 0f
         return StateListDrawable().apply {
             addState(
                 intArrayOf(android.R.attr.state_pressed),
-                rounded(theme.key, radius, stroke = true, strokeColor = strokeColor ?: textColor),
+                rounded(theme.pressed, radius, stroke = true, strokeColor = textColor),
             )
             addState(
                 intArrayOf(),
@@ -348,13 +374,13 @@ class AgentPanel(
         }
     }
 
-    private fun ripple(color: Int, radius: Float): RippleDrawable {
+    private fun ripple(strokeColor: Int): RippleDrawable {
         val bg = GradientDrawable().apply {
-            cornerRadius = radius
-            setColor(color)
+            setColor(Color.TRANSPARENT)
+            setStroke(line, strokeColor)
         }
         return RippleDrawable(ColorStateList.valueOf(theme.pressed), bg, null)
     }
 
-    private fun dp(v: Int): Int = (v * d).toInt()
+    private fun dp(v: Int): Int = (v * d * sizeScale).toInt()
 }

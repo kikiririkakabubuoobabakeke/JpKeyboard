@@ -107,11 +107,11 @@ class FlickMapFragment : Fragment() {
     private fun buildModeHeader(ctx: Context): View {
         // かな・EN の切り替えは右に寄せる
         val label = View(ctx)
-        val kanaChip = buildChip(ctx, "かな (全角)") {
+        val kanaChip = buildChip(ctx, "かな") {
             kanaMode = true
             refreshAll()
         }
-        val alphaChip = buildChip(ctx, "EN (半角)") {
+        val alphaChip = buildChip(ctx, "EN") {
             kanaMode = false
             refreshAll()
         }
@@ -121,8 +121,9 @@ class FlickMapFragment : Fragment() {
         val toggleBox = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             background = GradientDrawable().apply {
-                cornerRadius = SettingsUi.dp(ctx, 99f).toFloat()
-                setColor(SettingsUi.colorSurfaceVariant(ctx))
+                cornerRadius = 0f
+                setColor(android.graphics.Color.TRANSPARENT)
+                setStroke(SettingsUi.hairline(ctx), SettingsUi.colorOutline(ctx))
             }
             val p = SettingsUi.dp(ctx, 2f)
             setPadding(p, p, p, p)
@@ -196,7 +197,7 @@ class FlickMapFragment : Fragment() {
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(SettingsUi.colorOnPrimaryContainer(ctx))
             background = GradientDrawable().apply {
-                cornerRadius = SettingsUi.dp(ctx, 14f).toFloat()
+                cornerRadius = 0f
                 setColor(SettingsUi.colorPrimaryContainer(ctx))
             }
         }
@@ -239,9 +240,9 @@ class FlickMapFragment : Fragment() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setTypeface(typeface, Typeface.BOLD)
             background = GradientDrawable().apply {
-                cornerRadius = SettingsUi.dp(ctx, 12f).toFloat()
-                setColor(SettingsUi.colorSurface(ctx))
-                setStroke(SettingsUi.dp(ctx, 1f), SettingsUi.colorOutlineVariant(ctx))
+                cornerRadius = 0f
+                setColor(android.graphics.Color.TRANSPARENT)
+                setStroke(SettingsUi.hairline(ctx), SettingsUi.colorOutline(ctx))
             }
             setOnClickListener { editSingleDirection(dir, label) }
             dirButtons[dir] = this
@@ -253,7 +254,7 @@ class FlickMapFragment : Fragment() {
         boardView?.invalidate()
 
         val activeBg = GradientDrawable().apply {
-            cornerRadius = SettingsUi.dp(ctx, 99f).toFloat()
+            cornerRadius = 0f
             setColor(SettingsUi.colorPrimary(ctx))
         }
         modeChipKana?.apply {
@@ -266,9 +267,9 @@ class FlickMapFragment : Fragment() {
         }
 
         val displayKey = when {
-            kanaMode && selectedKey == '-' -> "ー (-)"
-            kanaMode && selectedKey == ',' -> "、 (,)"
-            kanaMode && selectedKey == '.' -> "。 (.)"
+            kanaMode && selectedKey == '-' -> "ー"
+            kanaMode && selectedKey == ',' -> "、"
+            kanaMode && selectedKey == '.' -> "。"
             else -> selectedKey.uppercaseChar().toString()
         }
         keyTitleView?.text = "キー「$displayKey」"
@@ -288,7 +289,7 @@ class FlickMapFragment : Fragment() {
             val raw = dirs[dir]
             if (raw != null) {
                 val resolved = FlickMap.resolveSymbol(raw, kanaMode)
-                val diffNote = if (resolved != raw) " ($raw)" else ""
+                val diffNote = if (resolved != raw) " ← $raw" else ""
                 btn.text = "${dir.arrow}  $resolved$diffNote"
                 btn.setTextColor(SettingsUi.colorOnSurface(ctx))
             } else {
@@ -314,7 +315,7 @@ class FlickMapFragment : Fragment() {
             setPadding(pad, SettingsUi.dp(ctx, 8f), pad, 0)
             addView(input)
         }
-        MaterialAlertDialogBuilder(ctx)
+        AppDialogBuilder(ctx)
             .setTitle("「${selectedKey}」の $dirLabel フリック")
             .setView(box)
             .setPositiveButton("保存") { _, _ ->
@@ -347,7 +348,7 @@ class FlickMapFragment : Fragment() {
             setPadding(pad, SettingsUi.dp(ctx, 8f), pad, 0)
             addView(editor)
         }
-        MaterialAlertDialogBuilder(ctx)
+        AppDialogBuilder(ctx)
             .setTitle("テキストで一括編集")
             .setView(box)
             .setPositiveButton("保存") { _, _ ->
@@ -360,7 +361,7 @@ class FlickMapFragment : Fragment() {
 
     private fun confirmReset() {
         val ctx = requireContext()
-        MaterialAlertDialogBuilder(ctx)
+        AppDialogBuilder(ctx)
             .setTitle("US配列の初期値に戻す")
             .setMessage("フリックの割り当てを初期値に戻しますか？")
             .setPositiveButton("戻す") { _, _ ->
@@ -385,6 +386,7 @@ class FlickMapFragment : Fragment() {
         private val d = resources.displayMetrics.density
         private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
         private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val line = Paint()
         private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
         private val cells = ArrayList<Pair<Char, RectF>>()
 
@@ -396,7 +398,8 @@ class FlickMapFragment : Fragment() {
             val rows = KeyboardLayout.rows
             val rowH = height.toFloat() / rows.size
             val gap = 2 * d
-            val radius = 6 * d
+            line.color = theme.divider
+            line.strokeWidth = theme.lineWidth(context)
 
             rows.forEachIndexed { r, row ->
                 val inset = w * KeyboardLayout.horizontalInsetRatio(r)
@@ -411,21 +414,25 @@ class FlickMapFragment : Fragment() {
                     if (ch != null) cells += ch to rect
                     val isSelected = ch != null && ch == selectedKey
 
+                    // キーは札にせず平らに塗り、境目は線で示す（キーボードと同じ見た目）
                     fill.color = when {
-                        isSelected -> KeyboardTheme.mix(theme.key, theme.accent, 0.25f)
-                        k.action == KeyAction.Enter -> theme.accent
+                        isSelected -> KeyboardTheme.mix(theme.key, theme.accent, 0.18f)
                         ch != null || k.action == KeyAction.Space -> theme.key
                         else -> theme.funcKey
                     }
-                    canvas.drawRoundRect(rect, radius, radius, fill)
+                    canvas.drawRect(x, top, x + kw, top + rowH, fill)
+                    if (k !== row.first() || inset > 0f) canvas.drawLine(x, top + rowH * 0.2f, x, top + rowH * 0.8f, line)
+                    if (k === row.last() && inset > 0f) canvas.drawLine(x + kw, top + rowH * 0.2f, x + kw, top + rowH * 0.8f, line)
+                    if (k === row.first()) canvas.drawLine(0f, top, w, top, line)
                     if (isSelected) {
                         stroke.color = theme.accent
-                        stroke.strokeWidth = 2.2f * d
-                        canvas.drawRoundRect(rect, radius, radius, stroke)
+                        stroke.strokeWidth = 1.5f * d
+                        val h = stroke.strokeWidth / 2
+                        canvas.drawRect(x + h, top + h, x + kw - h, top + rowH - h, stroke)
                     }
 
                     val label = keyLabel(k, kanaMode)
-                    text.color = if (k.action == KeyAction.Enter) theme.accentText else theme.text
+                    text.color = if (k.action == KeyAction.Enter) theme.accent else theme.text
                     text.textSize = rowH * if (label.length > 1) 0.28f else 0.42f
                     canvas.drawText(label, rect.centerX(), rect.centerY() - (text.ascent() + text.descent()) / 2, text)
 

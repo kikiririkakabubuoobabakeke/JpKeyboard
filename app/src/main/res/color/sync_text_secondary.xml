@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 設定画面の薄い文字の色（キーボードの薄い文字の色）。使えない項目はさらに薄く -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:alpha="0.38" android:color="@color/sync_on_surface_variant" android:state_enabled="false" />
+    <item android:color="@color/sync_on_surface_variant" />
+</selector>

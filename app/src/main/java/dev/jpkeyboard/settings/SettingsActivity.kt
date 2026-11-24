@@ -1,30 +1,101 @@
 package dev.jpkeyboard.settings
 
+import android.annotation.SuppressLint
+import android.content.SharedPreferences
+import android.graphics.Color
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.WindowCompat
 import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
 import com.google.android.material.appbar.MaterialToolbar
+import com.google.android.material.color.ColorResourcesOverride
 import dev.jpkeyboard.R
+import dev.jpkeyboard.keyboard.KeyboardTheme
 
-/** 設定画面。各項目の画面は同じアクティビティの中で Fragment を切り替えて出す */
+/**
+ * 設定画面。各項目の画面は同じアクティビティの中で Fragment を切り替えて出す。
+ * 色はいま選んでいるキーボードの色にそろえる（地・文字・線・差し色）。キーボードの色を変えたら作り直す
+ */
 class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPreferenceStartFragmentCallback {
 
+    private val handler = Handler(Looper.getMainLooper())
+    private val recolor = Runnable { recreate() }
+
+    /** キーボードの色や字が変わったら、少し待ってから（続けて変わる分をまとめて）作り直す */
+    private val themeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key in Prefs.THEME_COLOR_KEYS || key == Prefs.THEME_TINT_PERCENT || key == Prefs.THEME_SYSTEM_BASE ||
+            key == Prefs.KEYBOARD_FONT_LATIN || key == Prefs.KEYBOARD_FONT_JAPANESE
+        ) {
+            handler.removeCallbacks(recolor)
+            handler.postDelayed(recolor, RECOLOR_DELAY_MS)
+        }
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
-        // 壁紙の色（Dynamic Colors）は使わず、LiConve の落ち着いた灰青の配色にそろえる
+        // 壁紙の色（Dynamic Colors）は使わず、キーボードの色にそろえる
+        val keyboard = KeyboardTheme.load(this, Prefs(this))
+        applyKeyboardColors(keyboard)
         super.onCreate(savedInstanceState)
         // 実機で CPU と GPU の速さを比べる（adb から --ez bench true を付けて開いたときだけ）
         runBenchmarkIfRequested(intent)
         setContentView(R.layout.activity_settings)
+        // 字はキーボードで選んでいる字と同じにする（あとから出る部品も含めて付け替える）
+        AppFonts.watch(window)
+        // 地は紙のようなざらつきを重ねた薄い灰色（ノイズの絵はキーボードと共有）
+        findViewById<android.view.View>(R.id.root).background =
+            dev.jpkeyboard.keyboard.Paper.drawable(this, SettingsUi.colorSurface(this))
         val toolbar = findViewById<MaterialToolbar>(R.id.toolbar)
         setSupportActionBar(toolbar)
+        // 見出しの文字と戻るの矢印、上のステータスバーのアイコンも、キーボードの地と文字の色に合わせる
+        toolbar.setTitleTextColor(keyboard.text)
+        toolbar.setNavigationIconTint(keyboard.text)
+        WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = !isDark(keyboard.background)
         if (savedInstanceState == null) {
             supportFragmentManager.beginTransaction().replace(R.id.container, SettingsFragment()).commit()
         }
         supportFragmentManager.addOnBackStackChangedListener { updateTitle() }
         toolbar.setNavigationOnClickListener { onBackPressedDispatcher.onBackPressed() }
         updateTitle()
+        getSharedPreferences(Prefs.NAME, MODE_PRIVATE).registerOnSharedPreferenceChangeListener(themeListener)
     }
+
+    override fun onDestroy() {
+        getSharedPreferences(Prefs.NAME, MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(themeListener)
+        handler.removeCallbacks(recolor)
+        super.onDestroy()
+    }
+
+    /**
+     * 画面の配色（テーマの色の資源）を、キーボードの色から作った色で置き換える。地・文字・線・差し色のほか、
+     * 端末の文字の色（項目の一覧などが使う）も置き換えるので、端末の明るい・暗いの表示によらずキーボードの色になる
+     */
+    @SuppressLint("RestrictedApi")
+    private fun applyKeyboardColors(t: KeyboardTheme) {
+        val bg = t.background
+        val fg = t.text
+        val mix = KeyboardTheme::mix
+        val colors = mapOf(
+            R.color.sync_background to bg,
+            R.color.sync_surface_container to bg,
+            R.color.sync_surface_variant to mix(bg, fg, 0.06f),
+            R.color.sync_on_surface to fg,
+            R.color.sync_on_surface_variant to t.hint,
+            R.color.sync_outline to t.strongLine,
+            R.color.sync_outline_variant to mix(bg, fg, 0.12f),
+            R.color.sync_primary to t.accent,
+            R.color.sync_on_primary to t.accentText,
+            R.color.sync_primary_container to mix(bg, t.accent, 0.18f),
+            R.color.sync_on_primary_container to fg,
+        )
+        // 置き換えるのは暗い側の無い sync_* の色。テーマの色をそれに向け直す
+        if (ColorResourcesOverride.getInstance()?.applyIfPossible(this, colors) == true) {
+            theme.applyStyle(R.style.ThemeOverlay_LiConve_KeyboardColors, true)
+        }
+    }
+
+    private fun isDark(color: Int) = 0.299 * Color.red(color) + 0.587 * Color.green(color) + 0.114 * Color.blue(color) < 128
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
@@ -55,5 +126,9 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
             .addToBackStack(pref.title?.toString())
             .commit()
         return true
+    }
+
+    private companion object {
+        const val RECOLOR_DELAY_MS = 250L
     }
 }

@@ -40,6 +40,7 @@ import dev.jpkeyboard.input.SymbolReadings
 import dev.jpkeyboard.keyboard.AgentPanel
 import dev.jpkeyboard.keyboard.CandidateBar
 import dev.jpkeyboard.keyboard.CandidatePanel
+import dev.jpkeyboard.keyboard.ClipboardPanel
 import dev.jpkeyboard.keyboard.FlickDirection
 import dev.jpkeyboard.keyboard.KeyAction
 import dev.jpkeyboard.keyboard.KeyboardTheme
@@ -95,6 +96,7 @@ class JpInputMethodService : InputMethodService() {
     private var candidateBar: CandidateBar? = null
     private var candidatePanel: CandidatePanel? = null
     private var symbolPanel: SymbolPanel? = null
+    private var clipboardPanel: ClipboardPanel? = null
     private var agentPanel: AgentPanel? = null
     /** キーボードを含むIME全体のルート。パネルの表示で高さが変わったときに再配置する */
     private var inputRoot: View? = null
@@ -169,6 +171,12 @@ class JpInputMethodService : InputMethodService() {
      * 変換する範囲の終わり（入力中の文字の先頭から数えた文字数）。null なら入力中の文字すべて。
      * 入力欄で入力中の文字の途中をタップするか、入力中に左右の矢印を押すと決まる
      */
+    /**
+     * 入力中に空白キーをなぞって範囲を動かした直後か。この直後に文字を打つと、末尾ではなくその位置に入れる（挿入）。
+     * 挿入は空白か改行でやめる
+     */
+    private var insertArmed = false
+
     private var rangeEnd: Int? = null
         set(value) {
             // 範囲が変わったら、前の範囲で選んでいた候補は使えない
@@ -202,11 +210,28 @@ class JpInputMethodService : InputMethodService() {
     private enum class FormPreview { KATAKANA, HALF_WIDTH, FULL_WIDTH }
     private var formPreview: FormPreview? = null
 
+    /** コピー・切り取りされたら、クリップボードの履歴に残す */
+    private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { recordClipboard() }
+
+    /**
+     * いまのクリップボードの中身を履歴に足す。パスワードなど「見せない」印の付いたもの、パスワード欄でのコピーは残さない。
+     * 既定のキーボードはクリップボードを読めるので、ほかのアプリでコピーしたものも残る
+     */
+    private fun recordClipboard() {
+        if (!prefs.clipboardHistoryEnabled || field?.isSecret == true) return
+        val clip = runCatching { getSystemService(ClipboardManager::class.java).primaryClip }.getOrNull() ?: return
+        if (clip.description?.extras?.getBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE) == true) return
+        val text = clip.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString() ?: return
+        prefs.addClipboardHistory(text)
+    }
+
     override fun onCreate() {
         super.onCreate()
         prefs = Prefs(this)
+        getSystemService(ClipboardManager::class.java).addPrimaryClipChangedListener(clipListener)
         val browsers = BrowserPackages.query(this)
-        tracker = InputContextTracker(excludedPackages = { browsers + prefs.extraContextExcludedPackages })
+        // ブラウザは初めは文脈を使わない（設定で使うようにしたものは除く）
+        tracker = InputContextTracker(excludedPackages = { (browsers - prefs.contextAllowedBrowsers) + prefs.extraContextExcludedPackages })
         engine = ConversionEngine(this)
         engine.prepare(prefs.engineConfig)
         tagger = TaggerClient(this)
@@ -231,6 +256,7 @@ class JpInputMethodService : InputMethodService() {
     }
 
     override fun onDestroy() {
+        getSystemService(ClipboardManager::class.java).removePrimaryClipChangedListener(clipListener)
         OneTimeCodeStore.removeListener(codeListener)
         OneTimeCodeStore.refiner = null
         taggerHandler.removeCallbacks(codeExpiry)
@@ -242,7 +268,18 @@ class JpInputMethodService : InputMethodService() {
         super.onDestroy()
     }
 
+    /**
+     * いまのキーボードのビューを作ったときの、作り直さないと変わらない設定（字の種類、エージェントパネルの大きさを
+     * 決める候補バーの高さ・文字の大きさ）。設定で変わっていたら作り直す
+     */
+    private var builtLook: List<Any>? = null
+
+    private fun currentLook(): List<Any> = listOf(
+        prefs.keyboardFontLatin, prefs.keyboardFontJapanese, prefs.candidateHeightDp, prefs.candidateTextScalePercent,
+    )
+
     override fun onCreateInputView(): View {
+        builtLook = currentLook()
         val bar = CandidateBar(
             this, onCandidate = ::selectCandidate, onSuggestion = ::commitSuggestion, onCharForm = ::commitCharForm,
             onToolbar = ::onToolbar, onExpand = { setExpanded(!expanded) }, onCode = ::onOneTimeCode,
@@ -257,6 +294,17 @@ class JpInputMethodService : InputMethodService() {
             onClose = { setSymbolPanel(false) },
             recent = { prefs.recentSymbols },
         ).apply { visibility = View.GONE }
+        val clips = ClipboardPanel(
+            this,
+            onPick = ::commitClipboardHistory,
+            onRemove = { prefs.removeClipboardHistory(it) },
+            onBackspace = { onKey(KeyAction.Backspace) },
+            onClose = { setClipboardPanel(false) },
+            history = { prefs.clipboardHistory },
+        ).apply { visibility = View.GONE }
+        val (agentSize, agentText) = AgentPanel.scalesFor(
+            prefs.candidateHeightDp, prefs.candidateTextScalePercent / 100f * Prefs.TEXT_SCALE_BASE,
+        )
         val agent = AgentPanel(
             this,
             onAction = ::runExternalAction,
@@ -264,8 +312,11 @@ class JpInputMethodService : InputMethodService() {
             onPaste = ::pasteAgentClipboard,
             onClose = { setAgentPanel(false) },
             onInputTap = ::startAgentEditing,
+            sizeScale = agentSize,
+            textScale = agentText,
         ).apply { visibility = View.GONE }
         symbolPanel = symbols
+        clipboardPanel = clips
         agentPanel = agent
         candidateBar = bar
         keyboard = kb
@@ -277,6 +328,7 @@ class JpInputMethodService : InputMethodService() {
             addView(kb, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
             addView(panel, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, 0))
             addView(symbols, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, 0))
+            addView(clips, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, 0))
         }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -285,7 +337,7 @@ class JpInputMethodService : InputMethodService() {
             addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(prefs.candidateHeightDp)))
             addView(keyArea, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
             // Android 15 以降はキーボードも画面の下端まで描かれる。3ボタンのナビゲーションバーに重ならないよう、その分だけ持ち上げる
-            setBackgroundColor(KeyboardTheme.current(this@JpInputMethodService).background)
+            background = KeyboardTheme.current(this@JpInputMethodService).paper(this@JpInputMethodService)
             // キーボードを出す途中は、ナビゲーションバーが一時的に「隠れている」扱いで 0 が届くことがある。
             // そのまま使うと下の段がバーの裏に入り、次に配置し直されるまで下にずれて見えるので、見え方に関係なく高さを取る
             setOnApplyWindowInsetsListener { v, insets ->
@@ -327,8 +379,11 @@ class JpInputMethodService : InputMethodService() {
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         taggerHandler.removeCallbacks(taggerIdleStop)
-        // 設定画面で色を変えていたら、新しい色でビューを作り直す
-        if (KeyboardTheme.reload(this, prefs) && inputRoot != null) {
+        // キーボードを閉じているあいだにコピーされたものも、出したときに履歴に入れる
+        recordClipboard()
+        // 設定画面で色や字を変えていたら、新しい色と字でビューを作り直す
+        val lookChanged = builtLook != null && builtLook != currentLook()
+        if ((KeyboardTheme.reload(this, prefs) || lookChanged) && inputRoot != null) {
             val root = onCreateInputView()
             setInputView(root)
             // 差し替えたビューにはナビゲーションバーの高さが届かないので、取り直してもらう
@@ -360,7 +415,10 @@ class JpInputMethodService : InputMethodService() {
             kb.capsLock = false
         }
         kb.enterLabel = enterLabelFor(info)
-        if (!restarting) setSymbolPanel(false)
+        if (!restarting) {
+            setSymbolPanel(false)
+            setClipboardPanel(false)
+        }
         refreshComposing()
         updateAutoCaps()
         updateEnglishSuggestions()
@@ -375,7 +433,7 @@ class JpInputMethodService : InputMethodService() {
         val kb = keyboard ?: return
         val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         kb.rowHeightPx = dp(if (landscape) prefs.keyHeightLandscapeDp else prefs.keyHeightDp)
-        kb.textScale = prefs.keyTextScalePercent / 100f
+        kb.textScale = prefs.keyTextScalePercent / 100f * Prefs.TEXT_SCALE_BASE
         kb.flickThresholdPx = dp(prefs.flickThresholdDp).toFloat()
         kb.flickMinDurationMs = prefs.flickMinDurationMs.toLong()
         kb.retargetDistancePx = dp(prefs.retargetDistanceDp).toFloat()
@@ -384,10 +442,13 @@ class JpInputMethodService : InputMethodService() {
         kb.sound = prefs.sound
         kb.previewEnabled = prefs.keyPreview
         kb.spaceCursor = prefs.spaceCursor
+        candidatePanel?.textScale = prefs.candidateTextScalePercent / 100f * Prefs.TEXT_SCALE_BASE
         candidateBar?.let { bar ->
             // ライブ変換は候補が文節単位で入れ替わるので、表示を保留せずすぐ差し替える
             bar.holdMs = if (prefs.liveConversion) 0L else prefs.candidateHoldMs.toLong()
             bar.barHeightPx = dp(prefs.candidateHeightDp)
+            bar.textScale = prefs.candidateTextScalePercent / 100f * Prefs.TEXT_SCALE_BASE
+            bar.iconScale = prefs.toolbarIconScalePercent / 100f * Prefs.TEXT_SCALE_BASE
             bar.layoutParams?.let { lp ->
                 if (lp.height != bar.barHeightPx) {
                     lp.height = bar.barHeightPx
@@ -484,7 +545,9 @@ class JpInputMethodService : InputMethodService() {
         // ライブ表示中は、漢字の位置をかなの位置に対応付けられないので範囲選択に使わない
         // 範囲の候補を選んでいる間も、見せているのは変換した文字なので、位置をかなに対応付けられない
         val liveShown = showsConvertedText() || rangeChoice != null
-        if (!liveShown && formPreview == null && SystemClock.uptimeMillis() >= ownSelectionUntil && end - start == length) {
+        if (!liveShown && formPreview == null && !composer.isInserting &&
+            SystemClock.uptimeMillis() >= ownSelectionUntil && end - start == length
+        ) {
             setRange(newSelEnd - start)
         }
     }
@@ -507,6 +570,7 @@ class JpInputMethodService : InputMethodService() {
 
     private fun clearComposer() {
         composer.clear()
+        insertArmed = false
         rangeEnd = null
         composingStart = -1
         candidateReading = ""
@@ -666,6 +730,10 @@ class JpInputMethodService : InputMethodService() {
      * 空白キーのなぞりで、その向きに動けるか。入力中なら範囲が変わるか、入力中でなければカーソルの先に文字があるか
      */
     private fun canMoveCursor(delta: Int, first: Boolean): Boolean {
+        if (composer.isInserting) {
+            val at = composer.insertPoint
+            return if (delta < 0) at > 0 else at < composer.display.length
+        }
         if (!composer.isEmpty) return normalizedRange(rangeTarget(delta, first)) != rangeEnd
         val ic = editTarget() ?: return false
         return if (delta < 0) !ic.getTextBeforeCursor(1, 0).isNullOrEmpty() else !ic.getTextAfterCursor(1, 0).isNullOrEmpty()
@@ -719,10 +787,57 @@ class JpInputMethodService : InputMethodService() {
         }
     }
 
+    /**
+     * 入力中の文字に続きを打つ前の準備。範囲は解き、消したあとで止めていたライブ変換の表示にも戻す。
+     * 空白キーで範囲を動かした直後（armed）なら、範囲の終わりから挿入を始める。挿入中は、かなのまま見せる
+     */
+    private fun prepareTyping(armed: Boolean) {
+        val range = activeRange()
+        if (armed && range != null && !composer.isInserting) {
+            composer.beginInsert(range)
+            clearLive()
+        }
+        rangeEnd = null
+        liveManualSelection = false
+        liveSuspended = composer.isInserting
+    }
+
+    /** 挿入をやめて末尾に足す状態に戻し、入力中の文字全体をライブ変換の表示に戻す */
+    private fun endInsertMode() {
+        composer.endInsert()
+        clearLive()
+        liveSuspended = false
+        refineNow = true
+        refreshComposing(resetCandidates = true)
+    }
+
+    /** 挿入中に空白キーをなぞったら、入れる位置を左右に動かす */
+    private fun moveInsertPoint(delta: Int) {
+        val at = composer.insertPoint + delta
+        composer.beginInsert(at.coerceIn(0, composer.display.length))
+        liveSuspended = true
+        updateComposingText()
+    }
+
     private fun handleKey(action: KeyAction) {
         val kb = keyboard ?: return
         deleted = false
         refineNow = false
+        val armed = insertArmed
+        if (action != KeyAction.Shift) insertArmed = false
+        if (composer.isInserting) {
+            // 挿入中の空白・改行は、挿入をやめるだけ（変換も確定もしない）
+            if (action == KeyAction.Space || action == KeyAction.Enter) {
+                endInsertMode()
+                return
+            }
+            // 文字を打つ・消す・なぞる以外のキーは、挿入をやめてからいつもどおりに扱う
+            if (action !is KeyAction.Text && action !is KeyAction.Symbol && action !is KeyAction.CursorMove &&
+                action != KeyAction.Backspace && action != KeyAction.Shift
+            ) {
+                endInsertMode()
+            }
+        }
         // 「n」で終わる読みの変換を待たせているときに空白・改行が来たら、先に反映する（その変換を選ぶ・確定する）
         if (action == KeyAction.Enter || action == KeyAction.Space) useHeldFinalN()
         lastKeyAt = SystemClock.uptimeMillis()
@@ -742,17 +857,14 @@ class JpInputMethodService : InputMethodService() {
                     // 入力をやり直すことがあり、知らせが来ないまま予測が出ないことがあった
                     updateEnglishSuggestions()
                 } else if (c.isDigit()) {
-                    rangeEnd = null
-                    liveManualSelection = false
-                    liveSuspended = false
+                    prepareTyping(armed)
                     composer.typeLiteral(if (prefs.fullWidthDigits) CharForms.toFullWidthDigits(c.toString()) else c.toString())
                     refreshComposing()
                 } else {
-                    // 続きを打ったら、範囲は解いて末尾に足す。消したあとで止めていたライブ変換の表示にも戻す
-                    rangeEnd = null
-                    liveManualSelection = false
-                    liveSuspended = false
-                    if (c in 'A'..'Z') latinRun.begin(composer.display.length)
+                    // 続きを打ったら、範囲は解いて末尾に足す（空白キーで範囲を動かした直後なら、その位置に入れる）。
+                    // 消したあとで止めていたライブ変換の表示にも戻す
+                    prepareTyping(armed)
+                    if (c in 'A'..'Z') latinRun.begin(composer.insertPoint)
                     // 隣のキーの候補も覚えておき、打ち間違いの補正に使う
                     if (latinRun.active) composer.typeLiteral(c.toString()) else composer.type(c, kb.lastTapAlternatives)
                     refreshComposing()
@@ -763,9 +875,7 @@ class JpInputMethodService : InputMethodService() {
             is KeyAction.Symbol -> {
                 // 入力中なら入力中の文字に足して一緒に変換する。入力中でなければそのまま入れる
                 if (kb.mode == KeyboardView.Mode.KANA && !composer.isEmpty) {
-                    rangeEnd = null
-                    liveManualSelection = false
-                    liveSuspended = false
+                    prepareTyping(armed)
                     composer.typeLiteral(action.text)
                     refreshComposing()
                 } else {
@@ -776,7 +886,17 @@ class JpInputMethodService : InputMethodService() {
             }
             KeyAction.Backspace -> {
                 val range = activeRange()
-                if (range != null) {
+                if (armed && range != null && !composer.isInserting) {
+                    // 空白キーで範囲を動かした直後の削除は、その位置の前を消して挿入を始める（続けて消す・打つも同じ位置で）
+                    composer.beginInsert(range)
+                    rangeEnd = null
+                    liveManualSelection = false
+                    clearLive()
+                    composer.backspace()
+                    deleted = true
+                    liveSuspended = true
+                    refreshComposing()
+                } else if (range != null) {
                     // 範囲を決めているときは、範囲の最後の文字を消す
                     clearLive()
                     composer.deleteCharAt(range - 1)
@@ -836,9 +956,12 @@ class JpInputMethodService : InputMethodService() {
                 updateAutoCaps()
             }
             is KeyAction.CursorMove -> {
-                // 入力中のなぞりは、変換する範囲の伸び縮みに使う
-                if (!composer.isEmpty) {
+                // 入力中のなぞりは、変換する範囲の伸び縮みに使う。挿入中は、入れる位置を動かす
+                if (composer.isInserting) {
+                    moveInsertPoint(action.delta)
+                } else if (!composer.isEmpty) {
                     moveRange(action.delta, action.first)
+                    insertArmed = activeRange() != null
                 } else {
                     val code = if (action.delta > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
                     repeat(kotlin.math.abs(action.delta)) { sendEditKey(code) }
@@ -944,6 +1067,7 @@ class JpInputMethodService : InputMethodService() {
             ToolbarButton.SELECT_ALL -> ic.performContextMenuAction(android.R.id.selectAll)
             ToolbarButton.CUT -> ic.performContextMenuAction(android.R.id.cut)
             ToolbarButton.COPY -> ic.performContextMenuAction(android.R.id.copy)
+            ToolbarButton.CLIPBOARD_HISTORY -> setClipboardPanel(clipboardPanel?.visibility != View.VISIBLE)
             ToolbarButton.TYPE_CLIPBOARD -> {
                 // 貼り付けではなく文字として打ち込むので、貼り付けを禁止している欄にも入る。
                 // 打った文字ではないので変換の文脈には足さない
@@ -954,7 +1078,6 @@ class JpInputMethodService : InputMethodService() {
             ToolbarButton.SETTINGS -> startActivity(
                 Intent(this, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
-            ToolbarButton.HIDE -> requestHideSelf(0)
             ToolbarButton.MAIL_CODE -> {
                 val account = prefs.gmailAccount
                 if (account == null) {
@@ -967,12 +1090,11 @@ class JpInputMethodService : InputMethodService() {
         }
     }
 
-    /** 設定で選んだボタン。Gmail（IMAP）を有効にしていれば、閉じるボタンの前にメールのボタンを足す */
+    /** 設定で選んだボタン。Gmail（IMAP）を有効にしていれば、最後にメールのボタンを足す */
     private fun toolbarButtons(): List<ToolbarButton> {
         val chosen = prefs.toolbarButtons.filter { it != ToolbarButton.MAIL_CODE }
         if (!prefs.gmailActive) return chosen
-        val at = chosen.indexOf(ToolbarButton.HIDE).takeIf { it >= 0 } ?: chosen.size
-        return chosen.toMutableList().apply { add(at, ToolbarButton.MAIL_CODE) }
+        return chosen + ToolbarButton.MAIL_CODE
     }
 
     /** 数字だけを打つ欄（暗証番号の欄も含む）。日付・電話番号の欄は含めない */
@@ -985,12 +1107,37 @@ class JpInputMethodService : InputMethodService() {
         val kb = keyboard ?: return
         if (open) {
             if (!composer.isEmpty) commitText(flushText())
+            clipboardPanel?.visibility = View.GONE
             panel.layoutParams = panel.layoutParams.apply { height = kb.height }
             panel.visibility = View.VISIBLE
             panel.open()
         } else {
             panel.visibility = View.GONE
         }
+    }
+
+    /** クリップボードの履歴を開く・閉じる。キーボードと同じ場所に重ねて出す（絵文字の一覧とは同時に出さない） */
+    private fun setClipboardPanel(open: Boolean) {
+        val panel = clipboardPanel ?: return
+        val kb = keyboard ?: return
+        if (open) {
+            if (!composer.isEmpty) commitText(flushText())
+            setSymbolPanel(false)
+            panel.layoutParams = panel.layoutParams.apply { height = kb.height }
+            panel.visibility = View.VISIBLE
+            panel.open()
+        } else {
+            panel.visibility = View.GONE
+        }
+    }
+
+    /**
+     * 履歴から選んだものを打ち込んで、一覧を閉じる。ツールバーの「貼り付け」と同じく、打った文字ではないので
+     * 変換の文脈には足さない
+     */
+    private fun commitClipboardHistory(text: String) {
+        editTarget()?.commitText(text, 1)
+        setClipboardPanel(false)
     }
 
     private fun commitSymbol(s: String) {
@@ -1015,6 +1162,7 @@ class JpInputMethodService : InputMethodService() {
         val selected = ic.getSelectedText(0)?.toString().orEmpty()
         if (!composer.isEmpty) commitText(flushText())
         setSymbolPanel(false)
+        setClipboardPanel(false)
         setExpanded(false)
         agentOverrideText = selected.ifBlank { null }
         pendingIntent = null
@@ -1391,6 +1539,44 @@ class JpInputMethodService : InputMethodService() {
         trackCommit(text)
     }
 
+    /** Shift で打ち始めた英字の途中に出している英単語の予測（先頭は打ったままの語） */
+    private var latinCandidates: List<String> = emptyList()
+
+    /** Shift で打ち始めた英字のうち、いま打っている語（最後の空白より後ろ） */
+    private fun latinWord(): String {
+        val display = composer.display
+        val start = latinRun.startIndex.coerceIn(0, display.length)
+        return display.substring(start).substringAfterLast(' ')
+    }
+
+    /** 打っている英語の語と、その続きの英単語の予測。予測を出さない設定・欄なら空 */
+    private fun latinPredictions(): List<String> {
+        val words = englishWords ?: return emptyList()
+        val f = field
+        if (!prefs.englishPrediction || f == null || f.isSecret) return emptyList()
+        val word = latinWord()
+        if (word.isEmpty() || word.any { !it.isLetter() && it != '\'' }) return emptyList()
+        return listOf(word) + words.complete(word, ENGLISH_SUGGESTIONS)
+    }
+
+    /**
+     * 英単語の予測を選んだ：打っている語をその語に置き換えて、英字の続きを終える（次に打つ字はかなに戻る）。
+     * 入力中の文字が英字だけなら、そのまま確定する
+     */
+    private fun pickLatinWord(word: String) {
+        val typed = latinWord()
+        repeat(typed.length) { composer.backspace() }
+        composer.typeLiteral(word)
+        latinRun.end()
+        latinCandidates = emptyList()
+        if (composer.reading.none { it in 'ぁ'..'ゖ' }) {
+            commitText(composer.reading)
+            return
+        }
+        liveSuspended = false
+        refreshComposing(resetCandidates = true)
+    }
+
     /** 入力中の文字をすべて確定するときの文字列。範囲を決めていれば、範囲の先頭の候補と残りの読みをつなぐ */
     private fun flushText(): String {
         val range = activeRange()
@@ -1561,6 +1747,10 @@ class JpInputMethodService : InputMethodService() {
      * どの読みに対する候補か分からなくなっているときは、確定せずに候補を取り直す。
      */
     private fun selectCandidate(text: String) {
+        if (latinRun.active && text in latinCandidates) {
+            pickLatinWord(text)
+            return
+        }
         formPreview = null
         val liveNow = prefs.liveConversion && activeRange() == null && !composer.isEmpty
         // 候補バーの候補は、出したときの読み（candidateReading）に対応している。その読みの部分だけを確定し、
@@ -1690,6 +1880,7 @@ class JpInputMethodService : InputMethodService() {
         updatePinned()
         val composing = !composer.isEmpty
         keyboard?.converting = composing
+        keyboard?.inserting = composer.isInserting
         candidateBar?.setComposing(composing)
         if (!composing) {
             latinRun.end()
@@ -1717,6 +1908,8 @@ class JpInputMethodService : InputMethodService() {
             updateComposingText()
             return
         }
+        // 日本語のあとに Shift で英字を打っているときも、英単語の予測は変換を待たずにすぐ出す（変換の候補は出さない）
+        if (latinRun.active) showCandidates(emptyList(), reranked = false)
         // 範囲を変えた直後や一部を確定した直後に、前の候補で確定してしまわないよう、新しい候補が出るまでは読みだけにする。
         // ローマ字の途中でも先に消す（消さないと、確定した部分の候補が残ったままになる）
         if (resetCandidates) {
@@ -1740,6 +1933,16 @@ class JpInputMethodService : InputMethodService() {
         val ic = editTarget() ?: return
         val range = activeRange()
         ownSelectionUntil = SystemClock.uptimeMillis() + OWN_SELECTION_MS
+        if (composer.isInserting) {
+            // 挿入中は、かなのまま見せて、文字を入れる位置にカーソルを置く
+            val text = SpannableString(composer.display)
+            text.setSpan(UnderlineSpan(), 0, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            ic.beginBatchEdit()
+            ic.setComposingText(text, 1)
+            if (composingStart >= 0) (composingStart + composer.insertPoint).let { ic.setSelection(it, it) }
+            ic.endBatchEdit()
+            return
+        }
         val form = formText()
         if (form != null) {
             // 文字種ボタンで選んだ文字種で見せる。範囲を決めていれば、その部分に色を付ける
@@ -2078,6 +2281,18 @@ class JpInputMethodService : InputMethodService() {
         selected: Int = 0,
         hint: String? = null,
     ) {
+        // Shift で打ち始めた英字の途中は、変換の候補の代わりに英単語の予測を出す
+        if (latinRun.active && !composer.isEmpty) {
+            latinCandidates = latinPredictions()
+            if (latinCandidates.isNotEmpty()) {
+                currentCandidates = latinCandidates
+                candidateBar?.setCandidates(latinCandidates, selected = 0, hint = null)
+                updatePanel()
+                return
+            }
+        } else {
+            latinCandidates = emptyList()
+        }
         if (list.isEmpty()) candidateReading = ""
         currentCandidates = list
         if (reranked) {

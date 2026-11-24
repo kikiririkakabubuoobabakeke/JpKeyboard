@@ -3,7 +3,7 @@
     <string-array name="engine_config_labels">
         <item>標準</item>
         <item>速さ重視</item>
-        <item>軽さ重視</item>
+        <item>メモリ節約</item>
         <item>自分で選ぶ</item>
     </string-array>
     <string-array name="engine_config_values">
@@ -94,7 +94,7 @@
         <item>custom</item>
     </string-array>
     <string-array name="external_search_mode_labels">
-        <item>Google（標準）</item>
+        <item>Google</item>
         <item>Baidu</item>
         <item>Bing</item>
         <item>カスタムURL</item>

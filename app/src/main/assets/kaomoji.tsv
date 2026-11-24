@@ -1,0 +1,445 @@
+# 顔文字の一覧。Mozc（https://github.com/google/mozc）の src/data/emoticon/emoticon.tsv と categorized.tsv から作った
+# （分類のない顔文字は、読みが同じ顔文字の分類に寄せた）。Copyright 2010-2018, Google Inc. BSD 3-Clause License。
+# 1行に「分類<TAB>顔文字」
+SMILE	＼(^o^)／
+SMILE	(^o^)
+SMILE	(^^)
+SMILE	(*^^*)
+SMILE	^_^
+SMILE	:D
+SMILE	・ω・
+SMILE	(*´ω｀*)
+SMILE	(^O^)
+SMILE	(^_^)
+SMILE	(・∀・)
+SMILE	(*^_^*)
+SMILE	:)
+SMILE	(*´∀｀*)
+SMILE	(*´∀｀)
+SMILE	(^O^)／
+SMILE	(^○^)
+SMILE	(^^)/
+SMILE	(^q^)
+SMILE	(⌒▽⌒)
+SMILE	(^.^)
+SMILE	;)
+SMILE	（＾ν＾）
+SMILE	(#^.^#)
+SMILE	(#^^#)
+SMILE	(^_-)
+SMILE	(*´Д｀)
+SMILE	(*´艸｀*)
+SMILE	(*´ｪ`*)
+SMILE	(*´ω`*)
+SMILE	(●´ω｀●)
+SMILE	(●´ϖ`●)
+SMILE	(*´ڡ`●)
+SMILE	(๑´ڡ`๑)
+SMILE	٩(๑´3｀๑)۶
+SMILE	(๑˙❥˙๑)
+SMILE	(^^♪
+SMILE	(^。^)
+SMILE	(^・^)
+SMILE	(^o^)v
+SMILE	(^_^)v
+SMILE	(^O^)v
+SMILE	(^^)v
+SMILE	(*^^)v
+SMILE	(*^。^*)
+SMILE	(*^▽^*)
+SMILE	（*^_^*）
+SMILE	（＾ｖ＾）
+SMILE	（＾◇＾）
+SMILE	（＾ｕ＾）
+SMILE	（ ＾ν＾）
+SMILE	（●＾o＾●）
+SMILE	(｡･･｡)
+SMILE	(｡>﹏<｡)
+SMILE	(>ω<)
+SMILE	(〃ω〃)
+SMILE	(〃∇〃)
+SMILE	(*ﾟ∀ﾟ)
+SMILE	(*ﾉｪﾉ)ｷｬｰ
+SMILE	(^_-)-☆
+SMILE	(^_^)/~
+SMILE	(^_^)/
+SMILE	(^o^)／
+SMILE	(^o^)丿
+SMILE	ヽ(^o^)丿
+SMILE	!(^o^)!
+SMILE	ヽ(^。^)ノ
+SMILE	ヽ(´ｴ`)ﾉ
+SMILE	ヽ(=´▽`=)ﾉ
+SMILE	(=^･^=)
+SMILE	(^_^.)
+SMILE	(*μ_μ)
+SMILE	( ´∀｀)
+SMILE	(ﾉ´∀｀*)
+SMILE	(о´∀`о)
+SMILE	（ ・∀・）
+SMILE	（ ﾟ∀ﾟ ）
+SMILE	(≧▽≦)
+SMILE	(≧∀≦)
+SMILE	(≧∇≦)b
+SMILE	（≧∇≦）
+SMILE	ლ(´ڡ`ლ)
+SMILE	٩(♡ε♡ )۶
+SMILE	ヽ(｀▽´)/
+SMILE	(ㆁωㆁ*)
+SMILE	(ｕ_ｕ*)
+SMILE	(^0_0^)
+SMILE	^m^
+SMILE	:-)
+SMILE	|:3ミ
+SMILE	・ｖ・
+SMILE	<3
+SMILE	：8]
+SMILE	ʕ•ٹ•ʔ
+SMILE	(•ө•)♡
+SMILE	＼(-o-)／
+SMILE	＼(~o~)／
+SMILE	＼(^o^)／ｵﾜﾀ
+SMILE	(^^)/~~~
+SMILE	(^.^)/~~~
+SMILE	(@^^)/~~~
+SMILE	($・・)/~~~
+SMILE	(/･ω･)/
+SMILE	(　･ิω･ิ)
+SMILE	(･ิω･ิ)
+SMILE	( ･ิω･ิ)
+SMILE	( ･ิϖ･ิ)
+SMILE	(*ﾉω・*)ﾃﾍ
+SMILE	(*'ω'*)
+SMILE	(*‘ω‘ *)
+SMILE	(´vωv`*)
+SMILE	(*´ｪ｀*)ﾎﾟｯ
+SMILE	(⌒,_ゝ⌒)
+SMILE	(*>_<*)ﾉ
+SMILE	(￣ー￣)ﾆﾔﾘ
+SMILE	(￣ー￣)ｂｸﾞｯ!
+SMILE	( ´∀｀)bｸﾞｯ!
+SMILE	( ・∀・)ｲｲ!!
+SMILE	(・∀・)ｲｲ!!
+SMILE	(・∀・)ｲｲﾈ!!
+SMILE	(o・ω・o)
+SMILE	(//∇//)
+SMILE	❤(ӦｖӦ｡)
+SMILE	•̀.̫•́✧
+SMILE	ʕ•̀ω•́ʔ✧
+SMILE	(๑•̀ㅁ•́๑)✧
+SMILE	(๑•̀ㅂ•́)و✧
+SMILE	( ^ω^ )ﾆｺﾆｺ
+SMILE	( ^)o(^ )
+SMILE	(∩´∀｀)∩ﾜｰｲ
+SMILE	v(´∀｀*v)ﾋﾟｰｽ
+SMILE	( ´ ▽ ` )ﾉ
+SMILE	( ｰ`дｰ´)ｷﾘｯ
+SMILE	ヾ(｡>﹏<｡)ﾉﾞ✧*。
+SMILE	(*˘︶˘*).｡.:*♡
+SMILE	(人´∀｀)．☆．。．:*･ﾟ
+SMILE	( T_T)＼(^-^ )
+SMILE	(^ム^)
+SURPRISE	(✽ ﾟдﾟ ✽)
+SURPRISE	( ﾟдﾟ)ﾎﾟｶｰﾝ
+SURPRISE	＼(◎o◎)／
+SWEAT	^^;
+SWEAT	(^_^;)
+SWEAT	(-_-;)
+SWEAT	(-.-;)
+SWEAT	(・・;)
+SWEAT	(・_・;)
+SWEAT	(・・;
+SWEAT	(・。・;
+SWEAT	(；・∀・)
+SWEAT	(；´∀｀)
+SWEAT	(；´Д｀)
+SWEAT	(^o^;)
+SWEAT	(^o^;
+SWEAT	(^.^;
+SWEAT	(^^ゞ
+SWEAT	（；^ω^）
+SWEAT	（；＾ω＾）
+SWEAT	(゜o゜;
+SWEAT	(~_~;)
+SWEAT	(~O~;)
+SWEAT	(＠_＠;)
+SWEAT	(*_*;
+SWEAT	(ーー;)
+SWEAT	(_ _;)
+SWEAT	m(_ _;)m
+SWEAT	(¯―¯٥)
+SWEAT	(;´Д｀)ﾊｧﾊｧ
+SWEAT	(*´Д`)ﾊｧﾊｧ
+SWEAT	(^O^;)
+SWEAT	(；一_一)
+SWEAT	Σ(´∀｀；)
+SWEAT	Σ(・∀・；)
+SWEAT	(・.・;)
+SWEAT	(=o=;)
+SWEAT	^_^;
+SWEAT	(； ･`ω･´)
+SWEAT	(； ･`д･´)
+SWEAT	(´-﹏-`；)
+SWEAT	(´ε｀；)ｳｰﾝ…
+SWEAT	(ㆀ˘･з･˘)
+SWEAT	( •̀ㅁ•́;)
+SWEAT	(ー_ー)!!
+SWEAT	(;ﾟ∀ﾟ)=3ﾊｧﾊｧ
+SWEAT	(;´д｀)ﾄﾎﾎ…
+SWEAT	(@@;)
+SADNESS	(T_T)
+SADNESS	(´・ω・｀)
+SADNESS	(;_;)
+SADNESS	m(_ _)m
+SADNESS	(´・ω・`)
+SADNESS	m(__)m
+SADNESS	(._.)
+SADNESS	(´；ω；｀)
+SADNESS	＿|￣|○
+SADNESS	(ToT)
+SADNESS	(TT)
+SADNESS	(TдT)
+SADNESS	(TOT)
+SADNESS	(;O;)
+SADNESS	(*´﹃｀*)
+SADNESS	(ヽ´ω`)
+SADNESS	٩(๑´0`๑)۶
+SADNESS	(;_;
+SADNESS	(/_;)
+SADNESS	(:_;)
+SADNESS	(｡ŏ﹏ŏ)
+SADNESS	(_ _)
+SADNESS	_(_^_)_
+SADNESS	_(._.)_
+SADNESS	(ﾉД`)ｼｸｼｸ
+SADNESS	(´Д｀)ﾊｧ…
+SADNESS	(ﾟДﾟ)ﾊｧ?
+SADNESS	(;_:)
+SADNESS	(　；∀；)
+SADNESS	( ；∀；)
+SADNESS	(´Д⊂ヽ
+SADNESS	٩(′д‵)۶
+SADNESS	(｀；ω；´)
+SADNESS	;-(
+SADNESS	・３・
+SADNESS	−３−
+SADNESS	•́ε•̀٥
+SADNESS	(ToT)/~~~
+SADNESS	(T_T)/~~~
+SADNESS	(;_;)/~~~
+SADNESS	( ´Д｀)=3
+SADNESS	( TДT)
+SADNESS	( ･ั﹏･ั)
+SADNESS	(･ัω･ั)
+SADNESS	(´；ω；｀)ｳｯ…
+SADNESS	(´；ω；｀)ﾌﾞﾜｯ
+SADNESS	(つд⊂)ｴｰﾝ
+SADNESS	(´д⊂)‥ﾊｩ
+SADNESS	(´Д⊂ｸﾞｽﾝ
+SADNESS	(´・ω・｀)ｼｮﾎﾞｰﾝ
+SADNESS	(´・ω:;.:...
+SADNESS	｡ﾟ(ﾟ´Д｀ﾟ)ﾟ｡
+SADNESS	(´ . .̫ . `)
+SADNESS	(๑´•.̫ • `๑)
+SADNESS	｡･ﾟ･(ﾉД`)･ﾟ･｡
+SADNESS	｡･ﾟ･(ﾉ∀`)･ﾟ･｡
+SADNESS	(´°̥̥̥̥̥̥̥̥ω°̥̥̥̥̥̥̥̥｀)
+SADNESS	(__)
+DISPLEASURE	(-_-)
+DISPLEASURE	(-.-)
+DISPLEASURE	(--)
+DISPLEASURE	(・へ・)
+DISPLEASURE	٩(๑òωó๑)۶
+DISPLEASURE	٩(๑`^´๑)۶
+DISPLEASURE	（●｀ε´●）
+DISPLEASURE	(｀´）
+DISPLEASURE	(~o~)
+DISPLEASURE	(~_~)
+DISPLEASURE	(~O~)
+DISPLEASURE	(~_~メ)
+DISPLEASURE	(-_-メ)
+DISPLEASURE	(ー_ー;)
+DISPLEASURE	(ー_ー)
+DISPLEASURE	((+_+))
+DISPLEASURE	(=_=;)
+DISPLEASURE	(=_=)
+DISPLEASURE	( 一一)
+DISPLEASURE	(# ﾟДﾟ)
+DISPLEASURE	(ーー゛)
+DISPLEASURE	(－－〆)
+DISPLEASURE	（#^ω^）
+DISPLEASURE	ヽ(｀Д´#)ﾉ
+DISPLEASURE	:|
+DISPLEASURE	:(
+DISPLEASURE	:-(
+DISPLEASURE	:-P
+DISPLEASURE	(#･∀･)
+DISPLEASURE	ﾈﾑｲ(´･ωゞ)
+DISPLEASURE	ヽ(`Д´)ﾉﾌﾟﾝﾌﾟﾝ
+DISPLEASURE	ヽ(｀Д´#)ﾉ ﾑｷｰ!!
+DISPLEASURE	（´-`）.｡oO
+DISPLEASURE	(^_^メ)
+OTHER	☆彡
+OTHER	(*_*)
+OTHER	(ﾟ∀ﾟ)
+OTHER	(´ε｀ )
+OTHER	☆ミ
+OTHER	(p_-)
+OTHER	(..)
+OTHER	φ(..)
+OTHER	(・_・)
+OTHER	(・o・)
+OTHER	(・・)
+OTHER	(・・?
+OTHER	(・。・)
+OTHER	(^Q^)
+OTHER	(^m^)
+OTHER	(^ρ^)
+OTHER	(゜゜)
+OTHER	(゜o゜)
+OTHER	(゜-゜)
+OTHER	(゜_゜)
+OTHER	(゜.゜)
+OTHER	(゜レ゜)
+OTHER	(@_@)
+OTHER	(@@)
+OTHER	(@_@。
+OTHER	(+_+)
+OTHER	(+o+)
+OTHER	(｡･_･｡)
+OTHER	(ΦωΦ)
+OTHER	_(┐「ε:)_
+OTHER	_(:3」∠)_
+OTHER	( ﾟдﾟ)
+OTHER	( ﾟдﾟ )
+OTHER	( ﾟдﾟ )彡
+OTHER	(´ﾟдﾟ｀)
+OTHER	(ﾟдﾟ)！
+OTHER	ヮ(ﾟдﾟ)ォ!
+OTHER	( ﾟдﾟ)ﾊｯ!
+OTHER	( ﾟ∀ﾟ)o彡°
+OTHER	(ﾟ∀ﾟ)ｱﾋｬ
+OTHER	ﾍ(ﾟ∀ﾟﾍ)ｱﾋｬ
+OTHER	Σ(ﾟ∀ﾟﾉ)ﾉｷｬｰ
+OTHER	(ﾉ∀`)ｱﾁｬｰ
+OTHER	(ﾟдﾟ)ｳﾏｰ
+OTHER	|дﾟ)ﾁﾗｯ
+OTHER	(・д・)ﾁｯ
+OTHER	(/ω・＼)ﾁﾗｯ
+OTHER	(-ω☆)ｷﾗﾘ
+OTHER	(-д☆)ｷﾗｯ
+OTHER	(-_-)zzz
+OTHER	／(^o^)＼
+OTHER	ヽ(´ー｀)ノ
+OTHER	(=^・^=)
+OTHER	(=^・・^=)
+OTHER	(?_?)
+OTHER	(,,ﾟДﾟ)
+OTHER	Σ(ﾟДﾟ)
+OTHER	(≧∇≦)/
+OTHER	((´^ω^))
+OTHER	♪～(´ε｀ )
+OTHER	∠( ﾟдﾟ)／
+OTHER	((≡ﾟ♀ﾟ≡))
+OTHER	σ(ﾟ∀ﾟ )ｵﾚ
+OTHER	ヽ(ﾟ∀｡)ﾉｳｪ
+OTHER	ψ(｀∇´)ψ
+OTHER	(｀･ω･´)ゞ
+OTHER	<(｀･ω･´)
+OTHER	く(｀･ω･´)
+OTHER	∠(｀・ω・´)
+OTHER	:-O
+OTHER	:-|
+OTHER	○o。
+OTHER	○o。.
+OTHER	Ｃ:。ミ
+OTHER	|彡ｻｯ
+OTHER	くコ:彡
+OTHER	●～*
+OTHER	.。o○
+OTHER	ʕ•ӫ̫͡•ʔ
+OTHER	ʕº̫͡ºʔ
+OTHER	Uo･ｪ･oU
+OTHER	U^ｪ^U
+OTHER	＼(◎o◎)／！
+OTHER	( ´ー｀)y-~~
+OTHER	( ･`ω･´)
+OTHER	( ･`д･´)
+OTHER	( ･´ｰ･｀)どや
+OTHER	(*´σｰ｀)ｴﾍﾍ
+OTHER	（´(ｪ)｀）
+OTHER	（・(ｪ)・）
+OTHER	（*´▽｀*）
+OTHER	(*´ω｀*)ﾓｷｭ
+OTHER	(´∀｀*)ｳﾌﾌ
+OTHER	( ´,_ゝ｀)ﾌﾟｯ
+OTHER	(*￣(ｴ)￣*)
+OTHER	ｶﾜ(・∀・)ｲｲ!!
+OTHER	（・∀・）ﾆﾔﾆﾔ
+OTHER	(人∀・)ﾀﾉﾑ
+OTHER	_φ(･_･
+OTHER	(*°∀°)=3
+OTHER	（ ＾ω＾）おっ
+OTHER	( ˘ω˘)ｽﾔｧ
+OTHER	( ˘ω˘)ｸｿﾈﾐ
+OTHER	( ^^) _U~~
+OTHER	( ^^) _旦~~
+OTHER	( ﾟДﾟ)y─┛~~
+OTHER	( ﾟдﾟ )ｸﾜｯ!!
+OTHER	( ﾟдﾟ )彡そう！
+OTHER	щ(ﾟдﾟщ)ｶﾓｰﾝ
+OTHER	(ﾟＡﾟ;)ｺﾞｸﾘ
+OTHER	(ﾟ∀ﾟ)ｷﾀｺﾚ!!
+OTHER	(;ﾟ∀ﾟ)=3ﾑｯﾊｰ
+OTHER	ヽ(ﾟ∀ﾟ)ﾉ ﾊﾟｯ☆
+OTHER	Σヽ(｀д´；)ﾉ うおおおお！
+OTHER	|ω・｀)ﾉ ﾔｧ
+OTHER	┐(´д｀)┌ﾔﾚﾔﾚ
+OTHER	( ´ー｀)ﾌｩｰ．．．
+OTHER	(´～｀)ﾓｸﾞﾓｸﾞ
+OTHER	(つд⊂)ｺﾞｼｺﾞｼ
+OTHER	(つ∀-)ｵﾔｽﾐｰ
+OTHER	(-。-)y-゜゜゜
+OTHER	(^。^)y-.。o○
+OTHER	（｀ェ´）ﾋﾟｬｰ
+OTHER	☆（ゝω・）vｷｬﾋﾟ
+OTHER	（＾ω＾）ﾍﾟﾛﾍﾟﾛ
+OTHER	(ΦωΦ)ﾌﾌﾌ…
+OTHER	ヽ(･ω･)/ｽﾞｺｰ
+OTHER	(｢・ω・)｢ｶﾞｵｰ
+OTHER	(｀・ω・´)ｼｬｷｰﾝ
+OTHER	(´∀｀∩)↑age↑
+OTHER	ε-(´∀｀*)ﾎｯ
+OTHER	ﾟ(ﾟ´ω`ﾟ)ﾟ｡ﾋﾟｰ
+OTHER	ι(´Д｀υ)ｱﾂｨｰ
+OTHER	φ(..)メモメモ
+OTHER	Ω＼ζ°)ﾁｰﾝ
+OTHER	¯\_(ツ)_/¯
+OTHER	┌(_Д_┌ )┐
+OTHER	(  Д ) ﾟ ﾟ
+OTHER	(╯°□°）╯︵ ┻━┻
+OTHER	(ノ｀Д´)ノ彡┻━┻
+OTHER	( ｀・∀・´)ﾉﾖﾛｼｸ
+OTHER	(ヾﾉ･∀･`)ﾑﾘﾑﾘ
+OTHER	(ヾﾉ･∀･`)ﾅｲﾅｲ
+OTHER	ε≡≡ﾍ( ´Д`)ﾉ
+OTHER	ヾ(*´∀｀*)ﾉｷｬｯｷｬ
+OTHER	((o(´∀｀)o))ﾜｸﾜｸ
+OTHER	(σ・∀・)σｹﾞｯﾂ!!
+OTHER	( ﾟ∀ﾟ)･∵. ｸﾞﾊｯ!!
+OTHER	＿|￣|○ il||li
+OTHER	⊂ﾟＵ┬───┬~
+OTHER	m9(^Д^)ﾌﾟｷﾞｬｰ
+OTHER	(*´･ω･)(･ω･｀*)ﾈｰ
+OTHER	c(`Д´と⌒ｃ)つ彡 ﾔﾀﾞﾔﾀﾞ
+OTHER	(-_-)/~~~ピシー!ピシー!
+OTHER	(゜∀。)ﾜﾋｬﾋｬﾋｬﾋｬﾋｬﾋｬ
+OTHER	( ‘д‘⊂彡☆))Д´) ﾊﾟｰﾝ
+OTHER	工ｴｴｪｪ(´д｀)ｪｪｴｴ工
+OTHER	ｷﾀ━━━━(ﾟ∀ﾟ)━━━━!!
+OTHER	(((((((((((っ･ω･)っ ﾌﾞｰﾝ
+OTHER	((((；ﾟДﾟ))))ｶﾞｸｶﾞｸﾌﾞﾙﾌﾞﾙ
+OTHER	(。-ω-)zzz. . . (。ﾟωﾟ) ﾊｯ!
+OTHER	(:3[▓▓]
+OTHER	(¦3[▓▓]
+OTHER	=͟͟͞͞ (¦3[▓▓]

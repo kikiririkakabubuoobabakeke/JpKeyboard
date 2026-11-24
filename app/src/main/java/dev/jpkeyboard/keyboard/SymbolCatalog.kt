@@ -1,10 +1,12 @@
 package dev.jpkeyboard.keyboard
 
+import android.content.Context
 import android.graphics.Paint
 
 /**
  * 絵文字・記号の一覧。Unicode の範囲から作り、この端末のフォントで表示できる文字だけを残す
  * （表示できない文字は □ になるので出さない）。初めて開いたときに一度だけ作る。
+ * 顔文字は assets/kaomoji.tsv（Mozc の顔文字の一覧から作ったもの）から読む。
  */
 object SymbolCatalog {
 
@@ -31,7 +33,7 @@ object SymbolCatalog {
 
     @Volatile private var cache: List<Category>? = null
 
-    fun categories(): List<Category> = cache ?: build().also { cache = it }
+    fun categories(context: Context): List<Category> = cache ?: build(context).also { cache = it }
 
     private val SKIP_TYPES = setOf(
         Character.CONTROL, Character.FORMAT, Character.SPACE_SEPARATOR,
@@ -39,9 +41,9 @@ object SymbolCatalog {
         Character.UNASSIGNED,
     ).map { it.toInt() }.toSet()
 
-    private fun build(): List<Category> {
+    private fun build(context: Context): List<Category> {
         val paint = Paint()
-        return SPECS.map { spec ->
+        val unicode = SPECS.map { spec ->
             val seen = LinkedHashSet<String>()
             for (c in spec.extra) seen += c.toString()
             for (range in spec.ranges) {
@@ -55,5 +57,35 @@ object SymbolCatalog {
             }
             Category(spec.label, seen.toList())
         }
+        // 顔文字は「顔」のすぐあと
+        return listOf(unicode[0], kaomoji(context, paint)) + unicode.drop(1)
+    }
+
+    /** 顔文字。気持ちの分類（笑い・驚き・汗・悲しみ・怒り・その他）の順に並べる。字が欠ける顔文字は出さない */
+    private fun kaomoji(context: Context, paint: Paint): Category {
+        val items = runCatching {
+            context.assets.open("kaomoji.tsv").bufferedReader().useLines { lines ->
+                lines.filter { !it.startsWith("#") }
+                    .mapNotNull { it.split('\t').getOrNull(1)?.takeIf(String::isNotBlank) }
+                    .filter { drawable(it, paint) }
+                    .toList()
+            }
+        }.getOrDefault(emptyList())
+        return Category("顔文字", items)
+    }
+
+    /** 1字ずつ、この端末のフォントにあるか（重ねて付ける記号は、単独では字がないことがあるので見ない） */
+    private fun drawable(s: String, paint: Paint): Boolean {
+        var i = 0
+        while (i < s.length) {
+            val cp = s.codePointAt(i)
+            i += Character.charCount(cp)
+            val type = Character.getType(cp)
+            if (type == Character.NON_SPACING_MARK.toInt() || type == Character.ENCLOSING_MARK.toInt() ||
+                type == Character.SPACE_SEPARATOR.toInt() || type == Character.FORMAT.toInt()
+            ) continue
+            if (!paint.hasGlyph(String(Character.toChars(cp)))) return false
+        }
+        return true
     }
 }

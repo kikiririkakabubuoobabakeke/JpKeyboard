@@ -25,7 +25,8 @@ internal class KeyPreview(private val anchor: View) {
         isFocusable = false
         isClippingEnabled = false
         setBackgroundDrawable(null)
-        elevation = anchor.resources.displayMetrics.density * 6
+        // 影は付けず、細い線の枠だけで浮かせる
+        elevation = 0f
         animationStyle = 0
     }
     private val loc = IntArray(2)
@@ -33,9 +34,12 @@ internal class KeyPreview(private val anchor: View) {
     /** keyRect はキーボードのビュー内の座標 */
     fun show(keyRect: RectF, rowHeight: Int, main: String, flicks: Map<FlickDirection, String>, selected: FlickDirection?) {
         val d = anchor.resources.displayMetrics.density
-        val hasFlicks = flicks.isNotEmpty()
-        val w = maxOf(keyRect.width() * if (hasFlicks) 2.2f else 1.4f, 56 * d).toInt()
-        val h = (rowHeight * if (hasFlicks) 2.1f else 1.5f).toInt()
+        // 横（左右）に記号があるときだけ幅を、縦（上下）に記号があるときだけ高さを広げる
+        val side = FlickDirection.LEFT in flicks || FlickDirection.RIGHT in flicks
+        val vertical = FlickDirection.UP in flicks || FlickDirection.DOWN in flicks
+        val w = if (side) maxOf(keyRect.width() * 1.8f, 72 * d).toInt()
+        else maxOf(keyRect.width() * 1.1f, 44 * d).toInt()
+        val h = (rowHeight * if (vertical) 2.1f else 1.5f).toInt()
         content.set(main, flicks, selected, rowHeight)
 
         anchor.getLocationInWindow(loc)
@@ -62,14 +66,21 @@ internal class KeyPreview(private val anchor: View) {
         private var selected: FlickDirection? = null
         private var rowHeight = 0
 
-        private val d = resources.displayMetrics.density
         private val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = theme.balloon }
         private val selectedBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = theme.balloonSelected }
+        private val frame = Paint().apply {
+            style = Paint.Style.STROKE
+            color = theme.strongLine
+            strokeWidth = theme.lineWidth(context)
+        }
+        private val paper = Paper.Layer(context, theme.balloon)
         private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = KeyboardFonts.regular(context)
             color = theme.text
             textAlign = Paint.Align.CENTER
         }
         private val sub = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = KeyboardFonts.regular(context)
             color = theme.hint
             textAlign = Paint.Align.CENTER
         }
@@ -88,7 +99,10 @@ internal class KeyPreview(private val anchor: View) {
             val w = width.toFloat()
             val h = height.toFloat()
             rect.set(0f, 0f, w, h)
-            canvas.drawRoundRect(rect, 12 * d, 12 * d, bg)
+            canvas.drawRect(rect, bg)
+            paper.draw(canvas, 0f, 0f, w, h)
+            val half = frame.strokeWidth / 2
+            canvas.drawRect(half, half, w - half, h - half, frame)
 
             val cx = w / 2
             val cy = h / 2
@@ -96,7 +110,7 @@ internal class KeyPreview(private val anchor: View) {
             selected?.let { dir ->
                 val (sx, sy) = position(dir, w, h)
                 val r = rowHeight * 0.32f
-                canvas.drawRoundRect(sx - r, sy - r, sx + r, sy + r, 8 * d, 8 * d, selectedBg)
+                canvas.drawRect(sx - r, sy - r, sx + r, sy + r, selectedBg)
             }
 
             text.textSize = rowHeight * if (flicks.isEmpty()) 0.7f else 0.6f

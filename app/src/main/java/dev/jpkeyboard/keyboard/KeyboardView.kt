@@ -58,6 +58,9 @@ class KeyboardView(
     /** 入力中（変換中）なら、空白キーの表示を「変換」にする */
     var converting: Boolean = false
         set(value) { if (field != value) { field = value; invalidate() } }
+    /** 入力中の文字の途中に文字を入れている（挿入）。空白キーは挿入をやめるキーになる */
+    var inserting: Boolean = false
+        set(value) { if (field != value) { field = value; invalidate() } }
     var enterLabel: String = "改行"
         set(value) { if (field != value) { field = value; invalidate() } }
 
@@ -131,22 +134,31 @@ class KeyboardView(
     private val handler = Handler(Looper.getMainLooper())
 
     private val keyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = theme.key }
-    private val keyShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x26000000 }
     private val funcKeyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = theme.funcKey }
     private val pressedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = theme.pressed }
-    private val enterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = theme.accent }
     private val shiftActivePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = KeyboardTheme.mix(theme.funcKey, theme.accent, 0.35f) }
     private val keyTextColor = theme.text
-    private val enterTextColor = theme.accentText
+    /** 改行キーは塗らず、矢印だけを差し色で描く */
+    private val enterIconColor = theme.accent
+    /** キーの境目の線。キーは塗り分けず、この線だけで区切る */
+    private val linePaint = Paint().apply {
+        color = theme.divider
+        strokeWidth = theme.lineWidth(context)
+    }
+    /** 紙のざらつき。地とキーの色の上に重ねる */
+    private val paper = Paper.Layer(context, theme.background)
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = KeyboardFonts.regular(context)
         color = theme.text
         textAlign = Paint.Align.CENTER
     }
     private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = KeyboardFonts.regular(context)
         color = theme.hint
         textAlign = Paint.Align.CENTER
     }
     private val hintAccentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = KeyboardFonts.regular(context)
         color = KeyboardTheme.mix(theme.text, theme.accent, 0.55f)
         textAlign = Paint.Align.CENTER
     }
@@ -158,8 +170,8 @@ class KeyboardView(
     /** 絵文字キーの顔のアイコン（ツールバーの絵文字ボタンと同じ） */
     private val emojiIcon = context.getDrawable(R.drawable.ic_emoji)!!.mutate()
     private val keyGap = dp(2.5f)
-    private val keyRadius = dp(10f)
-    private val shadowOffset = dp(1f)
+    /** 縦の線を、段の上下からこれだけ短くする（線を控えめにして、横の線で段を区切る） */
+    private val verticalLineInset = 0.2f
 
     init {
         setBackgroundColor(theme.background)
@@ -198,20 +210,17 @@ class KeyboardView(
             val paint = when {
                 touch != null -> pressedPaint
                 key.action is KeyAction.Text || key.action == KeyAction.Space -> keyPaint
-                key.action == KeyAction.Enter -> enterPaint
                 key.action == KeyAction.Shift && (shifted || capsLock) -> shiftActivePaint
                 else -> funcKeyPaint
             }
-            val left = r.left + keyGap
-            val top = r.top + keyGap
-            val right = r.right - keyGap
-            val bottom = r.bottom - keyGap
-            if (touch == null) {
-                canvas.drawRoundRect(left, top + shadowOffset, right, bottom + shadowOffset, keyRadius, keyRadius, keyShadowPaint)
-            }
-            canvas.drawRoundRect(left, top, right, bottom, keyRadius, keyRadius, paint)
+            // 角丸の札ではなく、キーの範囲をそのまま平らに塗る（文字キーは地と同じ色なので、見た目は線だけになる）
+            if (paint.color != theme.background) canvas.drawRect(r, paint)
+        }
+        paper.draw(canvas, 0f, 0f, width.toFloat(), height.toFloat())
+        drawGrid(canvas)
+        for ((key, r) in keyRects) {
             val label = labelOf(key.action)
-            textPaint.color = if (key.action == KeyAction.Enter && touch == null) enterTextColor else keyTextColor
+            textPaint.color = if (key.action == KeyAction.Enter) enterIconColor else keyTextColor
             if (key.action == KeyAction.Emoji) {
                 val size = (rowHeightPx * textScale * 0.42f).toInt()
                 val cx = r.centerX().toInt()
@@ -262,6 +271,28 @@ class KeyboardView(
                 canvas.drawText(label, cx, baseline, textPaint)
             }
             drawHints(canvas, key, r)
+        }
+    }
+
+    /**
+     * キーの境目の線。段の境目には端から端まで横の線を引き（いちばん上は候補バーとの境目）、
+     * 段の中のキーの境目には、上下を少し短くした縦の線を引く。左右に余白のある段は、その段の両端にも引く
+     */
+    private fun drawGrid(canvas: Canvas) {
+        val w = width.toFloat()
+        val half = linePaint.strokeWidth / 2
+        val leftLimit = paddingLeft + 0.5f
+        val rightLimit = w - paddingRight - 0.5f
+        for (i in keyRects.indices) {
+            val r = keyRects[i].second
+            val rowStart = i == 0 || keyRects[i - 1].second.top != r.top
+            val rowEnd = i == keyRects.lastIndex || keyRects[i + 1].second.top != r.top
+            val inset = r.height() * verticalLineInset
+            if (rowStart) canvas.drawLine(0f, r.top + half, w, r.top + half, linePaint)
+            // 左の線：段の途中のキーと、左に余白がある段の先頭のキー
+            if (!rowStart || r.left > leftLimit) canvas.drawLine(r.left, r.top + inset, r.left, r.bottom - inset, linePaint)
+            // 右に余白がある段の最後のキーは、右にも線
+            if (rowEnd && r.right < rightLimit) canvas.drawLine(r.right, r.top + inset, r.right, r.bottom - inset, linePaint)
         }
     }
 
@@ -370,6 +401,7 @@ class KeyboardView(
         KeyAction.Backspace -> "⌫"
         KeyAction.Shift -> if (capsLock) "⇪" else "⇧"
         KeyAction.Space -> when {
+            inserting -> "挿入終了"
             converting -> "変換"
             mode == Mode.KANA -> "空白"
             else -> "space"
