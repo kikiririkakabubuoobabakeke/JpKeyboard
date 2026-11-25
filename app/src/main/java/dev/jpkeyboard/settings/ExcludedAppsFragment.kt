@@ -1,137 +1,206 @@
 package dev.jpkeyboard.settings
 
+import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.graphics.drawable.Drawable
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.LruCache
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.fragment.app.Fragment
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.materialswitch.MaterialSwitch
 import dev.jpkeyboard.context.BrowserPackages
+import java.util.concurrent.Executors
 
 /**
- * 変換の文脈を使わないアプリを選ぶカード型画面。
- * ブラウザは初めはオン（文脈を使わない）で、ほかのアプリと同じくスイッチで切り替えられる。
+ * 変換の文脈を使わないアプリを選ぶ画面。ブラウザは初めはオン（文脈を使わない）で、ほかのアプリと同じくスイッチで切り替えられる。
+ *
+ * アプリの一覧（名前の取得）は別のスレッドで作り、画面はすぐに出す。行は見えている分だけ作り、アイコンも見えたときに読む
  */
 class ExcludedAppsFragment : Fragment() {
 
+    private class App(val info: ApplicationInfo, val label: String, val browser: Boolean)
+
+    /** 一覧の1行：見出しかアプリ */
+    private sealed class Item {
+        class Header(val title: String) : Item()
+        class Row(val app: App) : Item()
+    }
+
+    private lateinit var prefs: Prefs
+    private lateinit var pm: PackageManager
+    private val items = ArrayList<Item>()
+    private val adapter = Adapter()
+    private val main = Handler(Looper.getMainLooper())
+    /** 一覧とアイコンを読むスレッド。画面を作るたびに作り直す */
+    private var worker = Executors.newSingleThreadExecutor()
+    private val icons = LruCache<String, Drawable>(64)
+
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         val ctx = requireContext()
-        val prefs = Prefs(ctx)
-        val pm = ctx.packageManager
-        val browsers = BrowserPackages.query(ctx)
-        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val apps = pm.queryIntentActivities(launcher, PackageManager.ResolveInfoFlags.of(0))
-            .map { it.activityInfo.applicationInfo }
-            .distinctBy { it.packageName }
-            .filter { it.packageName != ctx.packageName }
-            .map { it to pm.getApplicationLabel(it).toString() }
-            .sortedBy { it.second }
+        prefs = Prefs(ctx)
+        pm = ctx.packageManager
+        if (worker.isShutdown) worker = Executors.newSingleThreadExecutor()
+        val list = RecyclerView(ctx).apply {
+            layoutManager = LinearLayoutManager(ctx)
+            adapter = this@ExcludedAppsFragment.adapter
+            clipToPadding = false
+            val h = SettingsUi.dp(ctx, 16f)
+            setPadding(h, 0, h, SettingsUi.dp(ctx, 32f))
+        }
+        loadApps()
+        return FrameLayout(ctx).apply { addView(list, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)) }
+    }
 
-        val browserApps = apps.filter { it.first.packageName in browsers }
-        val otherApps = apps.filter { it.first.packageName !in browsers }
+    override fun onDestroyView() {
+        worker.shutdownNow()
+        super.onDestroyView()
+    }
 
-        return SettingsUi.pageScroll(ctx) {
+    @SuppressLint("NotifyDataSetChanged")
+    private fun loadApps() {
+        val ctx = requireContext().applicationContext
+        worker.execute {
+            val browsers = BrowserPackages.query(ctx)
+            val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val apps = pm.queryIntentActivities(launcher, PackageManager.ResolveInfoFlags.of(0))
+                .map { it.activityInfo.applicationInfo }
+                .distinctBy { it.packageName }
+                .filter { it.packageName != ctx.packageName }
+                .map { App(it, pm.getApplicationLabel(it).toString(), it.packageName in browsers) }
+                .sortedBy { it.label }
+            val next = ArrayList<Item>()
+            val browserApps = apps.filter { it.browser }
             if (browserApps.isNotEmpty()) {
-                addView(SettingsUi.sectionHeader(ctx, "ブラウザ"))
-                addView(
-                    SettingsUi.card(ctx) {
-                        browserApps.forEachIndexed { idx, (info, label) ->
-                            if (idx > 0) addView(SettingsUi.divider(ctx))
-                            // オンが「文脈を使わない」。ブラウザは初めはオンで、オフにしたものだけ文脈を使う
-                            val checked = info.packageName !in prefs.contextAllowedBrowsers
-                            addView(
-                                appRow(ctx, pm, info, label, checked = checked, enabled = true) { next ->
-                                    val set = prefs.contextAllowedBrowsers.toMutableSet()
-                                    if (next) set -= info.packageName else set += info.packageName
-                                    prefs.contextAllowedBrowsers = set
-                                },
-                            )
-                        }
-                    },
-                )
+                next += Item.Header("ブラウザ")
+                browserApps.forEach { next += Item.Row(it) }
             }
-
-            addView(SettingsUi.sectionHeader(ctx, "そのほかのアプリ"))
-            addView(
-                SettingsUi.card(ctx) {
-                    otherApps.forEachIndexed { idx, (info, label) ->
-                        if (idx > 0) addView(SettingsUi.divider(ctx))
-                        val checked = info.packageName in prefs.extraContextExcludedPackages
-                        addView(
-                            appRow(ctx, pm, info, label, checked = checked, enabled = true) { next ->
-                                val set = prefs.extraContextExcludedPackages.toMutableSet()
-                                if (next) set += info.packageName else set -= info.packageName
-                                prefs.extraContextExcludedPackages = set
-                            },
-                        )
-                    }
-                },
-            )
+            next += Item.Header("そのほかのアプリ")
+            apps.filter { !it.browser }.forEach { next += Item.Row(it) }
+            main.post {
+                if (!isAdded) return@post
+                items.clear()
+                items.addAll(next)
+                adapter.notifyDataSetChanged()
+            }
         }
     }
 
-    private fun appRow(
-        ctx: android.content.Context,
-        pm: PackageManager,
-        info: android.content.pm.ApplicationInfo,
-        label: String,
-        checked: Boolean,
-        enabled: Boolean,
-        onToggle: (Boolean) -> Unit,
-    ): View {
-        val iconView = ImageView(ctx).apply {
-            setImageDrawable(pm.getApplicationIcon(info))
-            val s = SettingsUi.dp(ctx, 38f)
-            layoutParams = LinearLayout.LayoutParams(s, s).apply {
-                marginEnd = SettingsUi.dp(ctx, 14f)
+    /** オンが「文脈を使わない」。ブラウザは初めはオンで、オフにしたものだけ文脈を使う */
+    private fun isExcluded(app: App): Boolean =
+        if (app.browser) app.info.packageName !in prefs.contextAllowedBrowsers
+        else app.info.packageName in prefs.extraContextExcludedPackages
+
+    private fun setExcluded(app: App, on: Boolean) {
+        val pkg = app.info.packageName
+        if (app.browser) {
+            prefs.contextAllowedBrowsers = prefs.contextAllowedBrowsers.toMutableSet().apply { if (on) remove(pkg) else add(pkg) }
+        } else {
+            prefs.extraContextExcludedPackages = prefs.extraContextExcludedPackages.toMutableSet().apply { if (on) add(pkg) else remove(pkg) }
+        }
+    }
+
+    private class RowHolder(view: View, val icon: ImageView, val title: TextView, val pkg: TextView, val sw: MaterialSwitch, val line: View) :
+        RecyclerView.ViewHolder(view)
+
+    private inner class Adapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+        override fun getItemCount() = items.size
+
+        override fun getItemViewType(position: Int) = if (items[position] is Item.Header) 0 else 1
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+            val ctx = parent.context
+            if (viewType == 0) {
+                return object : RecyclerView.ViewHolder(SettingsUi.sectionHeader(ctx, "").apply {
+                    layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                }) {}
             }
-        }
-        val titleView = TextView(ctx).apply {
-            text = label
-            textSize = 15f
-            setTextColor(SettingsUi.colorOnSurface(ctx))
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-        }
-        val pkgView = TextView(ctx).apply {
-            text = info.packageName
-            textSize = 12f
-            setTextColor(SettingsUi.colorOnSurfaceVariant(ctx))
-        }
-        val textCol = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(titleView)
-            addView(pkgView)
-        }
-        val sw = MaterialSwitch(ctx).apply {
-            isChecked = checked
-            isEnabled = enabled
-            isClickable = false
-            isFocusable = false
-        }
-        return LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            val h = SettingsUi.dp(ctx, 16f)
-            val v = SettingsUi.dp(ctx, 12f)
-            setPadding(h, v, h, v)
-            alpha = if (enabled) 1f else 0.65f
-            addView(iconView)
-            addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(sw)
-            if (enabled) {
+            val icon = ImageView(ctx).apply {
+                val s = SettingsUi.dp(ctx, 38f)
+                layoutParams = LinearLayout.LayoutParams(s, s).apply { marginEnd = SettingsUi.dp(ctx, 14f) }
+            }
+            val title = TextView(ctx).apply {
+                textSize = 15f
+                setTextColor(SettingsUi.colorOnSurface(ctx))
+            }
+            val pkg = TextView(ctx).apply {
+                textSize = 12f
+                setTextColor(SettingsUi.colorOnSurfaceVariant(ctx))
+            }
+            val textCol = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(title)
+                addView(pkg)
+            }
+            val sw = MaterialSwitch(ctx).apply {
+                isClickable = false
+                isFocusable = false
+            }
+            val row = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                val h = SettingsUi.dp(ctx, 16f)
+                val v = SettingsUi.dp(ctx, 12f)
+                setPadding(h, v, h, v)
                 isClickable = true
                 isFocusable = true
                 background = SettingsUi.rippleDrawable(ctx)
-                setOnClickListener {
-                    val next = !sw.isChecked
-                    sw.isChecked = next
-                    onToggle(next)
+                addView(icon)
+                addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(sw)
+            }
+            val line = SettingsUi.divider(ctx)
+            val box = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(line)
+                addView(row)
+                layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+            return RowHolder(box, icon, title, pkg, sw, line)
+        }
+
+        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+            when (val item = items[position]) {
+                is Item.Header -> (holder.itemView as TextView).text = item.title
+                is Item.Row -> {
+                    val h = holder as RowHolder
+                    val app = item.app
+                    h.title.text = app.label
+                    h.pkg.text = app.info.packageName
+                    h.sw.isChecked = isExcluded(app)
+                    // 見出しのすぐ下の行には区切り線を引かない
+                    h.line.visibility = if (position > 0 && items[position - 1] is Item.Row) View.VISIBLE else View.INVISIBLE
+                    (h.sw.parent as View).setOnClickListener {
+                        val next = !h.sw.isChecked
+                        h.sw.isChecked = next
+                        setExcluded(app, next)
+                    }
+                    // アイコンは見えたときに別のスレッドで読む
+                    val pkg = app.info.packageName
+                    h.icon.tag = pkg
+                    val cached = icons.get(pkg)
+                    if (cached != null) {
+                        h.icon.setImageDrawable(cached)
+                    } else {
+                        h.icon.setImageDrawable(null)
+                        worker.execute {
+                            val d = runCatching { pm.getApplicationIcon(app.info) }.getOrNull() ?: return@execute
+                            icons.put(pkg, d)
+                            main.post { if (h.icon.tag == pkg) h.icon.setImageDrawable(d) }
+                        }
+                    }
                 }
             }
         }

@@ -227,7 +227,7 @@ class SettingsFragment : Fragment() {
                 addView(
                     SettingsUi.sliderRow(
                         ctx,
-                        title = "自動で確定し始める長さ",
+                        title = "自動確定する長さ",
                         value = prefs.liveAutoCommitChars,
                         min = 0,
                         max = 60,
@@ -240,7 +240,7 @@ class SettingsFragment : Fragment() {
                 addView(SettingsUi.divider(ctx))
                 addView(SettingsUi.switchRow(ctx, title = "打ち間違いを補正", checked = prefs.typoCorrection) { prefs.typoCorrection = it }.root)
                 addView(SettingsUi.divider(ctx))
-                addView(SettingsUi.switchRow(ctx, title = "辞書の候補も使う", checked = prefs.useDictionary) { prefs.useDictionary = it }.root)
+                addView(SettingsUi.switchRow(ctx, title = "辞書の候補を使う", checked = prefs.useDictionary) { prefs.useDictionary = it }.root)
             },
         )
         addView(
