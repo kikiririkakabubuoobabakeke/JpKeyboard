@@ -266,6 +266,28 @@ internal object SettingsUi {
         sw.scaleX = SWITCH_SCALE
         sw.scaleY = SWITCH_SCALE
         sw.pivotX = 0f
+        (sw as? MaterialSwitch)?.let(::pillTrack)
+    }
+
+    /**
+     * スイッチの溝を、端が完全な半円の形にする（標準の形は端の丸みが高さの半分より小さく、丸みと直線のつなぎ目が角張って見える）。
+     * 色は溝の色合い（trackTintList・trackDecorationTintList）がそのまま付く
+     */
+    private fun pillTrack(sw: MaterialSwitch) {
+        val ctx = sw.context
+        fun pill(stroke: Boolean) = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(ctx, 16f).toFloat()
+            setSize(dp(ctx, 52f), dp(ctx, 32f))
+            if (stroke) {
+                setColor(Color.TRANSPARENT)
+                setStroke(dp(ctx, 2f), Color.WHITE)
+            } else {
+                setColor(Color.WHITE)
+            }
+        }
+        sw.trackDrawable = pill(stroke = false)
+        sw.trackDecorationDrawable = pill(stroke = true)
     }
 
     private const val SWITCH_SCALE = 0.8f

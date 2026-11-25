@@ -125,9 +125,12 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
 
     /** 最初の画面の見出しの絵。見出しの文字と同じ色で塗る */
     private val titleLogo by lazy {
-        getDrawable(R.drawable.ic_title_logo)!!.mutate().apply {
+        val logo = getDrawable(R.drawable.ic_title_logo)!!.mutate().apply {
             setTint(KeyboardTheme.load(this@SettingsActivity, Prefs(this@SettingsActivity)).text)
         }
+        // 見出しの帯の真ん中に置かれると、ほかの画面の題名の文字（字の形の真ん中は帯の真ん中より少し下）より上に見えるので、
+        // 上に余白を足して 3dp 下げ、題名の文字と同じ高さにそろえる
+        android.graphics.drawable.InsetDrawable(logo, 0, (6 * resources.displayMetrics.density).toInt(), 0, 0)
     }
 
     override fun onPreferenceStartFragment(caller: PreferenceFragmentCompat, pref: Preference): Boolean {
