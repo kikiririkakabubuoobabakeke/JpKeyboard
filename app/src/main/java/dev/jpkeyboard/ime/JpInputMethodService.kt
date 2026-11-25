@@ -1124,10 +1124,18 @@ class JpInputMethodService : InputMethodService() {
             clipboardPanel?.visibility = View.GONE
             panel.layoutParams = panel.layoutParams.apply { height = kb.height }
             panel.visibility = View.VISIBLE
+            matchBottomBar(panel.bottomBar, kb)
             panel.open()
         } else {
             panel.visibility = View.GONE
         }
+    }
+
+    /** 重ねて出す一覧の下の段を、キーボードのいちばん下の段（「あ→A」・改行）と同じ大きさ・文字にする */
+    private fun matchBottomBar(bar: dev.jpkeyboard.keyboard.KeyboardPanels.BottomBar, kb: KeyboardView) {
+        val bottom = dev.jpkeyboard.keyboard.KeyboardLayout.rows.last()
+        val keyW = kb.width * bottom.first().weight / bottom.sumOf { it.weight.toDouble() }.toFloat()
+        bar.match(kb.mode == KeyboardView.Mode.ALPHA, kb.rowHeightPx, kb.textScale, keyW)
     }
 
     /** クリップボードの履歴を開く・閉じる。キーボードと同じ場所に重ねて出す（絵文字の一覧とは同時に出さない） */
@@ -1139,6 +1147,7 @@ class JpInputMethodService : InputMethodService() {
             setSymbolPanel(false)
             panel.layoutParams = panel.layoutParams.apply { height = kb.height }
             panel.visibility = View.VISIBLE
+            matchBottomBar(panel.bottomBar, kb)
             panel.open()
         } else {
             panel.visibility = View.GONE

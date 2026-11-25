@@ -46,6 +46,9 @@ class ClipboardPanel(
         visibility = View.GONE
     }
 
+    /** 下の段（キーボードのいちばん下の段に合わせる。開くときに [KeyboardPanels.BottomBar.match]） */
+    val bottomBar = KeyboardPanels.BottomBar(context, theme, { onClose() }, { onBackspace() })
+
     init {
         orientation = VERTICAL
         background = theme.paper(context)
@@ -63,7 +66,7 @@ class ClipboardPanel(
             addView(empty, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         }
         addView(body, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
-        addView(KeyboardPanels.bottomBar(context, theme, onClose, onBackspace), LayoutParams(LayoutParams.MATCH_PARENT, (44 * d).toInt()))
+        addView(bottomBar, LayoutParams(LayoutParams.MATCH_PARENT, (44 * d).toInt()))
     }
 
     /** 開くたびに呼ぶ。いまの履歴を読み直す */
