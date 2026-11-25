@@ -1549,8 +1549,9 @@ class JpInputMethodService : InputMethodService() {
             uiMode = (uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK.inv()) or
                 if (dark) android.content.res.Configuration.UI_MODE_NIGHT_YES else android.content.res.Configuration.UI_MODE_NIGHT_NO
         }
-        val dialogContext = android.view.ContextThemeWrapper(createConfigurationContext(config), android.R.style.Theme_DeviceDefault_DayNight)
-        val dialog = android.app.AlertDialog.Builder(dialogContext)
+        // 設定画面のダイアログと同じテーマ・字（AppDialogBuilder が字を付ける）
+        val dialogContext = android.view.ContextThemeWrapper(createConfigurationContext(config), dev.jpkeyboard.R.style.Theme_JpKeyboard)
+        val dialog = dev.jpkeyboard.settings.AppDialogBuilder(dialogContext)
             .setTitle("「$word」を消しますか？")
             .setPositiveButton("消す") { _, _ ->
                 if (!prefs.forgetEnglish(word)) return@setPositiveButton
@@ -1566,6 +1567,19 @@ class JpInputMethodService : InputMethodService() {
             w.addFlags(android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
         }
         runCatching { dialog.show() }.onFailure { return false }
+        // 設定画面の外なので、色はキーボードの色から直接付ける（地・文字・ボタン）
+        val theme = KeyboardTheme.current(this)
+        // 設定画面のダイアログと同じく、左右 24dp・上下 80dp 空けて置く
+        val h = dp(24)
+        val v = dp(80)
+        dialog.window?.setBackgroundDrawable(
+            android.graphics.drawable.InsetDrawable(android.graphics.drawable.ColorDrawable(theme.background), h, v, h, v),
+        )
+        fun paint(v: View) {
+            if (v is android.widget.TextView) v.setTextColor(theme.text)
+            if (v is android.view.ViewGroup) for (i in 0 until v.childCount) paint(v.getChildAt(i))
+        }
+        dialog.window?.decorView?.let(::paint)
         return true
     }
 

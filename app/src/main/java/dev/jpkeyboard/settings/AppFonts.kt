@@ -41,6 +41,6 @@ internal object AppFonts {
 }
 
 /** 設定画面のダイアログ。作るときに字を付ける（MaterialAlertDialogBuilder の代わりに使う） */
-internal class AppDialogBuilder(context: Context) : MaterialAlertDialogBuilder(context) {
+class AppDialogBuilder(context: Context) : MaterialAlertDialogBuilder(context) {
     override fun create(): AlertDialog = super.create().also { AppFonts.watch(it.window) }
 }
