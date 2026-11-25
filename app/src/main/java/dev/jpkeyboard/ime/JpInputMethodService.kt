@@ -1539,9 +1539,34 @@ class JpInputMethodService : InputMethodService() {
      */
     private fun forgetEnglishCandidate(word: String): Boolean {
         val english = keyboard?.mode == KeyboardView.Mode.ALPHA || word in latinCandidates
-        if (!english || !prefs.forgetEnglish(word)) return false
-        Toast.makeText(this, "「$word」を忘れました", Toast.LENGTH_SHORT).show()
-        if (latinRun.active && !composer.isEmpty) refreshComposing() else updateEnglishSuggestions()
+        if (!english || prefs.englishLearned.keys.none { it.equals(word, ignoreCase = true) }) return false
+        val anchor = inputRoot ?: return false
+        // キーボードの上にダイアログを出す（キーボードの窓に付ける）
+        // ダイアログの明るさはキーボードの地の色に合わせる（端末の暗い表示には合わせない）
+        val bg = KeyboardTheme.current(this).background
+        val dark = 0.299 * android.graphics.Color.red(bg) + 0.587 * android.graphics.Color.green(bg) + 0.114 * android.graphics.Color.blue(bg) < 128
+        val config = android.content.res.Configuration(resources.configuration).apply {
+            uiMode = (uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK.inv()) or
+                if (dark) android.content.res.Configuration.UI_MODE_NIGHT_YES else android.content.res.Configuration.UI_MODE_NIGHT_NO
+        }
+        val dialogContext = android.view.ContextThemeWrapper(createConfigurationContext(config), android.R.style.Theme_DeviceDefault_DayNight)
+        val dialog = android.app.AlertDialog.Builder(dialogContext)
+            .setTitle("「$word」を消しますか")
+            .setMessage("覚えた英単語から消します。")
+            .setPositiveButton("消す") { _, _ ->
+                if (!prefs.forgetEnglish(word)) return@setPositiveButton
+                if (latinRun.active && !composer.isEmpty) refreshComposing() else updateEnglishSuggestions()
+            }
+            .setNegativeButton("キャンセル", null)
+            .create()
+        dialog.window?.let { w ->
+            w.attributes = w.attributes.apply {
+                token = anchor.windowToken
+                type = android.view.WindowManager.LayoutParams.TYPE_APPLICATION_ATTACHED_DIALOG
+            }
+            w.addFlags(android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
+        }
+        runCatching { dialog.show() }.onFailure { return false }
         return true
     }
 
