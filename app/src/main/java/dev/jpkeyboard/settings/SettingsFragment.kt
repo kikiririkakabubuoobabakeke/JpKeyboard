@@ -93,9 +93,17 @@ class SettingsFragment : Fragment() {
         prefs = Prefs(ctx)
         return when (page) {
             PAGE_INPUT -> buildInputPage(ctx)
+            PAGE_ENGINE -> buildEnginePage(ctx)
+            PAGE_WORDS -> buildWordsPage(ctx)
             PAGE_KEYS -> buildKeysPage(ctx)
+            PAGE_FLICK -> buildFlickPage(ctx)
             PAGE_LOOK -> buildLookPage(ctx)
+            PAGE_FONTS -> buildFontsPage(ctx)
+            PAGE_SIZES -> buildSizesPage(ctx)
             PAGE_EXTERNAL -> buildExternalPage(ctx)
+            PAGE_LFM -> buildLfmPage(ctx)
+            PAGE_AGENT_APPS -> buildAgentAppsPage(ctx)
+            PAGE_OTP -> buildOtpPage(ctx)
             PAGE_ADVANCED -> buildAdvancedPage(ctx)
             else -> buildHomePage(ctx)
         }
@@ -161,11 +169,12 @@ class SettingsFragment : Fragment() {
         addView(
             SettingsUi.card(ctx) {
                 val items = listOf(
-                    Triple(PAGE_INPUT, "入力と変換", R.drawable.ic_pref_input),
-                    Triple(PAGE_KEYS, "タップ設定", R.drawable.ic_pref_touch),
-                    Triple(PAGE_LOOK, "見た目とサイズ", R.drawable.ic_pref_palette),
+                    Triple(PAGE_INPUT, "変換", R.drawable.ic_pref_input),
+                    Triple(PAGE_WORDS, "単語とクリップボード", R.drawable.ic_pref_keyboard),
+                    Triple(PAGE_KEYS, "キーとフリック", R.drawable.ic_pref_touch),
+                    Triple(PAGE_LOOK, "見た目", R.drawable.ic_pref_palette),
                     Triple(PAGE_EXTERNAL, "外部連携", R.drawable.ic_pref_agent),
-                    Triple(PAGE_ADVANCED, "詳細", R.drawable.ic_pref_tune),
+                    Triple(PAGE_ADVANCED, "その他", R.drawable.ic_pref_tune),
                 )
                 items.forEachIndexed { idx, (targetPage, title, icon) ->
                     if (idx > 0) addView(SettingsUi.divider(ctx))
@@ -207,6 +216,7 @@ class SettingsFragment : Fragment() {
         })
     }
 
+    /** 変換：ライブ変換・補正・変換の構成と、文字の形 */
     private fun buildInputPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
         addView(
             SettingsUi.card(ctx) {
@@ -229,7 +239,10 @@ class SettingsFragment : Fragment() {
                 addView(SettingsUi.switchRow(ctx, title = "打ち間違いを補正", checked = prefs.typoCorrection) { prefs.typoCorrection = it }.root)
                 addView(SettingsUi.divider(ctx))
                 addView(SettingsUi.switchRow(ctx, title = "辞書の候補も使う", checked = prefs.useDictionary) { prefs.useDictionary = it }.root)
-                addView(SettingsUi.divider(ctx))
+            },
+        )
+        addView(
+            SettingsUi.card(ctx) {
                 val presetLabels = resources.getStringArray(R.array.engine_config_labels)
                 val presetValues = resources.getStringArray(R.array.engine_config_values)
                 val engineRow = SettingsUi.actionRow(
@@ -246,367 +259,25 @@ class SettingsFragment : Fragment() {
                 }
                 addView(engineRow.root)
                 addView(SettingsUi.divider(ctx))
-                addView(SettingsUi.actionRow(ctx, title = "単語の登録", showChevron = true) { openFragment(UserWordsFragment(), "単語の登録") }.root)
+                addView(SettingsUi.actionRow(ctx, title = "変換の細かい設定", showChevron = true) { openPage(PAGE_ENGINE, "変換の細かい設定") }.root)
                 addView(SettingsUi.divider(ctx))
-                addView(
-                    SettingsUi.switchRow(ctx, title = "クリップボードの履歴を残す", checked = prefs.clipboardHistoryEnabled) {
-                        prefs.clipboardHistoryEnabled = it
-                    }.root,
-                )
-                addView(SettingsUi.divider(ctx))
-                addView(
-                    SettingsUi.actionRow(ctx, title = "クリップボードの履歴を消す") {
-                        AppDialogBuilder(ctx)
-                            .setTitle("クリップボードの履歴を消す")
-                            .setMessage("残している履歴をすべて消します。")
-                            .setPositiveButton("消す") { _, _ ->
-                                prefs.clipboardHistory = emptyList()
-                                Toast.makeText(ctx, "クリップボードの履歴を消しました", Toast.LENGTH_SHORT).show()
-                            }
-                            .setNegativeButton("キャンセル", null)
-                            .show()
-                    }.root,
-                )
-                addView(SettingsUi.divider(ctx))
-                addView(
-                    SettingsUi.actionRow(ctx, title = "文脈を使わないアプリ", showChevron = true) {
-                        openFragment(ExcludedAppsFragment(), "文脈を使わないアプリ")
-                    }.root,
-                )
+                addView(SettingsUi.actionRow(ctx, title = "文脈を使わないアプリ", showChevron = true) { openFragment(ExcludedAppsFragment(), "文脈を使わないアプリ") }.root)
             },
         )
+        addView(SettingsUi.sectionHeader(ctx, "文字の形"))
         addView(
             SettingsUi.card(ctx) {
-                addView(SettingsUi.switchRow(ctx, title = "英単語の予測", checked = prefs.englishPrediction) { prefs.englishPrediction = it }.root)
-                addView(SettingsUi.divider(ctx))
-                addView(SettingsUi.actionRow(ctx, title = "英単語の登録", showChevron = true) { openFragment(EnglishWordsFragment(), "英単語の登録") }.root)
-                addView(SettingsUi.divider(ctx))
-                addView(SettingsUi.switchRow(ctx, title = "文頭を自動で大文字", checked = prefs.autoCaps) { prefs.autoCaps = it }.root)
-                addView(SettingsUi.divider(ctx))
                 addView(SettingsUi.switchRow(ctx, title = "数字を全角", checked = prefs.fullWidthDigits) { prefs.fullWidthDigits = it }.root)
                 addView(SettingsUi.divider(ctx))
                 addView(SettingsUi.switchRow(ctx, title = "空白を全角", checked = prefs.fullWidthSpace) { prefs.fullWidthSpace = it }.root)
+                addView(SettingsUi.divider(ctx))
+                addView(SettingsUi.switchRow(ctx, title = "文頭を自動で大文字", checked = prefs.autoCaps) { prefs.autoCaps = it }.root)
             },
         )
     }
 
-    private fun buildKeysPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
-        addView(
-            SettingsUi.card(ctx) {
-                addView(SettingsUi.switchRow(ctx, title = "振動", checked = prefs.vibrate) { prefs.vibrate = it }.root)
-                addView(SettingsUi.divider(ctx))
-                addView(SettingsUi.switchRow(ctx, title = "音", checked = prefs.sound) { prefs.sound = it }.root)
-                addView(SettingsUi.divider(ctx))
-                addView(SettingsUi.switchRow(ctx, title = "吹き出し", checked = prefs.keyPreview) { prefs.keyPreview = it }.root)
-                addView(SettingsUi.divider(ctx))
-                addView(SettingsUi.switchRow(ctx, title = "空白キーでカーソル移動", checked = prefs.spaceCursor) { prefs.spaceCursor = it }.root)
-            },
-        )
-        addView(
-            SettingsUi.card(ctx) {
-                addView(
-                    SettingsUi.actionRow(ctx, title = "フリックの割り当て", showChevron = true) {
-                        openFragment(FlickMapFragment(), "フリックの割り当て")
-                    }.root,
-                )
-                addView(SettingsUi.divider(ctx))
-                addView(
-                    SettingsUi.sliderRow(ctx, title = "フリックの距離", value = prefs.flickThresholdDp, min = 12, max = 60, step = 2, unit = " dp") {
-                        prefs.flickThresholdDp = it
-                    }.root,
-                )
-                addView(SettingsUi.divider(ctx))
-                addView(
-                    SettingsUi.sliderRow(ctx, title = "フリックの時間", value = prefs.flickMinDurationMs, min = 0, max = 300, step = 10, unit = " ms") {
-                        prefs.flickMinDurationMs = it
-                    }.root,
-                )
-                addView(SettingsUi.divider(ctx))
-                addView(
-                    SettingsUi.sliderRow(
-                        ctx,
-                        title = "打ち直しに移る距離",
-                        value = prefs.retargetDistanceDp,
-                        min = Prefs.MIN_RETARGET_DISTANCE_DP,
-                        max = Prefs.MAX_RETARGET_DISTANCE_DP,
-                        step = 4,
-                        unit = " dp",
-                    ) {
-                        prefs.retargetDistanceDp = it
-                    }.root,
-                )
-            },
-        )
-    }
-
-    private fun buildLookPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
-        addView(
-            SettingsUi.card(ctx) {
-                addView(
-                    SettingsUi.actionRow(ctx, title = "キーボードの色", showChevron = true) {
-                        openFragment(ThemeFragment(), "キーボードの色")
-                    }.root,
-                )
-                addView(SettingsUi.divider(ctx))
-                val tbRow = SettingsUi.actionRow(ctx, title = "ツールバーのボタン", showChevron = true)
-                tbRow.root.setOnClickListener { showToolbarButtonsDialog(ctx) }
-                addView(tbRow.root)
-                addView(SettingsUi.divider(ctx))
-                val latinRow = SettingsUi.actionRow(ctx, title = "キーボードの英字の字", summary = prefs.keyboardFontLatin.label, showChevron = true)
-                latinRow.root.setOnClickListener {
-                    showKeyboardFontDialog(ctx, "キーボードの英字の字", prefs.keyboardFontLatin, { it.label }) {
-                        prefs.keyboardFontLatin = it
-                        latinRow.summaryView.text = it.label
-                    }
-                }
-                addView(latinRow.root)
-                addView(SettingsUi.divider(ctx))
-                val jaRow = SettingsUi.actionRow(ctx, title = "キーボードの日本語の字", summary = prefs.keyboardFontJapanese.label, showChevron = true)
-                jaRow.root.setOnClickListener {
-                    showKeyboardFontDialog(ctx, "キーボードの日本語の字", prefs.keyboardFontJapanese, { it.label }) {
-                        prefs.keyboardFontJapanese = it
-                        jaRow.summaryView.text = it.label
-                    }
-                }
-                addView(jaRow.root)
-            },
-        )
-        addView(
-            SettingsUi.card(ctx) {
-                addView(
-                    SettingsUi.sliderRow(ctx, title = "縦向きのキーの高さ", value = prefs.keyHeightDp, min = 36, max = 72, unit = " dp") {
-                        prefs.keyHeightDp = it
-                    }.root,
-                )
-                addView(SettingsUi.divider(ctx))
-                addView(
-                    SettingsUi.sliderRow(ctx, title = "横向きのキーの高さ", value = prefs.keyHeightLandscapeDp, min = 28, max = 60, unit = " dp") {
-                        prefs.keyHeightLandscapeDp = it
-                    }.root,
-                )
-                addView(SettingsUi.divider(ctx))
-                addView(
-                    SettingsUi.sliderRow(ctx, title = "キーの文字の大きさ", value = prefs.keyTextScalePercent, min = 60, max = 160, step = 5, unit = "%") {
-                        prefs.keyTextScalePercent = it
-                    }.root,
-                )
-                addView(SettingsUi.divider(ctx))
-                addView(
-                    SettingsUi.sliderRow(ctx, title = "候補バーの高さ", value = prefs.candidateHeightDp, min = 28, max = 52, unit = " dp") {
-                        prefs.candidateHeightDp = it
-                    }.root,
-                )
-                addView(SettingsUi.divider(ctx))
-                addView(
-                    SettingsUi.sliderRow(ctx, title = "候補の文字の大きさ", value = prefs.candidateTextScalePercent, min = 60, max = 160, step = 5, unit = "%") {
-                        prefs.candidateTextScalePercent = it
-                    }.root,
-                )
-                addView(SettingsUi.divider(ctx))
-                addView(
-                    SettingsUi.sliderRow(ctx, title = "ツールバーのボタンの大きさ", value = prefs.toolbarIconScalePercent, min = 60, max = 160, step = 5, unit = "%") {
-                        prefs.toolbarIconScalePercent = it
-                    }.root,
-                )
-            },
-        )
-    }
-
-    /** キーボードの字を選ぶ。次にキーボードを出したときから変わる */
-    private fun showKeyboardFontDialog(
-        ctx: Context,
-        title: String,
-        current: KeyboardFont,
-        label: (KeyboardFont) -> String,
-        onChosen: (KeyboardFont) -> Unit,
-    ) {
-        val fonts = KeyboardFont.entries
-        AppDialogBuilder(ctx)
-            .setTitle(title)
-            .setSingleChoiceItems(fonts.map(label).toTypedArray(), fonts.indexOf(current)) { dialog, which ->
-                onChosen(fonts[which])
-                dialog.dismiss()
-            }
-            .setNegativeButton("キャンセル", null)
-            .show()
-    }
-
-    private fun showToolbarButtonsDialog(ctx: Context) {
-        val selectable = ToolbarButton.entries.filter { it != ToolbarButton.MAIL_CODE }
-        val current = prefs.toolbarButtons.toSet()
-        val checked = BooleanArray(selectable.size) { selectable[it] in current }
-        AppDialogBuilder(ctx)
-            .setTitle("ツールバーのボタン")
-            .setMultiChoiceItems(selectable.map { it.label }.toTypedArray(), checked) { _, which, isChecked ->
-                checked[which] = isChecked
-            }
-            .setPositiveButton("保存") { _, _ -> prefs.toolbarButtons = selectable.filterIndexed { i, _ -> checked[i] } }
-            .setNeutralButton("初期値") { _, _ -> prefs.toolbarButtons = ToolbarButton.DEFAULT }
-            .setNegativeButton("キャンセル", null)
-            .show()
-    }
-
-    /** 外部連携：エージェント（LFM3・翻訳・地図・検索）と認証コード */
-    private fun buildExternalPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
-        addView(SettingsUi.sectionHeader(ctx, "LFM3"))
-        addView(
-            SettingsUi.card(ctx) {
-                // LFM3 の使い道は別々にオン・オフできる。どれも使わないなら常駐の設定は意味がないので押せなくする
-                var residentSw: SettingsUi.SwitchRowHandles? = null
-                fun syncResident() = residentSw?.setEnabledState(prefs.lfmNeeded)
-                val taggingSw = SettingsUi.switchRow(ctx, title = "変換のタグ付け", checked = prefs.lfmTagging) {
-                    prefs.lfmTagging = it
-                    syncResident()
-                }
-                val enableSw = SettingsUi.switchRow(ctx, title = "エージェント", checked = prefs.agentEnabled) {
-                    prefs.agentEnabled = it
-                    syncResident()
-                }
-                val codeSw = SettingsUi.switchRow(ctx, title = "認証コードの読み取り", checked = prefs.lfmOneTimeCode) {
-                    prefs.lfmOneTimeCode = it
-                    syncResident()
-                }
-                residentSw = SettingsUi.switchRow(ctx, title = "LFM3 を常駐", checked = prefs.agentResident) { prefs.agentResident = it }
-                syncResident()
-                val modelRow = SettingsUi.actionRow(ctx, title = "LFM3 モデル", summary = "", showChevron = true) {
-                    when {
-                        downloader != null -> Toast.makeText(context, "ダウンロード中です", Toast.LENGTH_SHORT).show()
-                        context?.let { Lfm3Model.isDownloaded(it) } == true -> confirmDeleteModel()
-                        else -> startModelDownload()
-                    }
-                }
-                agentModelRow = modelRow
-                addView(taggingSw.root)
-                addView(SettingsUi.divider(ctx))
-                addView(enableSw.root)
-                addView(SettingsUi.divider(ctx))
-                addView(codeSw.root)
-                addView(SettingsUi.divider(ctx))
-                addView(residentSw.root)
-                addView(SettingsUi.divider(ctx))
-                addView(modelRow.root)
-            },
-        )
-
-        addView(SettingsUi.sectionHeader(ctx, "エージェント"))
-        addView(
-            SettingsUi.card(ctx) {
-                // 旧「Google」は「Google（標準）」に移行
-                if (prefs.externalSearchMode == ExternalAppSettings.SEARCH_GOOGLE) {
-                    prefs.externalSearchMode = ExternalAppSettings.SEARCH_SYSTEM
-                }
-                addExternalAppBlock(
-                    ctx, title = "翻訳", urlTitle = "翻訳の URL",
-                    labelsRes = R.array.external_translate_mode_labels, valuesRes = R.array.external_translate_mode_values,
-                    getMode = { prefs.externalTranslateMode }, setMode = { prefs.externalTranslateMode = it },
-                    getUrl = { prefs.externalTranslateUrl }, setUrl = { prefs.externalTranslateUrl = it },
-                )
-                addView(SettingsUi.divider(ctx))
-                addExternalAppBlock(
-                    ctx, title = "地図", urlTitle = "地図の URI",
-                    labelsRes = R.array.external_map_mode_labels, valuesRes = R.array.external_map_mode_values,
-                    getMode = { prefs.externalMapMode }, setMode = { prefs.externalMapMode = it },
-                    getUrl = { prefs.externalMapUri }, setUrl = { prefs.externalMapUri = it },
-                )
-                addView(SettingsUi.divider(ctx))
-                addExternalAppBlock(
-                    ctx, title = "検索", urlTitle = "検索の URL",
-                    labelsRes = R.array.external_search_mode_labels, valuesRes = R.array.external_search_mode_values,
-                    getMode = { prefs.externalSearchMode }, setMode = { prefs.externalSearchMode = it },
-                    getUrl = { prefs.externalSearchUrl }, setUrl = { prefs.externalSearchUrl = it },
-                )
-            },
-        )
-
-        addView(SettingsUi.sectionHeader(ctx, "認証コード"))
-        addView(
-            SettingsUi.card(ctx) {
-                val mainSw = SettingsUi.switchRow(ctx, title = "認証コードを候補に出す", checked = prefs.oneTimeCode) { enabled ->
-                    prefs.oneTimeCode = enabled
-                    updateOneTimeCodeAccess()
-                }
-                val notifRow = SettingsUi.actionRow(ctx, title = "通知", summary = "", showChevron = true) {
-                    if (!prefs.oneTimeCode) return@actionRow
-                    startActivity(
-                        Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(
-                            Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
-                            ComponentName(requireContext(), OneTimeCodeListener::class.java).flattenToString(),
-                        ),
-                    )
-                }
-                val smsRow = SettingsUi.actionRow(ctx, title = "SMS", summary = "", showChevron = true) {
-                    if (!prefs.oneTimeCode) return@actionRow
-                    if (SmsCodeReader.hasPermission(requireContext())) {
-                        startActivity(
-                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-                                .setData(Uri.fromParts("package", requireContext().packageName, null)),
-                        )
-                    } else {
-                        smsPermission.launch(android.Manifest.permission.READ_SMS)
-                    }
-                }
-                val gmailSw = SettingsUi.switchRow(ctx, title = "Gmail", checked = prefs.gmailEnabled) { enabled ->
-                    prefs.setGmailEnabled(enabled)
-                    if (!enabled) GmailImap.stop()
-                    updateOneTimeCodeAccess()
-                }
-                val gmailAccRow = SettingsUi.actionRow(ctx, title = "Gmail のアカウント", summary = "", showChevron = true) {
-                    if (prefs.oneTimeCode && prefs.gmailEnabled) editGmailAccount()
-                }
-                otpNotifRow = notifRow
-                otpSmsRow = smsRow
-                otpGmailSwitch = gmailSw
-                otpGmailAccountRow = gmailAccRow
-                addView(mainSw.root)
-                addView(SettingsUi.divider(ctx))
-                addView(notifRow.root)
-                addView(SettingsUi.divider(ctx))
-                addView(smsRow.root)
-                addView(SettingsUi.divider(ctx))
-                addView(gmailSw.root)
-                addView(SettingsUi.divider(ctx))
-                addView(gmailAccRow.root)
-            },
-        )
-    }.also {
-        updateAgentModelSummary()
-        updateOneTimeCodeAccess()
-    }
-
-    private fun LinearLayout.addExternalAppBlock(
-        ctx: Context,
-        title: String,
-        urlTitle: String,
-        labelsRes: Int,
-        valuesRes: Int,
-        getMode: () -> String,
-        setMode: (String) -> Unit,
-        getUrl: () -> String,
-        setUrl: (String) -> Unit,
-    ) {
-        val labels = resources.getStringArray(labelsRes)
-        val values = resources.getStringArray(valuesRes)
-        val urlRow = SettingsUi.actionRow(ctx, title = urlTitle, summary = getUrl().ifBlank { "未設定" }, showChevron = true)
-        urlRow.root.setOnClickListener {
-            showTextEditDialog(ctx, urlTitle, getUrl()) { next ->
-                setUrl(next)
-                urlRow.summaryView.text = next.ifBlank { "未設定" }
-            }
-        }
-        urlRow.root.visibility = if (getMode() == CUSTOM_MODE) View.VISIBLE else View.GONE
-        val modeRow = SettingsUi.actionRow(ctx, title = title, summary = labelOf(labels, values, getMode()), showChevron = true)
-        modeRow.root.setOnClickListener {
-            showSingleChoiceDialog(ctx, title, labels, values, getMode()) { chosen, label ->
-                setMode(chosen)
-                modeRow.summaryView.text = label
-                urlRow.root.visibility = if (chosen == CUSTOM_MODE) View.VISIBLE else View.GONE
-            }
-        }
-        addView(modeRow.root)
-        addView(urlRow.root)
-    }
-
-    private fun buildAdvancedPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
+    /** 変換の細かい設定：変換に使うモデルの組み合わせ（自分で選ぶときだけ）と、待ち時間 */
+    private fun buildEnginePage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
         // 変換の構成が「自分で選ぶ」のときだけ、個別のモデルを選ぶ
         if (prefs.enginePresetName == EngineConfig.Preset.CUSTOM.name) {
             addView(
@@ -675,6 +346,335 @@ class SettingsFragment : Fragment() {
                 )
             },
         )
+    }
+
+    /** 単語とクリップボード：登録した単語、英単語の予測と登録、クリップボードの履歴 */
+    private fun buildWordsPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
+        addView(
+            SettingsUi.card(ctx) {
+                addView(SettingsUi.actionRow(ctx, title = "単語の登録", showChevron = true) { openFragment(UserWordsFragment(), "単語の登録") }.root)
+            },
+        )
+        addView(SettingsUi.sectionHeader(ctx, "英単語"))
+        addView(
+            SettingsUi.card(ctx) {
+                addView(SettingsUi.switchRow(ctx, title = "英単語の予測", checked = prefs.englishPrediction) { prefs.englishPrediction = it }.root)
+                addView(SettingsUi.divider(ctx))
+                addView(SettingsUi.actionRow(ctx, title = "英単語の登録", showChevron = true) { openFragment(EnglishWordsFragment(), "英単語の登録") }.root)
+            },
+        )
+        addView(SettingsUi.sectionHeader(ctx, "クリップボード"))
+        addView(
+            SettingsUi.card(ctx) {
+                addView(
+                    SettingsUi.switchRow(ctx, title = "クリップボードの履歴を残す", checked = prefs.clipboardHistoryEnabled) {
+                        prefs.clipboardHistoryEnabled = it
+                    }.root,
+                )
+                addView(SettingsUi.divider(ctx))
+                addView(
+                    SettingsUi.actionRow(ctx, title = "クリップボードの履歴を消す") {
+                        AppDialogBuilder(ctx)
+                            .setTitle("クリップボードの履歴を消す")
+                            .setMessage("残している履歴をすべて消します。")
+                            .setPositiveButton("消す") { _, _ ->
+                                prefs.clipboardHistory = emptyList()
+                                Toast.makeText(ctx, "クリップボードの履歴を消しました", Toast.LENGTH_SHORT).show()
+                            }
+                            .setNegativeButton("キャンセル", null)
+                            .show()
+                    }.root,
+                )
+            },
+        )
+    }
+
+    /** キーとフリック：キーを押したときの反応と、フリック */
+    private fun buildKeysPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
+        addView(
+            SettingsUi.card(ctx) {
+                addView(SettingsUi.switchRow(ctx, title = "振動", checked = prefs.vibrate) { prefs.vibrate = it }.root)
+                addView(SettingsUi.divider(ctx))
+                addView(SettingsUi.switchRow(ctx, title = "音", checked = prefs.sound) { prefs.sound = it }.root)
+                addView(SettingsUi.divider(ctx))
+                addView(SettingsUi.switchRow(ctx, title = "吹き出し", checked = prefs.keyPreview) { prefs.keyPreview = it }.root)
+                addView(SettingsUi.divider(ctx))
+                addView(SettingsUi.switchRow(ctx, title = "空白キーでカーソル移動", checked = prefs.spaceCursor) { prefs.spaceCursor = it }.root)
+            },
+        )
+        addView(
+            SettingsUi.card(ctx) {
+                addView(SettingsUi.actionRow(ctx, title = "フリックの割り当て", showChevron = true) { openFragment(FlickMapFragment(), "フリックの割り当て") }.root)
+                addView(SettingsUi.divider(ctx))
+                addView(SettingsUi.actionRow(ctx, title = "フリックの細かい設定", showChevron = true) { openPage(PAGE_FLICK, "フリックの細かい設定") }.root)
+            },
+        )
+    }
+
+    /** フリックの細かい設定：判定の距離と時間 */
+    private fun buildFlickPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
+        addView(
+            SettingsUi.card(ctx) {
+                addView(
+                    SettingsUi.sliderRow(ctx, title = "フリックの距離", value = prefs.flickThresholdDp, min = 12, max = 60, step = 2, unit = " dp") {
+                        prefs.flickThresholdDp = it
+                    }.root,
+                )
+                addView(SettingsUi.divider(ctx))
+                addView(
+                    SettingsUi.sliderRow(ctx, title = "フリックの時間", value = prefs.flickMinDurationMs, min = 0, max = 300, step = 10, unit = " ms") {
+                        prefs.flickMinDurationMs = it
+                    }.root,
+                )
+                addView(SettingsUi.divider(ctx))
+                addView(
+                    SettingsUi.sliderRow(
+                        ctx,
+                        title = "打ち直しに移る距離",
+                        value = prefs.retargetDistanceDp,
+                        min = Prefs.MIN_RETARGET_DISTANCE_DP,
+                        max = Prefs.MAX_RETARGET_DISTANCE_DP,
+                        step = 4,
+                        unit = " dp",
+                    ) {
+                        prefs.retargetDistanceDp = it
+                    }.root,
+                )
+            },
+        )
+    }
+
+    /** 見た目：色・字・大きさ・ツールバー */
+    private fun buildLookPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
+        addView(
+            SettingsUi.card(ctx) {
+                addView(SettingsUi.actionRow(ctx, title = "キーボードの色", showChevron = true) { openFragment(ThemeFragment(), "キーボードの色") }.root)
+                addView(SettingsUi.divider(ctx))
+                addView(SettingsUi.actionRow(ctx, title = "字", showChevron = true) { openPage(PAGE_FONTS, "字") }.root)
+                addView(SettingsUi.divider(ctx))
+                addView(SettingsUi.actionRow(ctx, title = "大きさ", showChevron = true) { openPage(PAGE_SIZES, "大きさ") }.root)
+                addView(SettingsUi.divider(ctx))
+                val tbRow = SettingsUi.actionRow(ctx, title = "ツールバーのボタン", showChevron = true)
+                tbRow.root.setOnClickListener { showToolbarButtonsDialog(ctx) }
+                addView(tbRow.root)
+            },
+        )
+    }
+
+    /** 字：キーボードの英字と日本語の字（設定画面も同じ字になる） */
+    private fun buildFontsPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
+        addView(
+            SettingsUi.card(ctx) {
+                val latinRow = SettingsUi.actionRow(ctx, title = "キーボードの英字の字", summary = prefs.keyboardFontLatin.label, showChevron = true)
+                latinRow.root.setOnClickListener {
+                    showKeyboardFontDialog(ctx, "キーボードの英字の字", prefs.keyboardFontLatin, { it.label }) {
+                        prefs.keyboardFontLatin = it
+                        latinRow.summaryView.text = it.label
+                    }
+                }
+                addView(latinRow.root)
+                addView(SettingsUi.divider(ctx))
+                val jaRow = SettingsUi.actionRow(ctx, title = "キーボードの日本語の字", summary = prefs.keyboardFontJapanese.label, showChevron = true)
+                jaRow.root.setOnClickListener {
+                    showKeyboardFontDialog(ctx, "キーボードの日本語の字", prefs.keyboardFontJapanese, { it.label }) {
+                        prefs.keyboardFontJapanese = it
+                        jaRow.summaryView.text = it.label
+                    }
+                }
+                addView(jaRow.root)
+            },
+        )
+    }
+
+    /** 大きさ：キーと、候補バー・ツールバー */
+    private fun buildSizesPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
+        addView(SettingsUi.sectionHeader(ctx, "キー"))
+        addView(
+            SettingsUi.card(ctx) {
+                addView(
+                    SettingsUi.sliderRow(ctx, title = "縦向きのキーの高さ", value = prefs.keyHeightDp, min = 36, max = 72, unit = " dp") {
+                        prefs.keyHeightDp = it
+                    }.root,
+                )
+                addView(SettingsUi.divider(ctx))
+                addView(
+                    SettingsUi.sliderRow(ctx, title = "横向きのキーの高さ", value = prefs.keyHeightLandscapeDp, min = 28, max = 60, unit = " dp") {
+                        prefs.keyHeightLandscapeDp = it
+                    }.root,
+                )
+                addView(SettingsUi.divider(ctx))
+                addView(
+                    SettingsUi.sliderRow(ctx, title = "キーの文字の大きさ", value = prefs.keyTextScalePercent, min = 60, max = 160, step = 5, unit = "%") {
+                        prefs.keyTextScalePercent = it
+                    }.root,
+                )
+            },
+        )
+        addView(SettingsUi.sectionHeader(ctx, "候補バーとツールバー"))
+        addView(
+            SettingsUi.card(ctx) {
+                addView(
+                    SettingsUi.sliderRow(ctx, title = "候補バーの高さ", value = prefs.candidateHeightDp, min = 28, max = 52, unit = " dp") {
+                        prefs.candidateHeightDp = it
+                    }.root,
+                )
+                addView(SettingsUi.divider(ctx))
+                addView(
+                    SettingsUi.sliderRow(ctx, title = "候補の文字の大きさ", value = prefs.candidateTextScalePercent, min = 60, max = 160, step = 5, unit = "%") {
+                        prefs.candidateTextScalePercent = it
+                    }.root,
+                )
+                addView(SettingsUi.divider(ctx))
+                addView(
+                    SettingsUi.sliderRow(ctx, title = "ツールバーのボタンの大きさ", value = prefs.toolbarIconScalePercent, min = 60, max = 160, step = 5, unit = "%") {
+                        prefs.toolbarIconScalePercent = it
+                    }.root,
+                )
+            },
+        )
+    }
+
+    /** 外部連携：LFM3・エージェントのアプリ・認証コードの入口 */
+    private fun buildExternalPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
+        addView(
+            SettingsUi.card(ctx) {
+                addView(SettingsUi.actionRow(ctx, title = "LFM3", showChevron = true) { openPage(PAGE_LFM, "LFM3") }.root)
+                addView(SettingsUi.divider(ctx))
+                addView(SettingsUi.actionRow(ctx, title = "エージェントのアプリ", showChevron = true) { openPage(PAGE_AGENT_APPS, "エージェントのアプリ") }.root)
+                addView(SettingsUi.divider(ctx))
+                addView(SettingsUi.actionRow(ctx, title = "認証コード", showChevron = true) { openPage(PAGE_OTP, "認証コード") }.root)
+            },
+        )
+    }
+
+    private fun buildLfmPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
+        addView(
+            SettingsUi.card(ctx) {
+                // LFM3 の使い道は別々にオン・オフできる。どれも使わないなら常駐の設定は意味がないので押せなくする
+                var residentSw: SettingsUi.SwitchRowHandles? = null
+                fun syncResident() = residentSw?.setEnabledState(prefs.lfmNeeded)
+                val taggingSw = SettingsUi.switchRow(ctx, title = "変換のタグ付け", checked = prefs.lfmTagging) {
+                    prefs.lfmTagging = it
+                    syncResident()
+                }
+                val enableSw = SettingsUi.switchRow(ctx, title = "エージェント", checked = prefs.agentEnabled) {
+                    prefs.agentEnabled = it
+                    syncResident()
+                }
+                val codeSw = SettingsUi.switchRow(ctx, title = "認証コードの読み取り", checked = prefs.lfmOneTimeCode) {
+                    prefs.lfmOneTimeCode = it
+                    syncResident()
+                }
+                residentSw = SettingsUi.switchRow(ctx, title = "LFM3 を常駐", checked = prefs.agentResident) { prefs.agentResident = it }
+                syncResident()
+                val modelRow = SettingsUi.actionRow(ctx, title = "LFM3 モデル", summary = "", showChevron = true) {
+                    when {
+                        downloader != null -> Toast.makeText(context, "ダウンロード中です", Toast.LENGTH_SHORT).show()
+                        context?.let { Lfm3Model.isDownloaded(it) } == true -> confirmDeleteModel()
+                        else -> startModelDownload()
+                    }
+                }
+                agentModelRow = modelRow
+                addView(taggingSw.root)
+                addView(SettingsUi.divider(ctx))
+                addView(enableSw.root)
+                addView(SettingsUi.divider(ctx))
+                addView(codeSw.root)
+                addView(SettingsUi.divider(ctx))
+                addView(residentSw.root)
+                addView(SettingsUi.divider(ctx))
+                addView(modelRow.root)
+            },
+        )
+
+    }.also { updateAgentModelSummary() }
+
+    private fun buildAgentAppsPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
+        addView(
+            SettingsUi.card(ctx) {
+                // 旧「Google」は「Google（標準）」に移行
+                if (prefs.externalSearchMode == ExternalAppSettings.SEARCH_GOOGLE) {
+                    prefs.externalSearchMode = ExternalAppSettings.SEARCH_SYSTEM
+                }
+                addExternalAppBlock(
+                    ctx, title = "翻訳", urlTitle = "翻訳の URL",
+                    labelsRes = R.array.external_translate_mode_labels, valuesRes = R.array.external_translate_mode_values,
+                    getMode = { prefs.externalTranslateMode }, setMode = { prefs.externalTranslateMode = it },
+                    getUrl = { prefs.externalTranslateUrl }, setUrl = { prefs.externalTranslateUrl = it },
+                )
+                addView(SettingsUi.divider(ctx))
+                addExternalAppBlock(
+                    ctx, title = "地図", urlTitle = "地図の URI",
+                    labelsRes = R.array.external_map_mode_labels, valuesRes = R.array.external_map_mode_values,
+                    getMode = { prefs.externalMapMode }, setMode = { prefs.externalMapMode = it },
+                    getUrl = { prefs.externalMapUri }, setUrl = { prefs.externalMapUri = it },
+                )
+                addView(SettingsUi.divider(ctx))
+                addExternalAppBlock(
+                    ctx, title = "検索", urlTitle = "検索の URL",
+                    labelsRes = R.array.external_search_mode_labels, valuesRes = R.array.external_search_mode_values,
+                    getMode = { prefs.externalSearchMode }, setMode = { prefs.externalSearchMode = it },
+                    getUrl = { prefs.externalSearchUrl }, setUrl = { prefs.externalSearchUrl = it },
+                )
+            },
+        )
+
+    }
+
+    private fun buildOtpPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
+        addView(
+            SettingsUi.card(ctx) {
+                val mainSw = SettingsUi.switchRow(ctx, title = "認証コードを候補に出す", checked = prefs.oneTimeCode) { enabled ->
+                    prefs.oneTimeCode = enabled
+                    updateOneTimeCodeAccess()
+                }
+                val notifRow = SettingsUi.actionRow(ctx, title = "通知", summary = "", showChevron = true) {
+                    if (!prefs.oneTimeCode) return@actionRow
+                    startActivity(
+                        Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(
+                            Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+                            ComponentName(requireContext(), OneTimeCodeListener::class.java).flattenToString(),
+                        ),
+                    )
+                }
+                val smsRow = SettingsUi.actionRow(ctx, title = "SMS", summary = "", showChevron = true) {
+                    if (!prefs.oneTimeCode) return@actionRow
+                    if (SmsCodeReader.hasPermission(requireContext())) {
+                        startActivity(
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                .setData(Uri.fromParts("package", requireContext().packageName, null)),
+                        )
+                    } else {
+                        smsPermission.launch(android.Manifest.permission.READ_SMS)
+                    }
+                }
+                val gmailSw = SettingsUi.switchRow(ctx, title = "Gmail", checked = prefs.gmailEnabled) { enabled ->
+                    prefs.setGmailEnabled(enabled)
+                    if (!enabled) GmailImap.stop()
+                    updateOneTimeCodeAccess()
+                }
+                val gmailAccRow = SettingsUi.actionRow(ctx, title = "Gmail のアカウント", summary = "", showChevron = true) {
+                    if (prefs.oneTimeCode && prefs.gmailEnabled) editGmailAccount()
+                }
+                otpNotifRow = notifRow
+                otpSmsRow = smsRow
+                otpGmailSwitch = gmailSw
+                otpGmailAccountRow = gmailAccRow
+                addView(mainSw.root)
+                addView(SettingsUi.divider(ctx))
+                addView(notifRow.root)
+                addView(SettingsUi.divider(ctx))
+                addView(smsRow.root)
+                addView(SettingsUi.divider(ctx))
+                addView(gmailSw.root)
+                addView(SettingsUi.divider(ctx))
+                addView(gmailAccRow.root)
+            },
+        )
+    }.also { updateOneTimeCodeAccess() }
+
+    /** その他：初期化・バージョン・ライセンス */
+    private fun buildAdvancedPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
         addView(
             SettingsUi.card(ctx) {
                 addView(SettingsUi.actionRow(ctx, title = "設定を初期化") { confirmResetSettings() }.root)
@@ -688,6 +688,73 @@ class SettingsFragment : Fragment() {
                 )
             },
         )
+    }
+
+    /** キーボードの字を選ぶ。次にキーボードを出したときから変わる */
+    private fun showKeyboardFontDialog(
+        ctx: Context,
+        title: String,
+        current: KeyboardFont,
+        label: (KeyboardFont) -> String,
+        onChosen: (KeyboardFont) -> Unit,
+    ) {
+        val fonts = KeyboardFont.entries
+        AppDialogBuilder(ctx)
+            .setTitle(title)
+            .setSingleChoiceItems(fonts.map(label).toTypedArray(), fonts.indexOf(current)) { dialog, which ->
+                onChosen(fonts[which])
+                dialog.dismiss()
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    private fun showToolbarButtonsDialog(ctx: Context) {
+        val selectable = ToolbarButton.entries.filter { it != ToolbarButton.MAIL_CODE }
+        val current = prefs.toolbarButtons.toSet()
+        val checked = BooleanArray(selectable.size) { selectable[it] in current }
+        AppDialogBuilder(ctx)
+            .setTitle("ツールバーのボタン")
+            .setMultiChoiceItems(selectable.map { it.label }.toTypedArray(), checked) { _, which, isChecked ->
+                checked[which] = isChecked
+            }
+            .setPositiveButton("保存") { _, _ -> prefs.toolbarButtons = selectable.filterIndexed { i, _ -> checked[i] } }
+            .setNeutralButton("初期値") { _, _ -> prefs.toolbarButtons = ToolbarButton.DEFAULT }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    private fun LinearLayout.addExternalAppBlock(
+        ctx: Context,
+        title: String,
+        urlTitle: String,
+        labelsRes: Int,
+        valuesRes: Int,
+        getMode: () -> String,
+        setMode: (String) -> Unit,
+        getUrl: () -> String,
+        setUrl: (String) -> Unit,
+    ) {
+        val labels = resources.getStringArray(labelsRes)
+        val values = resources.getStringArray(valuesRes)
+        val urlRow = SettingsUi.actionRow(ctx, title = urlTitle, summary = getUrl().ifBlank { "未設定" }, showChevron = true)
+        urlRow.root.setOnClickListener {
+            showTextEditDialog(ctx, urlTitle, getUrl()) { next ->
+                setUrl(next)
+                urlRow.summaryView.text = next.ifBlank { "未設定" }
+            }
+        }
+        urlRow.root.visibility = if (getMode() == CUSTOM_MODE) View.VISIBLE else View.GONE
+        val modeRow = SettingsUi.actionRow(ctx, title = title, summary = labelOf(labels, values, getMode()), showChevron = true)
+        modeRow.root.setOnClickListener {
+            showSingleChoiceDialog(ctx, title, labels, values, getMode()) { chosen, label ->
+                setMode(chosen)
+                modeRow.summaryView.text = label
+                urlRow.root.visibility = if (chosen == CUSTOM_MODE) View.VISIBLE else View.GONE
+            }
+        }
+        addView(modeRow.root)
+        addView(urlRow.root)
     }
 
     private fun labelOf(labels: Array<String>, values: Array<String>, v: String): String =
@@ -1006,6 +1073,14 @@ class SettingsFragment : Fragment() {
         const val PAGE_LOOK = "look"
         const val PAGE_EXTERNAL = "external"
         const val PAGE_ADVANCED = "advanced"
+        const val PAGE_ENGINE = "engine"
+        const val PAGE_WORDS = "words"
+        const val PAGE_FLICK = "flick"
+        const val PAGE_FONTS = "fonts"
+        const val PAGE_SIZES = "sizes"
+        const val PAGE_LFM = "lfm"
+        const val PAGE_AGENT_APPS = "agent_apps"
+        const val PAGE_OTP = "otp"
 
         private const val PROGRESS_MAX = 1000
         private const val PROGRESS_INTERVAL_MS = 200L
