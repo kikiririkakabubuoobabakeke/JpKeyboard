@@ -443,6 +443,7 @@ class JpInputMethodService : InputMethodService() {
         kb.sound = prefs.sound
         kb.previewEnabled = prefs.keyPreview
         kb.spaceCursor = prefs.spaceCursor
+        kb.keyMap = prefs.keyMap
         candidatePanel?.textScale = prefs.candidateTextScalePercent / 100f * Prefs.TEXT_SCALE_BASE
         candidateBar?.let { bar ->
             // ライブ変換は候補が文節単位で入れ替わるので、表示を保留せずすぐ差し替える

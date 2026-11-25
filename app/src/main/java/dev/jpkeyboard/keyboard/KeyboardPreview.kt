@@ -67,7 +67,7 @@ class KeyboardPreview(
         line.color = t.divider
         line.strokeWidth = t.lineWidth(context)
         val barH = height * 0.16f
-        val rows = KeyboardLayout.rows
+        val rows = KeyboardLayout.rows(dev.jpkeyboard.settings.Prefs(context).keyMap)
         val rowH = (height - barH) / rows.size
         val gap = 2 * d
         // 文字の大きさは、設定の「キーの文字の大きさ」「候補の文字の大きさ」に合わせる

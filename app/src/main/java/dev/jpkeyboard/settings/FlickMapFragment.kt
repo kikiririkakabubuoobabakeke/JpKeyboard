@@ -30,7 +30,8 @@ import dev.jpkeyboard.keyboard.KeyboardTheme
 import dev.jpkeyboard.keyboard.KeyboardView
 
 /**
- * フリックの割り当てを視覚的な US 配列キーボード上でタップして編集できる画面。
+ * キーボードの割り当て：フリックの割り当てとキーの並びを、US 配列のキーボード図の上で直す画面。
+ * - 「キーを入れ替える」を押してから2つのキーを順に押すと、その2つのキーが入れ替わる（フリックの割り当ても文字といっしょに動く）
  * - キーボードの任意のキーをタップすると、上下左右の十字エディタが開いてその場で割り当てを変えられる
  * - 「かな表示 / 英字表示」を切り替えて、全角（「」・！・？・〜）と半角（[]・!・?・~）の出力の違いも確認できる
  * - テキスト一括編集や初期値（US配列準拠）へのリセットも備える
@@ -41,6 +42,14 @@ class FlickMapFragment : Fragment() {
     private var currentMap: FlickMap = FlickMap.DEFAULT
     private var selectedKey: Char = '1'
     private var kanaMode: Boolean = true
+
+    /** キーの入れ替え（もとの位置の文字 → そこに置く文字） */
+    private var keyMap: Map<Char, Char> = emptyMap()
+
+    /** 入れ替えの途中。null でなければ、次に押したキーとこの位置を入れ替える（位置はもとの文字で表す） */
+    private var swapFrom: Char? = null
+    private var swapping = false
+    private var swapRow: SettingsUi.RowHandles? = null
 
     private var boardView: InteractiveBoardView? = null
     private var keyTitleView: TextView? = null
@@ -53,6 +62,7 @@ class FlickMapFragment : Fragment() {
         val ctx = requireContext()
         prefs = Prefs(ctx)
         currentMap = prefs.flickMap
+        keyMap = prefs.keyMap
 
         return SettingsUi.pageScroll(ctx) {
             // モード切替バー（かな出力 / 英字出力の確認）
@@ -81,6 +91,27 @@ class FlickMapFragment : Fragment() {
             addView(buildCrossEditorCard(ctx))
 
             // アクションボタン群（テキスト一括編集 / US配列初期値に戻す）
+            addView(
+                SettingsUi.card(ctx) {
+                    val row = SettingsUi.actionRow(ctx, title = "キーを入れ替える", summary = swapSummary()) {
+                        swapping = !swapping
+                        swapFrom = null
+                        refreshAll()
+                    }
+                    swapRow = row
+                    addView(row.root)
+                    addView(SettingsUi.divider(ctx))
+                    addView(
+                        SettingsUi.actionRow(ctx, title = "キーの並びを初期値に戻す") {
+                            keyMap = emptyMap()
+                            prefs.keyMap = keyMap
+                            swapping = false
+                            swapFrom = null
+                            refreshAll()
+                        }.root,
+                    )
+                },
+            )
             addView(
                 SettingsUi.card(ctx) {
                     addView(
@@ -249,9 +280,28 @@ class FlickMapFragment : Fragment() {
         }
     }
 
+    private fun swapSummary(): String = when {
+        !swapping -> if (keyMap.isEmpty()) "入れ替えていません" else "${keyMap.size / 2} 組を入れ替えています"
+        swapFrom == null -> "入れ替える1つ目のキーを押してください"
+        else -> "「${keyMap[swapFrom] ?: swapFrom}」と入れ替えるキーを押してください"
+    }
+
+    /** 位置 a と位置 b（どちらももとの文字）に置く文字を入れ替える */
+    private fun swapKeys(a: Char, b: Char) {
+        if (a == b) return
+        val m = keyMap.toMutableMap()
+        val ca = m[a] ?: a
+        val cb = m[b] ?: b
+        m[a] = cb
+        m[b] = ca
+        keyMap = m.filter { (k, v) -> k != v }
+        prefs.keyMap = keyMap
+    }
+
     private fun refreshAll() {
         val ctx = context ?: return
         boardView?.invalidate()
+        swapRow?.summaryView?.text = swapSummary()
 
         val activeBg = GradientDrawable().apply {
             cornerRadius = 0f
@@ -389,13 +439,18 @@ class FlickMapFragment : Fragment() {
         private val line = Paint()
         private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
         private val cells = ArrayList<Pair<Char, RectF>>()
+        /** 位置（もとの文字）ごとの範囲。入れ替えに使う */
+        private val slots = ArrayList<Pair<Char, RectF>>()
 
         override fun onDraw(canvas: Canvas) {
             val theme = KeyboardTheme.load(context, prefs)
             canvas.drawColor(theme.background)
             cells.clear()
+            slots.clear()
             val w = width.toFloat()
-            val rows = KeyboardLayout.rows
+            // 位置（もとの文字）と、そこに置いている文字の両方を覚える
+            val baseRows = KeyboardLayout.rows
+            val rows = KeyboardLayout.rows(keyMap)
             val rowH = height.toFloat() / rows.size
             val gap = 2 * d
             line.color = theme.divider
@@ -407,12 +462,14 @@ class FlickMapFragment : Fragment() {
                 val unit = rowW / row.sumOf { it.weight.toDouble() }.toFloat()
                 var x = inset
                 val top = rowH * r
-                for (k in row) {
+                for ((ki, k) in row.withIndex()) {
                     val kw = unit * k.weight
                     val rect = RectF(x + gap, top + gap, x + kw - gap, top + rowH - gap)
                     val ch = (k.action as? KeyAction.Text)?.c
+                    val slot = (baseRows[r][ki].action as? KeyAction.Text)?.c
                     if (ch != null) cells += ch to rect
-                    val isSelected = ch != null && ch == selectedKey
+                    if (slot != null) slots += slot to rect
+                    val isSelected = if (swapping) slot != null && slot == swapFrom else ch != null && ch == selectedKey
 
                     // キーは札にせず平らに塗り、境目は線で示す（キーボードと同じ見た目）
                     fill.color = when {
@@ -462,6 +519,20 @@ class FlickMapFragment : Fragment() {
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(event: MotionEvent): Boolean {
             if (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_UP) {
+                if (swapping) {
+                    val slot = slots.firstOrNull { it.second.contains(event.x, event.y) }?.first
+                    if (slot != null && event.actionMasked == MotionEvent.ACTION_UP) {
+                        val from = swapFrom
+                        if (from == null) {
+                            swapFrom = slot
+                        } else {
+                            swapKeys(from, slot)
+                            swapFrom = null
+                        }
+                        refreshAll()
+                    }
+                    return true
+                }
                 val hit = cells.firstOrNull { it.second.contains(event.x, event.y) }?.first
                 if (hit != null && event.actionMasked == MotionEvent.ACTION_UP) {
                     selectedKey = hit

@@ -54,6 +54,20 @@ object KeyboardLayout {
         ),
     )
 
+    /**
+     * キーの入れ替え（keyMap：もとの位置の文字 → そこに置く文字）を当てた段。
+     * 入れ替えた文字のフリックの割り当ては、文字といっしょに動く（割り当ては文字ごと）
+     */
+    fun rows(keyMap: Map<Char, Char>): List<List<Key>> =
+        if (keyMap.isEmpty()) rows
+        else rows.map { row ->
+            row.map { k ->
+                val c = (k.action as? KeyAction.Text)?.c
+                val to = c?.let { keyMap[it] }
+                if (to != null) Key(KeyAction.Text(to), k.weight) else k
+            }
+        }
+
     /** 段の左右に空ける余白（幅に対する割合）。今はどの段も幅いっぱいに使う */
     @Suppress("UNUSED_PARAMETER")
     fun horizontalInsetRatio(row: Int): Float = 0f

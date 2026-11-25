@@ -93,6 +93,18 @@ class KeyboardView(
     var previewEnabled = true
     /** 空白キーをなぞってカーソルを動かす */
     var spaceCursor = true
+
+    /** キーの入れ替え（設定の「キーボードの割り当て」）。変わったら並べ直す */
+    var keyMap: Map<Char, Char> = emptyMap()
+        set(value) {
+            if (field == value) return
+            field = value
+            rows = KeyboardLayout.rows(value)
+            requestLayout()
+            onSizeChanged(width, height, width, height)
+            invalidate()
+        }
+    private var rows: List<List<Key>> = KeyboardLayout.rows
     /** キーの文字の大きさ（1.0 が標準） */
     var textScale = 1f
         set(value) { if (field != value) { field = value; invalidate() } }
@@ -179,7 +191,7 @@ class KeyboardView(
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
-        val h = rowHeightPx * KeyboardLayout.rows.size + paddingTop + paddingBottom
+        val h = rowHeightPx * rows.size + paddingTop + paddingBottom
         setMeasuredDimension(w, h)
     }
 
@@ -187,7 +199,7 @@ class KeyboardView(
         keyRects.clear()
         val usableW = (w - paddingLeft - paddingRight).toFloat()
         var y = paddingTop.toFloat()
-        KeyboardLayout.rows.forEachIndexed { rowIndex, row ->
+        rows.forEachIndexed { rowIndex, row ->
             val inset = usableW * KeyboardLayout.horizontalInsetRatio(rowIndex)
             val rowW = usableW - inset * 2
             val total = row.sumOf { it.weight.toDouble() }.toFloat()

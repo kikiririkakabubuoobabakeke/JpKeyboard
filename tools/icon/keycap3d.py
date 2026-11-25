@@ -180,4 +180,26 @@ if len(sys.argv) > 2:
 </vector>
 '''
     open(sys.argv[2], "w").write(xml)
+# 設定画面の見出しに置く絵（余白なしで切り詰めたもの。高さ 36dp）
+if len(sys.argv) > 3:
+    H = 36.0
+    pad = 1.2
+    sc = (H - 2 * pad) / bh
+    LW = bw * sc + 2 * pad
+    def L(p): return ((p[0] - min(xs)) * sc + pad, (p[1] - min(ys)) * sc + pad)
+    def ld(pts, close):
+        q = [L(p) for p in pts]
+        return "M" + " L".join(f"{x:.2f},{y:.2f}" for x, y in q) + (" Z" if close else "")
+    llines = " ".join(ld(r, False) for r in runs) + " " + ld(top2, True)
+    ltext = " ".join(ld(t, True) for t in text_polys)
+    xml = f'''<?xml version="1.0" encoding="utf-8"?>
+<!-- 設定画面の見出しの絵。tools/icon/keycap3d.py で作る（手で直さない）。色は見出しの文字の色で塗り直す -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="{LW:.1f}dp" android:height="{H:.0f}dp" android:viewportWidth="{LW:.2f}" android:viewportHeight="{H:.0f}">
+    <path android:pathData="{llines}" android:strokeColor="#FF3D3D3D" android:strokeWidth="0.75"
+        android:strokeLineJoin="round" android:strokeLineCap="round" android:fillColor="#00000000" />
+    <path android:pathData="{ltext}" android:fillColor="#FF3D3D3D" />
+</vector>
+'''
+    open(sys.argv[3], "w").write(xml)
 print("ok", len(outline), len(text_polys))

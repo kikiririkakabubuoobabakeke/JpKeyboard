@@ -1,10 +1,10 @@
 <resources>
     <!-- engine/EngineConfig.kt の Preset と同じ並び -->
     <string-array name="engine_config_labels">
-        <item>標準</item>
+        <item>精度重視</item>
         <item>速さ重視</item>
         <item>メモリ節約</item>
-        <item>自分で選ぶ</item>
+        <item>カスタム</item>
     </string-array>
     <string-array name="engine_config_values">
         <item>XSMALL_SMALL</item>

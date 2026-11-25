@@ -183,7 +183,7 @@ class Prefs(context: Context) {
 
     /** 英字入力で文の始めを自動で大文字にする */
     var autoCaps: Boolean
-        get() = sp.getBoolean(AUTO_CAPS, true)
+        get() = sp.getBoolean(AUTO_CAPS, false)
         set(v) = sp.edit().putBoolean(AUTO_CAPS, v).apply()
 
     /** 空白キーを左右になぞってカーソルを動かす */
@@ -194,12 +194,16 @@ class Prefs(context: Context) {
     /** 候補バーに出すツールバーのボタン（入力中でないとき） */
     var toolbarButtons: List<ToolbarButton>
         get() {
+            // 並び順つき（「,」区切り）。なければ、前の版の並び順なしの保存（集合）を読む
+            sp.getString(TOOLBAR_BUTTONS_ORDER, null)?.let { saved ->
+                return saved.split(',').mapNotNull { n -> ToolbarButton.entries.firstOrNull { it.name == n } }
+            }
             val set = sp.getStringSet(TOOLBAR_BUTTONS, null) ?: return ToolbarButton.DEFAULT
             // 前の初期値のまま保存されていれば、新しい初期値を使う
             if (set in OLD_TOOLBAR_DEFAULTS) return ToolbarButton.DEFAULT
             return ToolbarButton.entries.filter { it.name in set }
         }
-        set(v) = sp.edit().putStringSet(TOOLBAR_BUTTONS, v.map { it.name }.toSet()).apply()
+        set(v) = sp.edit().putString(TOOLBAR_BUTTONS_ORDER, v.joinToString(",") { it.name }).apply()
 
     // ---- フリック ----
 
@@ -245,7 +249,7 @@ class Prefs(context: Context) {
 
     // ---- 変換 ----
 
-    /** 変換の構成（下書き・確かめ直し・書き直しの割り当て）。「自分で選ぶ」なら個別の設定から組み立てる */
+    /** 変換の構成（下書き・確かめ直し・書き直しの割り当て）。「カスタム」なら個別の設定から組み立てる */
     val engineConfig: EngineConfig
         get() {
             migrateEngineConfig()
@@ -262,7 +266,7 @@ class Prefs(context: Context) {
             return EngineConfig(drafter, verifier, rewriter)
         }
 
-    /** 前の版の「small単体」「xsmall単体」は、同じ組み合わせの「自分で選ぶ」に置き換える */
+    /** 前の版の「small単体」「xsmall単体」は、同じ組み合わせの「カスタム」に置き換える */
     private fun migrateEngineConfig() {
         val single = when (sp.getString(ENGINE_CONFIG, null)) {
             "SMALL_ONLY" -> Drafter.SMALL
@@ -421,6 +425,30 @@ class Prefs(context: Context) {
         get() = sp.getString(RECENT_SYMBOLS, null)?.split('\n')?.filter { it.isNotEmpty() } ?: emptyList()
         set(v) = sp.edit().putString(RECENT_SYMBOLS, v.joinToString("\n")).apply()
 
+    /**
+     * 使う人が作った色の組み合わせ。1つは JSON のオブジェクト
+     * {"name", "background", "key", "funcKey", "text", "accent", "tint", "tintPercent", "barBackground", "barText"}（色は省略で既定）
+     */
+    var userThemePresets: List<org.json.JSONObject>
+        get() = runCatching {
+            val a = org.json.JSONArray(sp.getString(USER_THEME_PRESETS, "[]"))
+            List(a.length()) { a.getJSONObject(it) }
+        }.getOrDefault(emptyList())
+        set(v) = sp.edit().putString(USER_THEME_PRESETS, org.json.JSONArray(v).toString()).apply()
+
+    /** 消した、もとからある色の組み合わせの名前 */
+    var hiddenThemePresets: Set<String>
+        get() = sp.getStringSet(HIDDEN_THEME_PRESETS, emptySet())!!
+        set(v) = sp.edit().putStringSet(HIDDEN_THEME_PRESETS, v).apply()
+
+    /**
+     * キーの入れ替え（もとの位置の文字 → そこに置く文字）。「ab,ba」のように「位置の字＋置く字」を「,」で区切る。
+     * 入れ替えていなければ空
+     */
+    var keyMap: Map<Char, Char>
+        get() = sp.getString(KEY_MAP, "").orEmpty().split(',').filter { it.length == 2 }.associate { it[0] to it[1] }
+        set(v) = sp.edit().putString(KEY_MAP, v.filter { (a, b) -> a != b }.entries.joinToString(",") { "${it.key}${it.value}" }).apply()
+
     /** 打った英単語を覚えて、予測で先に出す */
     var englishLearning: Boolean
         get() = sp.getBoolean(ENGLISH_LEARNING, true)
@@ -481,7 +509,7 @@ class Prefs(context: Context) {
     /** 設定を初期化する。登録した単語・最近使った記号・クリップボードの履歴は残す */
     fun resetSettings() {
         // 登録した単語・最近使った記号・クリップボードの履歴・Gmail のアカウント（入れ直すのが手間なもの）は残す
-        val kept = listOf(USER_WORDS, RECENT_SYMBOLS, CLIPBOARD_HISTORY, ENGLISH_USER_WORDS, ENGLISH_LEARNED, GMAIL_ADDRESS, GMAIL_PASSWORD)
+        val kept = listOf(USER_WORDS, RECENT_SYMBOLS, CLIPBOARD_HISTORY, ENGLISH_USER_WORDS, ENGLISH_LEARNED, USER_THEME_PRESETS, GMAIL_ADDRESS, GMAIL_PASSWORD)
             .mapNotNull { key -> sp.getString(key, null)?.let { key to it } }
         sp.edit().clear().apply()
         sp.edit().apply {
@@ -525,6 +553,9 @@ class Prefs(context: Context) {
         const val CONTEXT_ALLOWED_BROWSERS = "context_allowed_browsers"
         const val CLIPBOARD_HISTORY = "clipboard_history"
         const val ENGLISH_LEARNING = "english_learning"
+        const val KEY_MAP = "key_map"
+        const val USER_THEME_PRESETS = "user_theme_presets"
+        const val HIDDEN_THEME_PRESETS = "hidden_theme_presets"
         const val ENGLISH_USER_WORDS = "english_user_words"
         const val ENGLISH_LEARNED = "english_learned"
         private const val MAX_ENGLISH_LEARNED = 1000
@@ -586,6 +617,7 @@ class Prefs(context: Context) {
         const val AUTO_CAPS = "auto_caps"
         const val SPACE_CURSOR = "space_cursor"
         const val TOOLBAR_BUTTONS = "toolbar_buttons"
+        const val TOOLBAR_BUTTONS_ORDER = "toolbar_buttons_order"
         const val FLICK_THRESHOLD = "flick_threshold_dp"
         const val FLICK_MIN_DURATION = "flick_min_duration_ms"
         const val FLICK_MAP = "flick_map"

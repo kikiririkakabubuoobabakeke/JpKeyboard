@@ -116,7 +116,18 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
         supportActionBar?.setDisplayHomeAsUpEnabled(sub)
         supportActionBar?.title = if (sub) supportFragmentManager.getBackStackEntryAt(
             supportFragmentManager.backStackEntryCount - 1,
-        ).name else getString(R.string.app_name)
+        ).name else ""
+        // 最初の画面では、題名の文字の代わりにアプリのアイコン（キーキャップの線画）を出す
+        val toolbar = findViewById<MaterialToolbar>(R.id.toolbar)
+        toolbar.logo = if (sub) null else titleLogo
+        toolbar.contentDescription = if (sub) null else getString(R.string.app_name)
+    }
+
+    /** 最初の画面の見出しの絵。見出しの文字と同じ色で塗る */
+    private val titleLogo by lazy {
+        getDrawable(R.drawable.ic_title_logo)!!.mutate().apply {
+            setTint(KeyboardTheme.load(this@SettingsActivity, Prefs(this@SettingsActivity)).text)
+        }
     }
 
     override fun onPreferenceStartFragment(caller: PreferenceFragmentCompat, pref: Preference): Boolean {

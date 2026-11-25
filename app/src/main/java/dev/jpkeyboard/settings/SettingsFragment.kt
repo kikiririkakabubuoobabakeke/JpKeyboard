@@ -259,7 +259,7 @@ class SettingsFragment : Fragment() {
                 }
                 addView(engineRow.root)
                 addView(SettingsUi.divider(ctx))
-                addView(SettingsUi.actionRow(ctx, title = "変換の細かい設定", showChevron = true) { openPage(PAGE_ENGINE, "変換の細かい設定") }.root)
+                addView(SettingsUi.actionRow(ctx, title = "変換の詳細設定", showChevron = true) { openPage(PAGE_ENGINE, "変換の詳細設定") }.root)
                 addView(SettingsUi.divider(ctx))
                 addView(SettingsUi.actionRow(ctx, title = "文脈を使わないアプリ", showChevron = true) { openFragment(ExcludedAppsFragment(), "文脈を使わないアプリ") }.root)
             },
@@ -276,9 +276,9 @@ class SettingsFragment : Fragment() {
         )
     }
 
-    /** 変換の細かい設定：変換に使うモデルの組み合わせ（自分で選ぶときだけ）と、待ち時間 */
+    /** 変換の詳細設定：変換に使うモデルの組み合わせ（カスタムのときだけ）と、待ち時間 */
     private fun buildEnginePage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
-        // 変換の構成が「自分で選ぶ」のときだけ、個別のモデルを選ぶ
+        // 変換の構成が「カスタム」のときだけ、個別のモデルを選ぶ
         if (prefs.enginePresetName == EngineConfig.Preset.CUSTOM.name) {
             addView(
                 SettingsUi.card(ctx) {
@@ -373,13 +373,13 @@ class SettingsFragment : Fragment() {
                 )
                 addView(SettingsUi.divider(ctx))
                 addView(
-                    SettingsUi.actionRow(ctx, title = "クリップボードの履歴を消す") {
+                    SettingsUi.actionRow(ctx, title = "クリップボードを初期化") {
                         AppDialogBuilder(ctx)
-                            .setTitle("クリップボードの履歴を消す")
+                            .setTitle("クリップボードを初期化")
                             .setMessage("残している履歴をすべて消します。")
                             .setPositiveButton("消す") { _, _ ->
                                 prefs.clipboardHistory = emptyList()
-                                Toast.makeText(ctx, "クリップボードの履歴を消しました", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(ctx, "クリップボードを初期化しました", Toast.LENGTH_SHORT).show()
                             }
                             .setNegativeButton("キャンセル", null)
                             .show()
@@ -404,14 +404,14 @@ class SettingsFragment : Fragment() {
         )
         addView(
             SettingsUi.card(ctx) {
-                addView(SettingsUi.actionRow(ctx, title = "フリックの割り当て", showChevron = true) { openFragment(FlickMapFragment(), "フリックの割り当て") }.root)
+                addView(SettingsUi.actionRow(ctx, title = "キーボードの割り当て", showChevron = true) { openFragment(FlickMapFragment(), "キーボードの割り当て") }.root)
                 addView(SettingsUi.divider(ctx))
-                addView(SettingsUi.actionRow(ctx, title = "フリックの細かい設定", showChevron = true) { openPage(PAGE_FLICK, "フリックの細かい設定") }.root)
+                addView(SettingsUi.actionRow(ctx, title = "フリックの詳細設定", showChevron = true) { openPage(PAGE_FLICK, "フリックの詳細設定") }.root)
             },
         )
     }
 
-    /** フリックの細かい設定：判定の距離と時間 */
+    /** フリックの詳細設定：判定の距離と時間 */
     private fun buildFlickPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
         addView(
             SettingsUi.card(ctx) {
@@ -444,39 +444,37 @@ class SettingsFragment : Fragment() {
         )
     }
 
-    /** 見た目：色・字・大きさ・ツールバー */
+    /** 見た目：色・フォント・大きさ・ツールバー */
     private fun buildLookPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
         addView(
             SettingsUi.card(ctx) {
                 addView(SettingsUi.actionRow(ctx, title = "キーボードの色", showChevron = true) { openFragment(ThemeFragment(), "キーボードの色") }.root)
                 addView(SettingsUi.divider(ctx))
-                addView(SettingsUi.actionRow(ctx, title = "字", showChevron = true) { openPage(PAGE_FONTS, "字") }.root)
+                addView(SettingsUi.actionRow(ctx, title = "フォント", showChevron = true) { openPage(PAGE_FONTS, "フォント") }.root)
                 addView(SettingsUi.divider(ctx))
                 addView(SettingsUi.actionRow(ctx, title = "大きさ", showChevron = true) { openPage(PAGE_SIZES, "大きさ") }.root)
                 addView(SettingsUi.divider(ctx))
-                val tbRow = SettingsUi.actionRow(ctx, title = "ツールバーのボタン", showChevron = true)
-                tbRow.root.setOnClickListener { showToolbarButtonsDialog(ctx) }
-                addView(tbRow.root)
+                addView(SettingsUi.actionRow(ctx, title = "ツールバー", showChevron = true) { openFragment(ToolbarFragment(), "ツールバー") }.root)
             },
         )
     }
 
-    /** 字：キーボードの英字と日本語の字（設定画面も同じ字になる） */
+    /** フォント：キーボードの英字と日本語のフォント（設定画面も同じフォントになる） */
     private fun buildFontsPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
         addView(
             SettingsUi.card(ctx) {
-                val latinRow = SettingsUi.actionRow(ctx, title = "キーボードの英字の字", summary = prefs.keyboardFontLatin.label, showChevron = true)
+                val latinRow = SettingsUi.actionRow(ctx, title = "英字のフォント", summary = prefs.keyboardFontLatin.label, showChevron = true)
                 latinRow.root.setOnClickListener {
-                    showKeyboardFontDialog(ctx, "キーボードの英字の字", prefs.keyboardFontLatin, { it.label }) {
+                    showKeyboardFontDialog(ctx, "英字のフォント", prefs.keyboardFontLatin, { it.label }) {
                         prefs.keyboardFontLatin = it
                         latinRow.summaryView.text = it.label
                     }
                 }
                 addView(latinRow.root)
                 addView(SettingsUi.divider(ctx))
-                val jaRow = SettingsUi.actionRow(ctx, title = "キーボードの日本語の字", summary = prefs.keyboardFontJapanese.label, showChevron = true)
+                val jaRow = SettingsUi.actionRow(ctx, title = "日本語のフォント", summary = prefs.keyboardFontJapanese.label, showChevron = true)
                 jaRow.root.setOnClickListener {
-                    showKeyboardFontDialog(ctx, "キーボードの日本語の字", prefs.keyboardFontJapanese, { it.label }) {
+                    showKeyboardFontDialog(ctx, "日本語のフォント", prefs.keyboardFontJapanese, { it.label }) {
                         prefs.keyboardFontJapanese = it
                         jaRow.summaryView.text = it.label
                     }
@@ -705,21 +703,6 @@ class SettingsFragment : Fragment() {
                 onChosen(fonts[which])
                 dialog.dismiss()
             }
-            .setNegativeButton("キャンセル", null)
-            .show()
-    }
-
-    private fun showToolbarButtonsDialog(ctx: Context) {
-        val selectable = ToolbarButton.entries.filter { it != ToolbarButton.MAIL_CODE }
-        val current = prefs.toolbarButtons.toSet()
-        val checked = BooleanArray(selectable.size) { selectable[it] in current }
-        AppDialogBuilder(ctx)
-            .setTitle("ツールバーのボタン")
-            .setMultiChoiceItems(selectable.map { it.label }.toTypedArray(), checked) { _, which, isChecked ->
-                checked[which] = isChecked
-            }
-            .setPositiveButton("保存") { _, _ -> prefs.toolbarButtons = selectable.filterIndexed { i, _ -> checked[i] } }
-            .setNeutralButton("初期値") { _, _ -> prefs.toolbarButtons = ToolbarButton.DEFAULT }
             .setNegativeButton("キャンセル", null)
             .show()
     }

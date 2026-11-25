@@ -41,6 +41,14 @@ class ThemeFragment : PreferenceFragmentCompat() {
         val accent: Int?,
         /** 何も選んでいない色を「システム既定」にする */
         val system: Boolean = false,
+        val tint: Int? = null,
+        val tintPercent: Int = 0,
+        val barBackground: Int? = null,
+        val barText: Int? = null,
+        /** 使う人が作ったもの */
+        val user: Boolean = false,
+        /** 消せない（既定・システム既定） */
+        val fixed: Boolean = false,
     )
 
     private val slots = listOf(
@@ -55,10 +63,10 @@ class ThemeFragment : PreferenceFragmentCompat() {
     )
 
     private val presets = listOf(
-        // デフォルト：モノトーン。端末の明るい・暗いの表示に合わせる
-        Preset("デフォルト", null, null, null, null, null),
-        // システム既定：以前の既定（青い差し色）。これも端末の表示に合わせる
-        Preset("システム既定", null, null, null, null, null, system = true),
+        // 既定：モノトーン
+        Preset("既定", null, null, null, null, null, fixed = true),
+        // システム既定：以前の既定（青い差し色）。端末の表示に合わせる
+        Preset("システム既定", null, null, null, null, null, system = true, fixed = true),
         // LiConve：白いキーと灰色の地に、灰青の文字と差し色
         Preset("雲", 0xFFE9EBEE.toInt(), 0xFFFFFFFF.toInt(), 0xFFD9DDE2.toInt(), 0xFF5B6673.toInt(), 0xFF94A0AE.toInt()),
         Preset("夜空", 0xFF121826.toInt(), 0xFF1E2638.toInt(), 0xFF161D2C.toInt(), 0xFFE6EAF2.toInt(), 0xFF7AA2F7.toInt()),
@@ -139,6 +147,18 @@ class ThemeFragment : PreferenceFragmentCompat() {
                 setOnPreferenceClickListener { choosePreset(); true }
             },
         )
+        presetCat.addPreference(
+            Preference(ctx).apply {
+                title = "今の色を組み合わせに保存"
+                setOnPreferenceClickListener { saveAsPreset(); true }
+            },
+        )
+        presetCat.addPreference(
+            Preference(ctx).apply {
+                title = "組み合わせを消す"
+                setOnPreferenceClickListener { deletePresets(); true }
+            },
+        )
 
         val colorCat = PreferenceCategory(ctx).apply { title = "色" }
         screen.addPreference(colorCat)
@@ -159,7 +179,7 @@ class ThemeFragment : PreferenceFragmentCompat() {
         )
         colorCat.addPreference(
             Preference(ctx).apply {
-                title = "すべてデフォルトに戻す"
+                title = "すべて既定に戻す"
                 setOnPreferenceClickListener {
                     Prefs.THEME_COLOR_KEYS.forEach { prefs.setColor(it, null) }
                     prefs.setTintPercent(0)
@@ -187,7 +207,7 @@ class ThemeFragment : PreferenceFragmentCompat() {
             p.summary = if (chosen != null) {
                 Prefs.formatColor(chosen)
             } else {
-                if (slot.key == Prefs.THEME_TINT) "なし" else "デフォルト ${Prefs.formatColor(shown)}"
+                if (slot.key == Prefs.THEME_TINT) "なし" else "既定 ${Prefs.formatColor(shown)}"
             }
         }
     }
@@ -206,21 +226,99 @@ class ThemeFragment : PreferenceFragmentCompat() {
         )
     }
 
+    /** 選べる組み合わせ：もとからあるもの（消したものを除く）と、使う人が作ったもの */
+    private fun allPresets(): List<Preset> {
+        val hidden = prefs.hiddenThemePresets
+        val user = prefs.userThemePresets.map { o ->
+            fun c(k: String) = if (o.has(k) && !o.isNull(k)) o.getInt(k) else null
+            Preset(
+                o.optString("name"), c("background"), c("key"), c("funcKey"), c("text"), c("accent"),
+                tint = c("tint"), tintPercent = o.optInt("tintPercent", 0),
+                barBackground = c("barBackground"), barText = c("barText"), user = true,
+            )
+        }
+        return presets.filter { it.fixed || it.name !in hidden } + user
+    }
+
     private fun choosePreset() {
+        val list = allPresets()
         AppDialogBuilder(requireContext())
             .setTitle("色の組み合わせ")
-            .setItems(presets.map { it.name }.toTypedArray()) { _, which ->
-                val p = presets[which]
+            .setItems(list.map { it.name }.toTypedArray()) { _, which ->
+                val p = list[which]
                 prefs.setColor(Prefs.THEME_BACKGROUND, p.background)
                 prefs.setColor(Prefs.THEME_KEY, p.key)
                 prefs.setColor(Prefs.THEME_FUNC_KEY, p.funcKey)
                 prefs.setColor(Prefs.THEME_TEXT, p.text)
                 prefs.setColor(Prefs.THEME_ACCENT, p.accent)
                 prefs.themeSystemBase = p.system
-                // 組み合わせを選んだら、候補バーもその組み合わせに合わせる
-                prefs.setColor(Prefs.THEME_BAR_BACKGROUND, null)
-                prefs.setColor(Prefs.THEME_BAR_TEXT, null)
+                prefs.setColor(Prefs.THEME_TINT, p.tint)
+                prefs.setTintPercent(p.tintPercent)
+                findPreference<SliderPreference>(Prefs.THEME_TINT_PERCENT)?.value = p.tintPercent
+                // 候補バーの色は、作った組み合わせなら保存した色、もとからあるものなら組み合わせに合わせる
+                prefs.setColor(Prefs.THEME_BAR_BACKGROUND, p.barBackground)
+                prefs.setColor(Prefs.THEME_BAR_TEXT, p.barText)
                 refresh()
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    /** 今の色を、名前を付けて組み合わせとして残す（同じ名前があれば上書き） */
+    private fun saveAsPreset() {
+        val ctx = requireContext()
+        val field = android.widget.EditText(ctx).apply {
+            hint = "名前"
+            isSingleLine = true
+        }
+        val box = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = (20 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad / 2, pad, 0)
+            addView(field)
+        }
+        val dialog = AppDialogBuilder(ctx)
+            .setTitle("今の色を組み合わせに保存")
+            .setView(box)
+            .setNegativeButton("キャンセル", null)
+            .setPositiveButton("保存", null)
+            .show()
+        dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val name = field.text.toString().trim()
+            if (name.isEmpty()) return@setOnClickListener
+            if (presets.any { it.fixed && it.name == name }) {
+                android.widget.Toast.makeText(ctx, "この名前は使えません", android.widget.Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val c = prefs.themeColors
+            val o = org.json.JSONObject().put("name", name)
+            fun put(k: String, v: Int?) { if (v != null) o.put(k, v) }
+            put("background", c.background); put("key", c.key); put("funcKey", c.funcKey); put("text", c.text)
+            put("accent", c.accent); put("tint", c.tint); put("barBackground", c.barBackground); put("barText", c.barText)
+            o.put("tintPercent", prefs.themeTintPercent)
+            prefs.userThemePresets = prefs.userThemePresets.filter { it.optString("name") != name } + o
+            // 同じ名前のもとからある組み合わせは、作ったもので置き換える
+            if (presets.any { it.name == name }) prefs.hiddenThemePresets = prefs.hiddenThemePresets + name
+            android.widget.Toast.makeText(ctx, "「$name」を保存しました", android.widget.Toast.LENGTH_SHORT).show()
+            dialog.dismiss()
+        }
+    }
+
+    /** 組み合わせを消す。既定とシステム既定は消せない（もとからあるほかのものも消せる） */
+    private fun deletePresets() {
+        val list = allPresets().filter { !it.fixed }
+        if (list.isEmpty()) {
+            android.widget.Toast.makeText(requireContext(), "消せる組み合わせはありません", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        val checked = BooleanArray(list.size)
+        AppDialogBuilder(requireContext())
+            .setTitle("組み合わせを消す")
+            .setMultiChoiceItems(list.map { it.name }.toTypedArray(), checked) { _, which, isChecked -> checked[which] = isChecked }
+            .setPositiveButton("消す") { _, _ ->
+                val names = list.filterIndexed { i, _ -> checked[i] }.map { it.name }.toSet()
+                prefs.userThemePresets = prefs.userThemePresets.filter { it.optString("name") !in names }
+                prefs.hiddenThemePresets = prefs.hiddenThemePresets + names.filter { n -> presets.any { it.name == n } }
             }
             .setNegativeButton("キャンセル", null)
             .show()
