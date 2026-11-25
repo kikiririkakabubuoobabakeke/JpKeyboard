@@ -398,12 +398,12 @@ class Prefs(context: Context) {
 
     /** 並べ直しを始めるまでの待ち時間（仮に100ms。未決事項） */
     var rerankDelayMs: Int
-        get() = sp.getInt(RERANK_DELAY, 100)
+        get() = sp.getInt(RERANK_DELAY, 0)
         set(v) = sp.edit().putInt(RERANK_DELAY, v).apply()
 
     /** 候補を表示してから、並べ直しで入れ替えてよくなるまでの時間（仮。未決事項） */
     var candidateHoldMs: Int
-        get() = sp.getInt(CANDIDATE_HOLD, 300)
+        get() = sp.getInt(CANDIDATE_HOLD, 0)
         set(v) = sp.edit().putInt(CANDIDATE_HOLD, v).apply()
 
     /** ブラウザ以外に文脈を使わないアプリ */
@@ -420,6 +420,38 @@ class Prefs(context: Context) {
     var recentSymbols: List<String>
         get() = sp.getString(RECENT_SYMBOLS, null)?.split('\n')?.filter { it.isNotEmpty() } ?: emptyList()
         set(v) = sp.edit().putString(RECENT_SYMBOLS, v.joinToString("\n")).apply()
+
+    /** 打った英単語を覚えて、予測で先に出す */
+    var englishLearning: Boolean
+        get() = sp.getBoolean(ENGLISH_LEARNING, true)
+        set(v) = sp.edit().putBoolean(ENGLISH_LEARNING, v).apply()
+
+    /** 登録した英単語（1行に1語） */
+    var englishUserWords: List<String>
+        get() = sp.getString(ENGLISH_USER_WORDS, "").orEmpty().lines().map { it.trim() }.filter { it.isNotEmpty() }
+        set(v) = sp.edit().putString(ENGLISH_USER_WORDS, v.distinct().joinToString("\n")).apply()
+
+    /** 打って覚えた英単語と使った回数 */
+    var englishLearned: Map<String, Int>
+        get() = runCatching {
+            val o = org.json.JSONObject(sp.getString(ENGLISH_LEARNED, "{}").orEmpty())
+            o.keys().asSequence().associateWith { o.getInt(it) }
+        }.getOrDefault(emptyMap())
+        set(v) = sp.edit().putString(ENGLISH_LEARNED, org.json.JSONObject(v).toString()).apply()
+
+    /** 英単語を1回使ったことを覚える。多くなったら、回数の少ないものから忘れる */
+    fun learnEnglish(word: String) {
+        if (!dev.jpkeyboard.input.UserEnglishWords.learnable(word)) return
+        val now = englishLearned.toMutableMap()
+        // 大文字・小文字の違いはまとめる（いちばん新しく打った形で覚える）
+        val old = now.keys.firstOrNull { it.equals(word, ignoreCase = true) }
+        val count = (old?.let { now.remove(it) } ?: 0) + 1
+        now[word] = count
+        if (now.size > MAX_ENGLISH_LEARNED) {
+            now.entries.sortedBy { it.value }.take(now.size - MAX_ENGLISH_LEARNED).forEach { now.remove(it.key) }
+        }
+        englishLearned = now
+    }
 
     /** コピーしたものを履歴に残す */
     var clipboardHistoryEnabled: Boolean
@@ -449,7 +481,7 @@ class Prefs(context: Context) {
     /** 設定を初期化する。登録した単語・最近使った記号・クリップボードの履歴は残す */
     fun resetSettings() {
         // 登録した単語・最近使った記号・クリップボードの履歴・Gmail のアカウント（入れ直すのが手間なもの）は残す
-        val kept = listOf(USER_WORDS, RECENT_SYMBOLS, CLIPBOARD_HISTORY, GMAIL_ADDRESS, GMAIL_PASSWORD)
+        val kept = listOf(USER_WORDS, RECENT_SYMBOLS, CLIPBOARD_HISTORY, ENGLISH_USER_WORDS, ENGLISH_LEARNED, GMAIL_ADDRESS, GMAIL_PASSWORD)
             .mapNotNull { key -> sp.getString(key, null)?.let { key to it } }
         sp.edit().clear().apply()
         sp.edit().apply {
@@ -492,6 +524,10 @@ class Prefs(context: Context) {
         const val RECENT_SYMBOLS = "recent_symbols"
         const val CONTEXT_ALLOWED_BROWSERS = "context_allowed_browsers"
         const val CLIPBOARD_HISTORY = "clipboard_history"
+        const val ENGLISH_LEARNING = "english_learning"
+        const val ENGLISH_USER_WORDS = "english_user_words"
+        const val ENGLISH_LEARNED = "english_learned"
+        private const val MAX_ENGLISH_LEARNED = 1000
         const val CLIPBOARD_HISTORY_ENABLED = "clipboard_history_enabled"
         private const val MAX_CLIPBOARD_HISTORY = 50
         private const val MAX_CLIPBOARD_CHARS = 5000

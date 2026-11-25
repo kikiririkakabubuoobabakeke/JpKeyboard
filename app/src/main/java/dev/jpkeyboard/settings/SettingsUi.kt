@@ -69,9 +69,14 @@ internal object SettingsUi {
         val content = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             val hPad = dp(ctx, 16f)
-            setPadding(hPad, dp(ctx, 8f), hPad, dp(ctx, 32f))
+            // 見出しの帯とのあいだに線は引かないので、上は詰めて、見出しと中身をひとまとまりに見せる
+            setPadding(hPad, 0, hPad, dp(ctx, 32f))
             clipToPadding = false
             init()
+            // いちばん上が区分の見出しなら、その上の空きも小さくする（題名のすぐ下に来るので）
+            (getChildAt(0) as? TextView)?.let { it.setPadding(it.paddingLeft, dp(ctx, 6f), it.paddingRight, it.paddingBottom) }
+            // いちばん上がまとまりなら、上の空きをなくす
+            (getChildAt(0)?.layoutParams as? LinearLayout.LayoutParams)?.let { if (getChildAt(0) !is TextView) it.topMargin = dp(ctx, 4f) }
         }
         return ScrollView(ctx).apply {
             isFillViewport = true
@@ -347,5 +352,34 @@ internal object SettingsUi {
             if (cornerDp > 0f) cornerRadius = dp(ctx, cornerDp).toFloat()
         }
         return RippleDrawable(ColorStateList.valueOf(colorOutlineVariant(ctx)), null, mask)
+    }
+
+    /** page の右下に「＋」ボタンを重ねる（一覧に足す操作）。56dp の四角を地の色で塗り、細い線で囲む */
+    fun withAddButton(ctx: Context, page: View, label: String, onClick: () -> Unit): View {
+        val add = TextView(ctx).apply {
+            text = "+"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
+            setTextColor(colorOnSurface(ctx))
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            contentDescription = label
+            background = RippleDrawable(
+                ColorStateList.valueOf(colorOutlineVariant(ctx)),
+                GradientDrawable().apply {
+                    setColor(colorSurface(ctx))
+                    setStroke(hairline(ctx), colorOutline(ctx))
+                },
+                null,
+            )
+            setOnClickListener { onClick() }
+        }
+        return android.widget.FrameLayout(ctx).apply {
+            addView(page, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            val size = dp(ctx, 56f)
+            val margin = dp(ctx, 20f)
+            addView(add, android.widget.FrameLayout.LayoutParams(size, size, Gravity.BOTTOM or Gravity.END).apply {
+                setMargins(margin, margin, margin, margin)
+            })
+        }
     }
 }

@@ -36,6 +36,7 @@ import dev.jpkeyboard.input.Composer
 import dev.jpkeyboard.input.LatinRun
 import dev.jpkeyboard.input.PinnedWords
 import dev.jpkeyboard.input.EnglishWords
+import dev.jpkeyboard.input.UserEnglishWords
 import dev.jpkeyboard.input.SymbolReadings
 import dev.jpkeyboard.keyboard.AgentPanel
 import dev.jpkeyboard.keyboard.CandidateBar
@@ -852,6 +853,7 @@ class JpInputMethodService : InputMethodService() {
             is KeyAction.Text -> {
                 val c = if ((kb.shifted || kb.capsLock) && action.c.isLetter()) action.c.uppercaseChar() else action.c
                 if (kb.mode == KeyboardView.Mode.ALPHA) {
+                    if (!c.isLetter() && c != '\'') learnWordBeforeCursor()
                     commitText(c.toString())
                     // カーソルの知らせ（onUpdateSelection）を待たずに予測を出し直す。Chrome などは、日本語を確定したあと
                     // 入力をやり直すことがあり、知らせが来ないまま予測が出ないことがあった
@@ -879,6 +881,7 @@ class JpInputMethodService : InputMethodService() {
                     composer.typeLiteral(action.text)
                     refreshComposing()
                 } else {
+                    learnWordBeforeCursor()
                     commitText(action.text)
                 }
                 if (kb.shifted && !kb.capsLock) kb.shifted = false
@@ -951,7 +954,10 @@ class JpInputMethodService : InputMethodService() {
                     !composer.isEmpty && activeRange() != null -> nextRangeCandidate()
                     !composer.isEmpty -> commitConversion(candidateFor(targetReading()) ?: targetReading())
                     kb.mode == KeyboardView.Mode.KANA && prefs.fullWidthSpace -> commitText("\u3000")
-                    else -> commitText(" ")
+                    else -> {
+                        learnWordBeforeCursor()
+                        commitText(" ")
+                    }
                 }
                 updateAutoCaps()
             }
@@ -995,6 +1001,7 @@ class JpInputMethodService : InputMethodService() {
             KeyAction.Enter -> {
                 val form = formText()
                 if (composer.isEmpty) {
+                    learnWordBeforeCursor()
                     performEnter()
                 } else if (latinRun.active && !latinOnly() && form == null) {
                     // 日本語のあとに Shift で打った英字の途中の Enter は、英字の部分だけを決めて、かな入力に戻す
@@ -1503,8 +1510,31 @@ class JpInputMethodService : InputMethodService() {
         val after = ic.getTextAfterCursor(1, 0) ?: ""
         val word = EnglishWords.currentWord(ic.getTextBeforeCursor(MAX_ENGLISH_WORD, 0) ?: "")
         bar.setSuggestions(
-            if (word.isEmpty() || EnglishWords.continuesWord(after)) emptyList() else words.complete(word, ENGLISH_SUGGESTIONS),
+            if (word.isEmpty() || EnglishWords.continuesWord(after)) emptyList() else completeEnglish(word),
         )
+    }
+
+    /** 英単語の予測。登録した語・覚えた語を辞書の語より先に出す */
+    private fun completeEnglish(prefix: String): List<String> = UserEnglishWords.complete(
+        prefix,
+        prefs.englishUserWords,
+        if (prefs.englishLearning) prefs.englishLearned else emptyMap(),
+        englishWords?.complete(prefix, ENGLISH_SUGGESTIONS + 4).orEmpty(),
+        ENGLISH_SUGGESTIONS,
+    )
+
+    /** 英単語を使ったことを覚える。覚える設定でないとき・パスワード欄など学習しない欄では覚えない */
+    private fun learnEnglishWord(word: String) {
+        if (!prefs.englishLearning || field?.isSecret != false || agentEditing) return
+        prefs.learnEnglish(word)
+    }
+
+    /** 英字入力で語の区切り（空白・記号・改行）を打つ直前に呼ぶ。カーソルの前の打ち終えた語を覚える */
+    private fun learnWordBeforeCursor() {
+        if (keyboard?.mode != KeyboardView.Mode.ALPHA || !composer.isEmpty) return
+        val ic = editTarget() ?: return
+        val word = EnglishWords.currentWord(ic.getTextBeforeCursor(MAX_ENGLISH_WORD, 0) ?: "")
+        if (word.isNotEmpty() && !EnglishWords.continuesWord(ic.getTextAfterCursor(1, 0) ?: "")) learnEnglishWord(word)
     }
 
     /** 届いてまもない認証コードがあれば、入力中でないときに候補バーに出す */
@@ -1544,6 +1574,7 @@ class JpInputMethodService : InputMethodService() {
         ic.endBatchEdit()
         if (typed.isNotEmpty()) trackDelete(typed.length)
         trackCommit(text)
+        learnEnglishWord(word)
     }
 
     /** Shift で打ち始めた英字の途中に出している英単語の予測（先頭は打ったままの語） */
@@ -1558,12 +1589,12 @@ class JpInputMethodService : InputMethodService() {
 
     /** 打っている英語の語と、その続きの英単語の予測。予測を出さない設定・欄なら空 */
     private fun latinPredictions(): List<String> {
-        val words = englishWords ?: return emptyList()
         val f = field
         if (!prefs.englishPrediction || f == null || f.isSecret) return emptyList()
         val word = latinWord()
         if (word.isEmpty() || word.any { !it.isLetter() && it != '\'' }) return emptyList()
-        return listOf(word) + words.complete(word, ENGLISH_SUGGESTIONS)
+        if (englishWords == null) return emptyList()
+        return listOf(word) + completeEnglish(word)
     }
 
     /**
@@ -1572,6 +1603,7 @@ class JpInputMethodService : InputMethodService() {
      */
     private fun pickLatinWord(word: String) {
         val typed = latinWord()
+        learnEnglishWord(word)
         repeat(typed.length) { composer.backspace() }
         composer.typeLiteral(word)
         latinRun.end()

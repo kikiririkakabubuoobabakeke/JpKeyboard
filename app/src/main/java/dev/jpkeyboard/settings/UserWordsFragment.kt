@@ -58,31 +58,7 @@ class UserWordsFragment : Fragment() {
             refresh()
         }
         // 1つずつの登録は、右下の「＋」ボタンから
-        val add = TextView(ctx).apply {
-            text = "+"
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 26f)
-            setTextColor(SettingsUi.colorOnSurface(ctx))
-            gravity = Gravity.CENTER
-            includeFontPadding = false
-            contentDescription = "単語を登録"
-            background = android.graphics.drawable.RippleDrawable(
-                android.content.res.ColorStateList.valueOf(SettingsUi.colorOutlineVariant(ctx)),
-                android.graphics.drawable.GradientDrawable().apply {
-                    setColor(SettingsUi.colorSurface(ctx))
-                    setStroke(SettingsUi.hairline(ctx), SettingsUi.colorOutline(ctx))
-                },
-                null,
-            )
-            setOnClickListener { showWordDialog(ctx, null) }
-        }
-        return android.widget.FrameLayout(ctx).apply {
-            addView(page, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            val size = SettingsUi.dp(ctx, 56f)
-            val margin = SettingsUi.dp(ctx, 20f)
-            addView(add, android.widget.FrameLayout.LayoutParams(size, size, Gravity.BOTTOM or Gravity.END).apply {
-                setMargins(margin, margin, margin, margin)
-            })
-        }
+        return SettingsUi.withAddButton(ctx, page, "単語を登録") { showWordDialog(ctx, null) }
     }
 
     /** 登録した語の一覧を作り直す */

@@ -279,6 +279,8 @@ class SettingsFragment : Fragment() {
             SettingsUi.card(ctx) {
                 addView(SettingsUi.switchRow(ctx, title = "英単語の予測", checked = prefs.englishPrediction) { prefs.englishPrediction = it }.root)
                 addView(SettingsUi.divider(ctx))
+                addView(SettingsUi.actionRow(ctx, title = "英単語の登録", showChevron = true) { openFragment(EnglishWordsFragment(), "英単語の登録") }.root)
+                addView(SettingsUi.divider(ctx))
                 addView(SettingsUi.switchRow(ctx, title = "文頭を自動で大文字", checked = prefs.autoCaps) { prefs.autoCaps = it }.root)
                 addView(SettingsUi.divider(ctx))
                 addView(SettingsUi.switchRow(ctx, title = "数字を全角", checked = prefs.fullWidthDigits) { prefs.fullWidthDigits = it }.root)
