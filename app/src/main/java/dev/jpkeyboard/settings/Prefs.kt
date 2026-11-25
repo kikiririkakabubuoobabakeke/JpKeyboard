@@ -467,6 +467,14 @@ class Prefs(context: Context) {
         }.getOrDefault(emptyMap())
         set(v) = sp.edit().putString(ENGLISH_LEARNED, org.json.JSONObject(v).toString()).apply()
 
+    /** 覚えた英単語を忘れる（大文字・小文字は区別しない）。忘れたら true */
+    fun forgetEnglish(word: String): Boolean {
+        val now = englishLearned
+        val key = now.keys.firstOrNull { it.equals(word, ignoreCase = true) } ?: return false
+        englishLearned = now - key
+        return true
+    }
+
     /** 英単語を1回使ったことを覚える。多くなったら、回数の少ないものから忘れる */
     fun learnEnglish(word: String) {
         if (!dev.jpkeyboard.input.UserEnglishWords.learnable(word)) return

@@ -285,6 +285,7 @@ class JpInputMethodService : InputMethodService() {
             this, onCandidate = ::selectCandidate, onSuggestion = ::commitSuggestion, onCharForm = ::commitCharForm,
             onToolbar = ::onToolbar, onExpand = { setExpanded(!expanded) }, onCode = ::onOneTimeCode,
             onPinned = ::commitPinned,
+            onForget = ::forgetEnglishCandidate,
         )
         val kb = KeyboardView(this, ::onKey).apply { canMoveCursor = ::canMoveCursor }
         val panel = CandidatePanel(this, onCandidate = ::selectCandidate).apply { visibility = View.GONE }
@@ -1532,6 +1533,17 @@ class JpInputMethodService : InputMethodService() {
         englishWords?.complete(prefix, ENGLISH_SUGGESTIONS + 4).orEmpty(),
         ENGLISH_SUGGESTIONS,
     )
+
+    /**
+     * 候補の長押し：覚えた英単語なら忘れて、予測を出し直す。それ以外（辞書の語・変換の候補）は何もしない
+     */
+    private fun forgetEnglishCandidate(word: String): Boolean {
+        val english = keyboard?.mode == KeyboardView.Mode.ALPHA || word in latinCandidates
+        if (!english || !prefs.forgetEnglish(word)) return false
+        Toast.makeText(this, "「$word」を忘れました", Toast.LENGTH_SHORT).show()
+        if (latinRun.active && !composer.isEmpty) refreshComposing() else updateEnglishSuggestions()
+        return true
+    }
 
     /** 英単語を使ったことを覚える。覚える設定でないとき・パスワード欄など学習しない欄では覚えない */
     private fun learnEnglishWord(word: String) {

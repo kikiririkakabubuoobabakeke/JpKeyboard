@@ -35,6 +35,8 @@ class CandidateBar(
     private val onCode: (use: Boolean) -> Unit = {},
     /** 登録した語（先頭に出す）を押したとき。入力中の文字全体をこの語で確定する */
     private val onPinned: (String) -> Unit = {},
+    /** 候補を長押ししたとき。消せた（覚えた英単語だった）なら true */
+    private val onForget: (String) -> Boolean = { false },
 ) : LinearLayout(context) {
     // 候補バーまわりの色（設定でキーボードと分けられる）
     private val theme = KeyboardTheme.current(context).bar
@@ -369,6 +371,11 @@ class CandidateBar(
             cell.text = c
             setCellSelected(cell, !next.english && i == next.selected)
             cell.setOnClickListener { if (next.english) onSuggestion(c) else onCandidate(c) }
+            cell.setOnLongClickListener {
+                if (!onForget(c)) return@setOnLongClickListener false
+                it.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                true
+            }
             list.addView(cell)
             candidateViews += cell
         }
