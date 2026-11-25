@@ -118,7 +118,7 @@ class ToolbarFragment : Fragment() {
             }
             handles.trailingContainer.addView(sw)
             SettingsUi.shrinkSwitch(sw)
-            sw.addOnLayoutChangeListener { v, l, _, r, _, _, _, _, _ -> v.pivotX = (r - l).toFloat() }
+            SettingsUi.centerSwitchOn(sw, handles.titleView)
             SettingsUi.fitSwitchRow(ctx, handles.root, hasSummary = false)
             val box = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL

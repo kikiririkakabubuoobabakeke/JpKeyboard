@@ -251,8 +251,7 @@ internal object SettingsUi {
         }
         handles.trailingContainer.addView(sw)
         shrinkSwitch(sw)
-        // 縮めた分だけ右に寄せて、ほかの行の右端（›）とそろえる
-        sw.addOnLayoutChangeListener { v, l, _, r, _, _, _, _, _ -> v.pivotX = (r - l).toFloat() }
+        centerSwitchOn(sw, if (summary == null) handles.titleView else null)
         fitSwitchRow(ctx, handles.root, summary != null)
         return SwitchRowHandles(handles.root, sw, handles.summaryView)
     }
@@ -270,6 +269,31 @@ internal object SettingsUi {
     }
 
     private const val SWITCH_SCALE = 0.8f
+
+    /**
+     * スイッチを、縮めた分だけ右に寄せ（ほかの行の右端の › とそろえる）、縦は文字の真ん中に合わせる。
+     * フォントの上下の余白で文字の見た目の真ん中が行の真ん中からずれるので、名前だけの行は名前の文字の形の真ん中に合わせる
+     */
+    fun centerSwitchOn(sw: View, title: TextView?) {
+        sw.addOnLayoutChangeListener { v, l, t, r, b, _, _, _, _ ->
+            v.pivotX = (r - l).toFloat()
+            val tv = title ?: return@addOnLayoutChangeListener
+            v.post {
+                val a = IntArray(2); val c = IntArray(2)
+                tv.getLocationInWindow(a); v.getLocationInWindow(c)
+                val bounds = android.graphics.Rect()
+                val text = tv.text.toString().ifEmpty { "あ" }
+                tv.paint.getTextBounds(text, 0, text.length, bounds)
+                val glyphCenter = a[1] + tv.baseline + bounds.exactCenterY()
+                // スイッチの絵（つまみの溝）は、スイッチの枠の真ん中に描かれるとは限らないので、溝の実際の真ん中に合わせる
+                val track = (v as? com.google.android.material.materialswitch.MaterialSwitch)?.trackDrawable?.bounds
+                val trackCenter = if (track != null && !track.isEmpty) track.exactCenterY() else (b - t) / 2f
+                val top = c[1] - v.translationY
+                val visual = top + v.pivotY + (trackCenter - v.pivotY) * v.scaleY
+                v.translationY = glyphCenter - visual
+            }
+        }
+    }
 
     fun fitSwitchRow(ctx: Context, row: View, hasSummary: Boolean) {
         val v = if (hasSummary) dp(ctx, 11f) else dp(ctx, 2f)
