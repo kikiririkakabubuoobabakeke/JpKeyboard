@@ -114,8 +114,12 @@ class ToolbarFragment : Fragment() {
             val ctx = parent.context
             // 名前とアイコンは onBindViewHolder で入れる
             val handles = SettingsUi.actionRow(ctx, title = "", iconRes = selectable.first().icon)
-            val sw = MaterialSwitch(ctx)
+            val sw = MaterialSwitch(ctx).apply {
+            }
             handles.trailingContainer.addView(sw)
+            SettingsUi.shrinkSwitch(sw)
+            sw.addOnLayoutChangeListener { v, l, _, r, _, _, _, _, _ -> v.pivotX = (r - l).toFloat() }
+            SettingsUi.fitSwitchRow(ctx, handles.root, hasSummary = false)
             val box = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
                 background = SettingsUi.rippleDrawable(ctx)

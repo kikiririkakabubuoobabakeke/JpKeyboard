@@ -160,6 +160,8 @@ class ExcludedAppsFragment : Fragment() {
                 addView(icon)
                 addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 addView(sw)
+                SettingsUi.shrinkSwitch(sw)
+                sw.addOnLayoutChangeListener { v, l, _, r, _, _, _, _, _ -> v.pivotX = (r - l).toFloat() }
             }
             val line = SettingsUi.divider(ctx)
             val box = LinearLayout(ctx).apply {

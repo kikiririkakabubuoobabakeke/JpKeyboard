@@ -250,7 +250,30 @@ internal object SettingsUi {
             onChanged(next)
         }
         handles.trailingContainer.addView(sw)
+        shrinkSwitch(sw)
+        // 縮めた分だけ右に寄せて、ほかの行の右端（›）とそろえる
+        sw.addOnLayoutChangeListener { v, l, _, r, _, _, _, _, _ -> v.pivotX = (r - l).toFloat() }
+        fitSwitchRow(ctx, handles.root, summary != null)
         return SwitchRowHandles(handles.root, sw, handles.summaryView)
+    }
+
+    /**
+     * スイッチのある行の上下の余白。スイッチは押しやすいよう 48dp の高さを取るので、ふつうの余白（上下 14dp）のままだと
+     * スイッチのない行より背が高くなる。その分だけ余白を減らして、行の高さをほかの行とそろえる
+     * （名前だけの行はおよそ 21dp の文字＋28dp、補足のある行はおよそ 40dp の文字＋28dp）
+     */
+    /** スイッチを少し小さく見せる（押せる範囲は行全体なので、見た目だけ縮める） */
+    fun shrinkSwitch(sw: View) {
+        sw.scaleX = SWITCH_SCALE
+        sw.scaleY = SWITCH_SCALE
+        sw.pivotX = 0f
+    }
+
+    private const val SWITCH_SCALE = 0.8f
+
+    fun fitSwitchRow(ctx: Context, row: View, hasSummary: Boolean) {
+        val v = if (hasSummary) dp(ctx, 11f) else dp(ctx, 2f)
+        row.setPadding(row.paddingLeft, v, row.paddingRight, v)
     }
 
     /** スライダー付きの行（現在値のバッジ表示付き） */

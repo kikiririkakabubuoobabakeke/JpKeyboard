@@ -352,12 +352,13 @@ class SettingsFragment : Fragment() {
 
     /** 単語：登録した単語と、英単語の予測と登録 */
     private fun buildWordsPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
+        addView(SettingsUi.sectionHeader(ctx, "日本語"))
         addView(
             SettingsUi.card(ctx) {
                 addView(SettingsUi.actionRow(ctx, title = "単語の登録", showChevron = true) { openFragment(UserWordsFragment(), "単語の登録") }.root)
             },
         )
-        addView(SettingsUi.sectionHeader(ctx, "英単語"))
+        addView(SettingsUi.sectionHeader(ctx, "英語"))
         addView(
             SettingsUi.card(ctx) {
                 addView(SettingsUi.switchRow(ctx, title = "英単語の予測", checked = prefs.englishPrediction) { prefs.englishPrediction = it }.root)
