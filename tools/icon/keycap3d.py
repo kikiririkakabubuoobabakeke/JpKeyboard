@@ -15,6 +15,9 @@ BASE_W, BASE_D, BASE_R = 2.56, 1.26, 0.24  # 底（少し広い）
 HEIGHT = 0.34                               # 高さ
 
 # ---- カメラ ----
+# FLIP=1 なら、同じ角度で向きを反対にした絵（上の面が右下を向き、上と左に厚みが見える）。
+# 投影した形を中心で点対称に返し、文字は上の面の上で 180 度回して置く（返したあとで正立する）
+FLIP = os.environ.get("FLIP") == "1"
 AZ = math.radians(float(os.environ.get("AZ", 0)))    # 正面から右へ回る角度
 EL = math.radians(float(os.environ.get("EL", 78)))    # 見下ろす角度
 DIST = float(os.environ.get("DIST", 6.0))             # 遠いほど透視がゆるい
@@ -38,6 +41,8 @@ up = v_cross(right, fwd)
 def project(p):
     d = v_sub(p, cam)
     x, y, z = v_dot(d, right), v_dot(d, up), v_dot(d, fwd)
+    if FLIP:
+        return (-x / z, y / z)
     return (x / z, -y / z)          # 画面：x 右、y 下
 
 def rounded_rect(w, d, r, z, per_corner=48, per_edge=24):
@@ -119,7 +124,7 @@ for ch in TEXT:
     for c in font.contours(g):
         poly = [(x0 + x * k, y * k - CAP / 2) for x, y in flatten(c)]
         # 文字の上は奥（+y）。上の面の高さに置いて投影する
-        text_polys.append([project((u, v, HEIGHT)) for u, v in poly])
+        text_polys.append([project((-u, -v, HEIGHT) if FLIP else (u, v, HEIGHT)) for u, v in poly])
     x0 += font.advance(g) * k
 
 # ---- 画面に合わせる ----
