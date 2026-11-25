@@ -1551,8 +1551,7 @@ class JpInputMethodService : InputMethodService() {
         }
         val dialogContext = android.view.ContextThemeWrapper(createConfigurationContext(config), android.R.style.Theme_DeviceDefault_DayNight)
         val dialog = android.app.AlertDialog.Builder(dialogContext)
-            .setTitle("「$word」を消しますか")
-            .setMessage("覚えた英単語から消します。")
+            .setTitle("「$word」を消しますか？")
             .setPositiveButton("消す") { _, _ ->
                 if (!prefs.forgetEnglish(word)) return@setPositiveButton
                 if (latinRun.active && !composer.isEmpty) refreshComposing() else updateEnglishSuggestions()
