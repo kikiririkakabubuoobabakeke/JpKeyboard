@@ -10,7 +10,7 @@
     <color name="key_enter">#FF2F6FE0</color>
     <color name="key_enter_text">#FFFFFFFF</color>
     <color name="balloon_selected">#FFC9DBFF</color>
-    <color name="launcher_bg">#FF2F6FE0</color>
+    <color name="launcher_bg">#FFF2F2F2</color>
     <!-- スペースで選択中の候補の背景 -->
     <color name="candidate_selected_bg">#FFC9DBFF</color>
     <!-- デフォルト（モノトーン）。紙のような白に近い地。文字キーは地と同じ色で、キーの境目は線だけで示す。機能キーはわずかに暗く。
