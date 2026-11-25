@@ -1,9 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  サブタイプ（言語ごとの種類）は置かない。置くと、入力方法の一覧にサブタイプ名とキーボード名が2行で出る
+  （どちらも LiConve になる）。日本語と英字は、キーボードの中で切り替える
+-->
 <input-method xmlns:android="http://schemas.android.com/apk/res/android"
     android:settingsActivity="dev.jpkeyboard.settings.SettingsActivity"
-    android:supportsSwitchingToNextInputMethod="true">
-    <subtype
-        android:imeSubtypeLocale="ja_JP"
-        android:imeSubtypeMode="keyboard"
-        android:label="@string/ime_name" />
-</input-method>
+    android:supportsSwitchingToNextInputMethod="true" />

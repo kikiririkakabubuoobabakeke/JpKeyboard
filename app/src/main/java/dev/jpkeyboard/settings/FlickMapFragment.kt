@@ -31,7 +31,7 @@ import dev.jpkeyboard.keyboard.KeyboardView
 
 /**
  * キーボードの割り当て：フリックの割り当てとキーの並びを、US 配列のキーボード図の上で直す画面。
- * - 「キーを入れ替える」を押してから2つのキーを順に押すと、その2つのキーが入れ替わる（フリックの割り当ても文字といっしょに動く）
+ * - キーを長押しして別のキーの上で指を離すと、その2つのキーが入れ替わる（フリックの割り当ても文字といっしょに動く）
  * - キーボードの任意のキーをタップすると、上下左右の十字エディタが開いてその場で割り当てを変えられる
  * - 「かな表示 / 英字表示」を切り替えて、全角（「」・！・？・〜）と半角（[]・!・?・~）の出力の違いも確認できる
  * - テキスト一括編集や初期値（US配列準拠）へのリセットも備える
@@ -46,10 +46,10 @@ class FlickMapFragment : Fragment() {
     /** キーの入れ替え（もとの位置の文字 → そこに置く文字） */
     private var keyMap: Map<Char, Char> = emptyMap()
 
-    /** 入れ替えの途中。null でなければ、次に押したキーとこの位置を入れ替える（位置はもとの文字で表す） */
-    private var swapFrom: Char? = null
-    private var swapping = false
-    private var swapRow: SettingsUi.RowHandles? = null
+    /** 長押しで持ち上げているキーの位置（もとの文字）と、いま指の下にある位置 */
+    private var dragFrom: Char? = null
+    private var dragOver: Char? = null
+
 
     private var boardView: InteractiveBoardView? = null
     private var keyTitleView: TextView? = null
@@ -93,20 +93,10 @@ class FlickMapFragment : Fragment() {
             // アクションボタン群（テキスト一括編集 / US配列初期値に戻す）
             addView(
                 SettingsUi.card(ctx) {
-                    val row = SettingsUi.actionRow(ctx, title = "キーを入れ替える", summary = swapSummary()) {
-                        swapping = !swapping
-                        swapFrom = null
-                        refreshAll()
-                    }
-                    swapRow = row
-                    addView(row.root)
-                    addView(SettingsUi.divider(ctx))
                     addView(
                         SettingsUi.actionRow(ctx, title = "キーの並びを初期値に戻す") {
                             keyMap = emptyMap()
                             prefs.keyMap = keyMap
-                            swapping = false
-                            swapFrom = null
                             refreshAll()
                         }.root,
                     )
@@ -280,12 +270,6 @@ class FlickMapFragment : Fragment() {
         }
     }
 
-    private fun swapSummary(): String = when {
-        !swapping -> if (keyMap.isEmpty()) "入れ替えていません" else "${keyMap.size / 2} 組を入れ替えています"
-        swapFrom == null -> "入れ替える1つ目のキーを押してください"
-        else -> "「${keyMap[swapFrom] ?: swapFrom}」と入れ替えるキーを押してください"
-    }
-
     /** 位置 a と位置 b（どちらももとの文字）に置く文字を入れ替える */
     private fun swapKeys(a: Char, b: Char) {
         if (a == b) return
@@ -301,7 +285,6 @@ class FlickMapFragment : Fragment() {
     private fun refreshAll() {
         val ctx = context ?: return
         boardView?.invalidate()
-        swapRow?.summaryView?.text = swapSummary()
 
         val activeBg = GradientDrawable().apply {
             cornerRadius = 0f
@@ -469,7 +452,7 @@ class FlickMapFragment : Fragment() {
                     val slot = (baseRows[r][ki].action as? KeyAction.Text)?.c
                     if (ch != null) cells += ch to rect
                     if (slot != null) slots += slot to rect
-                    val isSelected = if (swapping) slot != null && slot == swapFrom else ch != null && ch == selectedKey
+                    val isSelected = if (dragFrom != null) slot != null && (slot == dragFrom || slot == dragOver) else ch != null && ch == selectedKey
 
                     // キーは札にせず平らに塗り、境目は線で示す（キーボードと同じ見た目）
                     fill.color = when {
@@ -514,33 +497,81 @@ class FlickMapFragment : Fragment() {
                     x += kw
                 }
             }
+            drawDragged(canvas)
+        }
+
+        /** 長押しで持ち上げたキーの位置（もとの文字）と、いま指の下にある位置 */
+        private var downX = 0f
+        private var downY = 0f
+        private var dragX = 0f
+        private var dragY = 0f
+        private val longPress = Runnable {
+            val slot = slots.firstOrNull { it.second.contains(downX, downY) }?.first ?: return@Runnable
+            dragFrom = slot
+            dragOver = slot
+            parent?.requestDisallowInterceptTouchEvent(true)
+            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            invalidate()
+        }
+
+        private fun drawDragged(canvas: Canvas) {
+            // 持ち上げているキーの文字を指の上に出す
+            val from = dragFrom ?: return
+            val ch = keyMap[from] ?: from
+            val theme = KeyboardTheme.load(context, prefs)
+            val r = 22 * d
+            fill.color = theme.balloon
+            canvas.drawRect(dragX - r, dragY - r * 2.4f, dragX + r, dragY - r * 0.4f, fill)
+            stroke.color = theme.strongLine
+            stroke.strokeWidth = theme.lineWidth(context)
+            canvas.drawRect(dragX - r, dragY - r * 2.4f, dragX + r, dragY - r * 0.4f, stroke)
+            text.color = theme.text
+            text.textSize = r * 1.1f
+            canvas.drawText(ch.toString(), dragX, dragY - r * 1.4f - (text.ascent() + text.descent()) / 2, text)
         }
 
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(event: MotionEvent): Boolean {
-            if (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_UP) {
-                if (swapping) {
-                    val slot = slots.firstOrNull { it.second.contains(event.x, event.y) }?.first
-                    if (slot != null && event.actionMasked == MotionEvent.ACTION_UP) {
-                        val from = swapFrom
-                        if (from == null) {
-                            swapFrom = slot
-                        } else {
-                            swapKeys(from, slot)
-                            swapFrom = null
-                        }
-                        refreshAll()
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.x; downY = event.y
+                    dragX = event.x; dragY = event.y
+                    postDelayed(longPress, android.view.ViewConfiguration.getLongPressTimeout().toLong())
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (dragFrom != null) {
+                        dragX = event.x; dragY = event.y
+                        dragOver = slots.firstOrNull { it.second.contains(event.x, event.y) }?.first
+                        invalidate()
+                    } else if (kotlin.math.hypot(event.x - downX, event.y - downY) > 12 * d) {
+                        removeCallbacks(longPress)
                     }
-                    return true
                 }
-                val hit = cells.firstOrNull { it.second.contains(event.x, event.y) }?.first
-                if (hit != null && event.actionMasked == MotionEvent.ACTION_UP) {
-                    selectedKey = hit
-                    refreshAll()
+                MotionEvent.ACTION_UP -> {
+                    removeCallbacks(longPress)
+                    val from = dragFrom
+                    if (from != null) {
+                        val to = slots.firstOrNull { it.second.contains(event.x, event.y) }?.first
+                        if (to != null && to != from) swapKeys(from, to)
+                        dragFrom = null
+                        dragOver = null
+                        refreshAll()
+                    } else {
+                        val hit = cells.firstOrNull { it.second.contains(event.x, event.y) }?.first
+                        if (hit != null) {
+                            selectedKey = hit
+                            refreshAll()
+                        }
+                    }
                 }
-                return true
+                MotionEvent.ACTION_CANCEL -> {
+                    removeCallbacks(longPress)
+                    dragFrom = null
+                    dragOver = null
+                    invalidate()
+                }
             }
-            return super.onTouchEvent(event)
+            return true
         }
 
         private fun keyLabel(k: Key, kana: Boolean): String = when (val a = k.action) {
