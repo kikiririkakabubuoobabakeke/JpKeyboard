@@ -95,6 +95,7 @@ class SettingsFragment : Fragment() {
             PAGE_INPUT -> buildInputPage(ctx)
             PAGE_ENGINE -> buildEnginePage(ctx)
             PAGE_WORDS -> buildWordsPage(ctx)
+            PAGE_CLIPBOARD -> buildClipboardPage(ctx)
             PAGE_KEYS -> buildKeysPage(ctx)
             PAGE_FLICK -> buildFlickPage(ctx)
             PAGE_LOOK -> buildLookPage(ctx)
@@ -170,8 +171,9 @@ class SettingsFragment : Fragment() {
             SettingsUi.card(ctx) {
                 val items = listOf(
                     Triple(PAGE_INPUT, "変換", R.drawable.ic_pref_input),
-                    Triple(PAGE_WORDS, "単語とクリップボード", R.drawable.ic_pref_keyboard),
-                    Triple(PAGE_KEYS, "キーとフリック", R.drawable.ic_pref_touch),
+                    Triple(PAGE_WORDS, "単語", R.drawable.ic_pref_words),
+                    Triple(PAGE_CLIPBOARD, "クリップボード", R.drawable.ic_paste),
+                    Triple(PAGE_KEYS, "キーとフリック", R.drawable.ic_pref_keyboard),
                     Triple(PAGE_LOOK, "見た目", R.drawable.ic_pref_palette),
                     Triple(PAGE_EXTERNAL, "外部連携", R.drawable.ic_pref_agent),
                     Triple(PAGE_ADVANCED, "その他", R.drawable.ic_pref_tune),
@@ -348,7 +350,7 @@ class SettingsFragment : Fragment() {
         )
     }
 
-    /** 単語とクリップボード：登録した単語、英単語の予測と登録、クリップボードの履歴 */
+    /** 単語：登録した単語と、英単語の予測と登録 */
     private fun buildWordsPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
         addView(
             SettingsUi.card(ctx) {
@@ -363,7 +365,10 @@ class SettingsFragment : Fragment() {
                 addView(SettingsUi.actionRow(ctx, title = "英単語の登録", showChevron = true) { openFragment(EnglishWordsFragment(), "英単語の登録") }.root)
             },
         )
-        addView(SettingsUi.sectionHeader(ctx, "クリップボード"))
+    }
+
+    /** クリップボード：履歴を残すかと、初期化 */
+    private fun buildClipboardPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
         addView(
             SettingsUi.card(ctx) {
                 addView(
@@ -1058,6 +1063,7 @@ class SettingsFragment : Fragment() {
         const val PAGE_ADVANCED = "advanced"
         const val PAGE_ENGINE = "engine"
         const val PAGE_WORDS = "words"
+        const val PAGE_CLIPBOARD = "clipboard"
         const val PAGE_FLICK = "flick"
         const val PAGE_FONTS = "fonts"
         const val PAGE_SIZES = "sizes"
