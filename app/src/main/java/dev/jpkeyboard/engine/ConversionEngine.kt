@@ -12,6 +12,7 @@ import dev.jpkeyboard.tagger.TaggerTags
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -34,7 +35,87 @@ class ConversionEngine(private val context: Context) {
         val reranked: Boolean,
         /** [request] の clauseOf に対する、ライブ変換の最初の文節。切れ目がなければ null */
         val clause: Clause? = null,
+        /**
+         * 打っている途中のすき間に、読みの先頭から確かめ直した途中の結果なら true（[request] の chunked）。
+         * reading は確かめ直した先頭の部分だけで、candidates はその部分の表記1つ
+         */
+        val partial: Boolean = false,
     )
+
+    /**
+     * 打っている途中の確かめ直しの進み具合（推論のスレッドだけで触る）。
+     * 読みの先頭から文節ごとに確かめ直した表記を、つながった区間（start から end まで）の並びで持つ
+     */
+    private class Chunks(val left: String) {
+        val starts = ArrayList<Int>()
+        val ends = ArrayList<Int>()
+        val surfaces = ArrayList<String>()
+        /** 次に確かめ直す位置 */
+        var pos = 0
+        /** 先頭から何周したか */
+        var rounds = 0
+
+        /** 先頭からつながっている区間の終わり */
+        fun coveredEnd(): Int {
+            var e = 0
+            for (i in starts.indices) {
+                if (starts[i] != e) break
+                e = ends[i]
+            }
+            return e
+        }
+
+        /** 先頭から pos までの表記（pos が区間の切れ目に当たらなければ null） */
+        fun surfaceUpTo(pos: Int): String? {
+            if (pos == 0) return ""
+            val b = StringBuilder()
+            var e = 0
+            for (i in starts.indices) {
+                if (starts[i] != e) return null
+                b.append(surfaces[i])
+                e = ends[i]
+                if (e == pos) return b.toString()
+                if (e > pos) return null
+            }
+            return null
+        }
+
+        /** [start, end) を表記 surface で置き換える。後ろの区間は、end でつながるものだけ残す */
+        fun put(start: Int, end: Int, surface: String) {
+            val keepBefore = starts.indices.filter { ends[it] <= start }
+            val keepAfter = starts.indices.filter { starts[it] >= end }.sortedBy { starts[it] }
+            val ns = ArrayList<Int>()
+            val ne = ArrayList<Int>()
+            val nv = ArrayList<String>()
+            for (i in keepBefore) { ns += starts[i]; ne += ends[i]; nv += surfaces[i] }
+            ns += start; ne += end; nv += surface
+            var e = end
+            for (i in keepAfter) {
+                if (starts[i] != e) break
+                ns += starts[i]; ne += ends[i]; nv += surfaces[i]
+                e = ends[i]
+            }
+            starts.clear(); starts.addAll(ns)
+            ends.clear(); ends.addAll(ne)
+            surfaces.clear(); surfaces.addAll(nv)
+        }
+
+        /** 読みが短くなったときに、limit を越える区間を捨てる */
+        fun trim(limit: Int) {
+            val keep = starts.indices.filter { ends[it] <= limit }
+            val ns = keep.map { starts[it] }
+            val ne = keep.map { ends[it] }
+            val nv = keep.map { surfaces[it] }
+            starts.clear(); starts.addAll(ns)
+            ends.clear(); ends.addAll(ne)
+            surfaces.clear(); surfaces.addAll(nv)
+            if (pos > limit) pos = 0
+        }
+    }
+
+    /** 打っている途中の確かめ直しの進み具合と、そのときの読み（推論のスレッドだけで触る） */
+    private var chunks: Chunks? = null
+    private var chunksReading: String = String()
 
     /**
      * ライブ変換の最初の文節：文節の切れ目までの読みと、その読みを辞書だけで変換した候補。
@@ -201,6 +282,12 @@ class ConversionEngine(private val context: Context) {
          * このときは、モデルで下書きを書かずに辞書の候補を下書きにする（[DRAFT_FROM_DICTIONARY] を参照）
          */
         draftForVerifierOnly: Boolean = false,
+        /**
+         * 打っている途中（ライブ変換）。読みが長いときは、打鍵のすき間に、打っている位置から [CHUNK_DISTANCE] 文字より
+         * 離れた部分を、先頭から文節ごとに確かめ直す（途中の結果は [Result.partial]）。端まで来たら先頭からもう一度。
+         * 文全体の確かめ直しは、指が止まるのを待ってから行う
+         */
+        chunked: Boolean = false,
         onResult: (Result) -> Unit,
     ) {
         val key = RequestKey(
@@ -265,13 +352,20 @@ class ConversionEngine(private val context: Context) {
             val draftClause = if (cfg.verifier == null) liveClause(dict, clauseOf, reading, cands) else null
             deliver(id, Result(reading, cands, reranked = false, clause = draftClause), onResult, if (cfg.verifier == null) key else null)
 
-            val wait = if (immediate) 0L else rerankDelayMs - (SystemClock.elapsedRealtime() - requestedAt)
             val verifierModel = cfg.verifier ?: return@execute
             // 下書きが0件でも確かめ直す（1文字の助詞などは xsmall が終端を出さず、候補が出ないことがある）
             val scorer = handles[verifierModel] ?: return@execute
             val rewriter = handles[cfg.rewriter] ?: scorer
+            // 読みが長いときは、打鍵のすき間に遠い部分から確かめ直し、文全体の確かめ直しは指が止まるのを待つ
+            val useChunks = chunked && !immediate && reading.length > CHUNK_DISTANCE + MIN_CHUNK && dict != 0L
+            val fullStarted = AtomicBoolean(false)
+            val chunkJob = ChunkJob(id, fullStarted, rewriter, scorer, dict, reading, leftContext, topic, style, preference, systemDict, onResult)
+            if (useChunks) worker.execute { runChunk(chunkJob) }
+            val delay = if (useChunks) maxOf(rerankDelayMs, FULL_VERIFY_PAUSE_MS) else rerankDelayMs
+            val wait = if (immediate) 0L else delay - (SystemClock.elapsedRealtime() - requestedAt)
             worker.schedule({
                 if (latest.get() != id) return@schedule
+                fullStarted.set(true)
                 val t1 = SystemClock.elapsedRealtime()
                 val refinedScores = FloatArray(MAX_CANDIDATES)
                 // 確かめ直しに渡せる数には限りがあるので、辞書の候補は上位だけ、モデルの下書きの1位のすぐ後ろに入れる
@@ -464,6 +558,78 @@ class ConversionEngine(private val context: Context) {
         )
     }
 
+    /** 打鍵のすき間の確かめ直しに要るもの（1回の [request] ごと） */
+    private class ChunkJob(
+        val id: Long, val fullStarted: AtomicBoolean, val rewriter: Long, val scorer: Long, val dict: Long,
+        val reading: String, val left: String, val topic: String, val style: String, val preference: String,
+        val systemDict: Boolean, val onResult: (Result) -> Unit,
+    )
+
+    /**
+     * 打鍵のすき間の確かめ直しを1文節ぶん進める。打っている位置から [CHUNK_DISTANCE] 文字より離れた部分だけを、
+     * 先頭から順に、前の部分の確かめ直した表記を左の文脈にして確かめ直す。端まで来たら先頭に戻ってもう一周する
+     * （後ろの読みが増えた分、右の文脈が変わるので）。新しい打鍵・文全体の確かめ直しが始まったら止まる
+     */
+    private fun runChunk(job: ChunkJob) {
+        if (latest.get() != job.id || job.fullStarted.get()) return
+        val reading = job.reading
+        val limit = reading.length - CHUNK_DISTANCE
+        if (limit < MIN_CHUNK) return
+        // 左の文脈が変わった、または読みの前のほうが変わったら、はじめから
+        var st = chunks
+        if (st == null || st.left != job.left || !reading.startsWith(chunksReading.take(st.coveredEnd()))) {
+            st = Chunks(job.left)
+        }
+        st.trim(limit)
+        chunks = st
+        chunksReading = reading
+        if (st.pos >= limit) {
+            st.pos = 0
+            st.rounds++
+        }
+        if (st.rounds >= MAX_CHUNK_ROUNDS) return
+        val start = st.pos
+        // 文節の終わり（辞書の切れ目）。短すぎれば次の切れ目までつなげる。limit を越えるなら、この周はここまで
+        var end = start
+        while (end - start < MIN_CHUNK) {
+            val rest = reading.substring(end)
+            val cut = NativeConverter.dictFirstClauseEnd(job.dict, rest)
+            val next = if (cut in 1 until rest.length) end + cut else reading.length
+            if (next > limit) break
+            end = next
+        }
+        if (end <= start) {
+            st.pos = limit
+            worker.execute { runChunk(job) }
+            return
+        }
+        val before = st.surfaceUpTo(start)
+        if (before == null) {
+            st.pos = 0
+            return
+        }
+        val piece = reading.substring(start, end)
+        val right = reading.substring(end, minOf(reading.length, end + CHUNK_RIGHT_CONTEXT))
+        val t0 = SystemClock.elapsedRealtime()
+        val drafts = NativeConverter.dictConvert(job.dict, piece, DICTIONARY_CANDIDATES, null)?.toList().orEmpty()
+        val scores = FloatArray(MAX_CANDIDATES)
+        val refined = NativeConverter.refine(
+            job.rewriter, job.scorer, "", job.left + before, right, piece, job.topic, job.style, job.preference,
+            drafts.ifEmpty { listOf(piece) }.toTypedArray(), (piece.length * 2 + 8).coerceAtMost(64), 0,
+            job.dict, if (job.systemDict) DICTIONARY_WEIGHT else 0f, USER_WORD_BONUS, scores,
+        )
+        if (latest.get() != job.id || job.fullStarted.get()) return
+        val surface = refined?.firstOrNull()?.let { TrailingMarks.strip(it, piece) } ?: return
+        st.put(start, end, surface)
+        st.pos = end
+        val covered = st.coveredEnd()
+        Log.d(TAG, "chunk ${SystemClock.elapsedRealtime() - t0}ms at=$start..$end covered=$covered len=${reading.length} round=${st.rounds}")
+        st.surfaceUpTo(covered)?.let { shown ->
+            deliver(job.id, Result(reading.substring(0, covered), listOf(shown), reranked = true, partial = true), job.onResult)
+        }
+        worker.execute { runChunk(job) }
+    }
+
     /** 辞書の候補のうち、辞書の1位から点数が離れすぎていないもの（文字の区切りを誤った崩れた候補を除く） */
     private fun dictListed(all: List<String>, scores: FloatArray): List<String> =
         all.filterIndexed { i, _ -> scores[i] >= scores[0] - DICTIONARY_LISTED_MARGIN }
@@ -567,6 +733,16 @@ class ConversionEngine(private val context: Context) {
         const val GPU_LAYERS = 99
         /** 確かめ直しに足す、辞書だけで変換した候補の数 */
         private const val DICTIONARY_CANDIDATES = 3
+        /** 打っている途中の確かめ直しは、打っている位置からこの文字数より前の部分だけ */
+        const val CHUNK_DISTANCE = 8
+        /** 打っている途中の確かめ直しの、1回の最小の長さ（これより短い文節は次とつなげる） */
+        private const val MIN_CHUNK = 3
+        /** 打っている途中の確かめ直しで、右の文脈として見せる後ろの読みの長さ */
+        private const val CHUNK_RIGHT_CONTEXT = 12
+        /** 先頭から確かめ直す周の上限（同じ打鍵のすき間で、何度も同じ所を確かめ直さない） */
+        private const val MAX_CHUNK_ROUNDS = 3
+        /** 打っている途中の確かめ直しを使うとき、文全体を確かめ直すまでに待つ時間 */
+        private const val FULL_VERIFY_PAUSE_MS = 300L
         /** ライブ変換の最初の文節で、辞書のN-bestから下書きに使う数 */
         private const val DICTIONARY_FIRST_CANDIDATES = 12
         /** 辞書優先のとき、補助として足すモデル候補の数 */

@@ -2104,6 +2104,10 @@ class JpInputMethodService : InputMethodService() {
         val keyTypos = if (prefs.typoCorrection) composer.keyTypos(reading.length) else null
         // 変換結果を表示と候補に反映する。held は、待たせておいた結果をあとから反映するとき
         fun deliver(result: ConversionEngine.Result, held: Boolean) {
+            if (result.partial) {
+                applyPartial(result)
+                return
+            }
             if (composer.isEmpty || result.reading != requestReading()) return
             // ライブ表示は、下書きではなく確かめ直した結果だけを使う（途中で2回書き換えない）
             if (live && !result.reranked && hasVerifier) return
@@ -2256,7 +2260,26 @@ class JpInputMethodService : InputMethodService() {
             // ライブ変換は確かめ直した結果だけを表示するので、下書きは確かめ直しのためだけに要る。
             // 変換一覧を開いているときは候補を多く見せたいので、モデルの下書き（枝分かれ多め）を使う
             draftForVerifierOnly = live && hasVerifier && !expanded,
+            // 打っている途中は、打鍵のすき間に遠い部分から確かめ直す（文全体は指が止まってから）
+            chunked = live && hasVerifier && !expanded && lastKeyTyped && !liveManualSelection,
         ) { result -> deliver(result, held = false) }
+    }
+
+    /**
+     * 打鍵のすき間に確かめ直した、読みの先頭の部分の結果を表示に使う。前に出していた変換（文全体の確かめ直しの結果）より
+     * 長い部分を確かめ直せたときだけ置き換え、残りはかなのまま見せる（短い部分で置き換えると、出ていた変換がかなに戻る）
+     */
+    private fun applyPartial(result: ConversionEngine.Result) {
+        if (composer.isEmpty || !prefs.liveConversion || activeRange() != null || liveManualSelection || liveSuspended) return
+        val kana = liveKana()
+        val surface = result.candidates.firstOrNull() ?: return
+        if (!kana.startsWith(result.reading)) return
+        val current = liveProvisionalReading
+        if (liveProvisional != null && kana.startsWith(current) && current.length > result.reading.length) return
+        Log.d(LOG_CONTEXT, "live partial ${result.reading.length}/${kana.length}")
+        liveProvisional = surface
+        liveProvisionalReading = result.reading
+        updateComposingText()
     }
 
     /**
