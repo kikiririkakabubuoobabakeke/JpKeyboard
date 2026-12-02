@@ -1203,6 +1203,7 @@ class JpInputMethodService : InputMethodService() {
             panel.visibility = View.GONE
             candidateBar?.visibility = View.VISIBLE
         }
+        updateBackDisposition()
     }
 
     /**
@@ -1286,6 +1287,7 @@ class JpInputMethodService : InputMethodService() {
         ownField = panel.searchField
         panel.searchField.setEditing(true)
         watchOutside(true)
+        updateBackDisposition()
         clearComposer()
         refreshComposing(updateEditor = false)
         updateEnglishSuggestions()
@@ -1300,6 +1302,14 @@ class JpInputMethodService : InputMethodService() {
      */
     private val backReturns: Boolean
         get() = searchEditing || symbolPanel?.visibility == View.VISIBLE
+
+    /**
+     * 3ボタンのナビゲーションバーの戻るの絵を合わせる。戻るでキーボードを閉じないあいだ（絵文字の一覧・検索）は
+     * ふつうの戻る（←）、それ以外はキーボードを閉じる（∨）
+     */
+    private fun updateBackDisposition() {
+        backDisposition = if (backReturns) BACK_DISPOSITION_WILL_NOT_DISMISS else BACK_DISPOSITION_DEFAULT
+    }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (keyCode == KeyEvent.KEYCODE_BACK && isInputViewShown && backReturns) {
@@ -1344,6 +1354,7 @@ class JpInputMethodService : InputMethodService() {
             panel.visibility = View.GONE
             candidateBar?.visibility = View.VISIBLE
         }
+        updateBackDisposition()
         inputRoot?.requestLayout()
     }
 
