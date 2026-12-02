@@ -13,6 +13,12 @@ object OneTimeCodeStore {
     /** 届いてからこの時間を過ぎたコードは出さない */
     const val LIFETIME_MS = 5 * 60 * 1000L
 
+    /**
+     * 届いた時刻（送られた時刻）からこの時間より古い知らせのコードは拾わない。
+     * 残り続けている通知が更新されたときや、前に届いた SMS を読み直したときに、古いコードを拾わないため
+     */
+    const val MAX_AGE_MS = 3 * 60 * 1000L
+
     data class Code(val code: String, val source: String, val receivedAt: Long, val key: String)
 
     private val main = Handler(Looper.getMainLooper())
@@ -33,15 +39,18 @@ object OneTimeCodeStore {
      * 届いた文を見る。まずルールで取り出してすぐ出し、LFM3 が動いていれば聞き直す。
      * LFM3 の答え（英字まじりのコードも拾える）が返ってきたら、同じ知らせのコードを置き換える
      */
-    fun report(text: String, source: String, key: String) {
+    fun report(text: String, source: String, key: String, sentAt: Long = System.currentTimeMillis()) {
+        // 古い知らせは拾わない（届いた時刻は知らせ・SMS・メールそれぞれの時刻。端末の時計の時刻）
+        val age = System.currentTimeMillis() - sentAt
+        if (age > MAX_AGE_MS) return
         if (!OneTimeCode.hasKeyword(text)) return
-        OneTimeCode.extract(text)?.let { offer(it, source, key) }
+        OneTimeCode.extract(text)?.let { offer(it, source, key, age = age) }
         main.post {
             val ask = refiner ?: return@post
             // キーボードを出すたびに同じ SMS を読み直すので、同じ知らせは 1 度だけ聞く
             if (!asked.add(key)) return@post
             while (asked.size > 100) asked.remove(asked.first())
-            ask(text) { code -> if (code != null) offer(code, source, key, replace = true) }
+            ask(text) { code -> if (code != null) offer(code, source, key, replace = true, age = age) }
         }
     }
 
@@ -49,11 +58,15 @@ object OneTimeCodeStore {
      * 新しいコードを置く。key は同じ知らせを 2 度出さないためのもの（通知のキーや SMS の id）。
      * replace なら、同じ知らせから先に出したコードを置き換える（届いた時刻は変えない）
      */
-    fun offer(code: String, source: String, key: String, replace: Boolean = false) = main.post {
+    fun offer(code: String, source: String, key: String, replace: Boolean = false, age: Long = 0) = main.post {
         // 通知と SMS の両方から同じコードが来ることがあるので、コードの値でも見分ける
         if (key in dismissed || code in dismissed || latest?.code == code) return@post
         val prev = latest
-        latest = if (replace && prev?.key == key) prev.copy(code = code) else Code(code, source, SystemClock.elapsedRealtime(), key)
+        latest = if (replace && prev?.key == key) {
+            prev.copy(code = code)
+        } else {
+            Code(code, source, SystemClock.elapsedRealtime() - age.coerceAtLeast(0), key)
+        }
         listeners.forEach { it() }
     }
 

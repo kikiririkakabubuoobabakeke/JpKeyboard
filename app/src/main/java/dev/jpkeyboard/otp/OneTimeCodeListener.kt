@@ -14,7 +14,13 @@ class OneTimeCodeListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         if (sbn.packageName == packageName || sbn.isOngoing) return
         if (!Prefs(this).oneTimeCode) return
-        OneTimeCodeStore.report(textOf(sbn.notification), sbn.packageName, "n:${sbn.key}:${sbn.postTime}")
+        // 通知の時刻（when）か、会話形式なら最後のメッセージの時刻を、届いた時刻にする（残り続けている通知の更新で古いコードを拾わない）
+        val n = sbn.notification
+        @Suppress("DEPRECATION")
+        val lastMessageAt = n.extras.getParcelableArray(Notification.EXTRA_MESSAGES)?.lastOrNull()
+            ?.let { (it as? android.os.Bundle)?.getLong("time", 0L) }?.takeIf { it > 0 }
+        val sentAt = lastMessageAt ?: n.`when`.takeIf { it > 0 } ?: sbn.postTime
+        OneTimeCodeStore.report(textOf(n), sbn.packageName, "n:${sbn.key}:${sbn.postTime}", sentAt)
     }
 
     private fun textOf(n: Notification): String {

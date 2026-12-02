@@ -251,7 +251,8 @@ class Composer {
         }
         // かなを消したあとに、打ち間違いで残った英字が出てきたら、それもローマ字の途中に戻す
         // （「なんでだrpね」で ね と p を消す → r が途中に戻り、o で「ろ」になる）。
-        // 「ん」「っ」は戻さない（「かんぼ」の ぼ を消したら「かん」のまま）
+        // n 1つで「ん」になったもの（次の字を打ったので「ん」に決まった）も、次の字を消したら n に戻す
+        // （「かんぼ」の ぼ を消したら「かn」。続けて a で「かな」）。「っ」は戻さない
         restoreTentative(lettersOnly = true)
     }
 
@@ -260,7 +261,8 @@ class Composer {
         val backAlts = ArrayList<List<KeyAlt>>()
         while (true) {
             val last = chunks.getOrNull(insertIndex - 1) ?: break
-            if (!last.tentative || (lettersOnly && last.kana != last.romaji)) break
+            val singleN = last.kana == "ん" && last.romaji == "n"
+            if (!last.tentative || (lettersOnly && last.kana != last.romaji && !singleN)) break
             val removed = chunks.removeAt(insertIndex - 1)
             cursor?.let { cursor = it - 1 }
             back.insert(0, removed.romaji)
@@ -316,7 +318,8 @@ class Composer {
         if (p.isNotEmpty()) {
             // 打ちかけの英字は、あとに入れた文字を消したらローマ字の途中に戻せるようにしておく
             // （「k」のあとに間違えて Shift で「A」→ A を消す → k が途中に戻り、a で「か」になる）
-            val letters = p != "n" && p.all { it in 'a'..'z' }
+            // n だけの打ちかけも、あとの字を消したら n に戻せるようにする
+            val letters = p.all { it in 'a'..'z' }
             addChunk(Chunk(finalizePending(p), p, tentative = letters, alts = takeAlts(p.length)))
             pending.clear()
         }

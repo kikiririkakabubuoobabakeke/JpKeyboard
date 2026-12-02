@@ -86,9 +86,14 @@ class ComposerTest {
         assertEquals("った", typedWithBackspace("tta").reading)
     }
 
-    @Test fun deletingKanaDoesNotRestore() {
-        // 確定したかなを消したときは、前の単位をローマ字に戻さない
-        assertEquals("かん", typedWithBackspace("kanbo<").reading)
+    @Test fun deletingKanaRestoresSingleN() {
+        // n 1つで決まった「ん」は、次の字を消すと n に戻る
+        assertEquals("かn", typedWithBackspace("kanbo<").display)
+        assertEquals("かな", typedWithBackspace("kanbo<a").reading)
+        // nn で打った「ん」は戻さない
+        assertEquals("かん", typedWithBackspace("kannbo<").reading)
+        // っ は戻さない
+        assertEquals("かっ", typedWithBackspace("kakko<").reading)
     }
 
     @Test fun fixTypoAfterDeletingKana() {
@@ -169,12 +174,12 @@ class ComposerTest {
         c.type('a')
         assertEquals("さか", c.display)
 
-        // 「ん」になった n は戻さない（「かん」のまま）
+        // n のあとに記号などを打ってから消すと、n は打ちかけに戻る（o で「の」）
         val d = typed("kan")
         d.typeLiteral("B")
         d.backspace()
         d.type('o')
-        assertEquals("かんお", d.display)
+        assertEquals("かの", d.display)
     }
 
     @Test fun insertInMiddle() {

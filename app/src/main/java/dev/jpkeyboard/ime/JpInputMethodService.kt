@@ -397,7 +397,11 @@ class JpInputMethodService : InputMethodService() {
         // 通知が見えないときのために、最近の SMS も見る（見つかれば OneTimeCodeStore から知らせが来る）
         if (prefs.oneTimeCode && SmsCodeReader.hasPermission(this)) {
             Thread({ SmsCodeReader.scan(applicationContext) }, "JpKbd.Sms").start()
+            // キーボードを出している間に届いた SMS も、すぐ読む
+            if (smsObserver == null) smsObserver = SmsCodeReader.watch(this)
         }
+        // 前に出したコードは、出し直したときにも自動で入れる欄なら入れる
+        updateOneTimeCode()
         // Gmail は数字だけの欄（認証コードの欄）でだけ自分から見に行く。ほかの欄ではツールバーのボタンで見る。
         // コードを頼んでから届くまでキーボードを出したまま待つことが多いので、しばらく新着を見続ける
         if (prefs.gmailActive && isNumberOnly(info)) prefs.gmailAccount?.let { GmailImap.watch(it) }
@@ -410,8 +414,18 @@ class JpInputMethodService : InputMethodService() {
             tagger.stop()
         }
         // 新しい入力欄では、欄の種類に合ったモードから始める。
-        // 同じ欄の作り直し（LINE の送信後など）でも、欄が空になっていれば最初のモードに戻す
-        if (!restarting || isFieldEmpty()) {
+        // 同じ欄の作り直し（LINE の送信後など）でも、欄が空になっていれば最初のモードに戻す。
+        // ただし、ホームやアプリの一覧を見て同じ欄に戻ってきたときは、閉じる前のモード（英字など）のまま
+        val returning = awayFrom?.let { a ->
+            val f = field
+            f != null && a.pkg == f.packageName &&
+                (a.fieldId == f.fieldId || (a.kind == f.kind && SystemClock.uptimeMillis() - a.at < RETURN_KEEP_MODE_MS))
+        } == true
+        val keptMode = awayFrom?.mode
+        awayFrom = null
+        if (returning && keptMode != null) {
+            kb.mode = keptMode
+        } else if (!restarting || isFieldEmpty()) {
             kb.mode = if (field?.startsInAlphanumeric == true) KeyboardView.Mode.ALPHA else KeyboardView.Mode.KANA
             kb.shifted = false
             kb.capsLock = false
@@ -489,9 +503,26 @@ class JpInputMethodService : InputMethodService() {
         inputRoot?.requestApplyInsets()
     }
 
+    /** キーボードを閉じたときの欄とモード。ホームやアプリの一覧から同じ欄に戻ったら、このモードのまま始める */
+    private class AwayFrom(val pkg: String, val fieldId: Int, val kind: FieldKind, val mode: KeyboardView.Mode, val at: Long)
+    private var awayFrom: AwayFrom? = null
+
+    /** キーボードが画面から消えた（ホーム・アプリの一覧へ移った、閉じた）。そのときの欄とモードを覚える */
+    override fun onWindowHidden() {
+        super.onWindowHidden()
+        val f = field
+        val kb = keyboard
+        awayFrom = if (f != null && kb != null) AwayFrom(f.packageName, f.fieldId, f.kind, kb.mode, SystemClock.uptimeMillis()) else null
+    }
+
+    /** キーボードを出している間だけ、SMS の受信箱を見る */
+    private var smsObserver: android.database.ContentObserver? = null
+
     override fun onFinishInputView(finishingInput: Boolean) {
         // キーボードを閉じる（閉じられる）ときは、入力中の文字を見えているとおりに確定しておく
         keepComposing("hide")
+        SmsCodeReader.unwatch(this, smsObserver)
+        smsObserver = null
         super.onFinishInputView(finishingInput)
         taggerHandler.removeCallbacks(taggerIdleStop)
         if (!prefs.agentResident) taggerHandler.postDelayed(taggerIdleStop, TAGGER_IDLE_STOP_MS)
@@ -1602,11 +1633,31 @@ class JpInputMethodService : InputMethodService() {
         val bar = candidateBar ?: return
         val code = if (prefs.oneTimeCode) OneTimeCodeStore.current() else null
         bar.setOneTimeCode(code?.code)
+        if (code != null) autoInsertCode(code)
         taggerHandler.removeCallbacks(codeExpiry)
         if (code != null) {
             val left = OneTimeCodeStore.LIFETIME_MS - (SystemClock.elapsedRealtime() - code.receivedAt)
             taggerHandler.postDelayed(codeExpiry, left.coerceAtLeast(0) + 100)
         }
+    }
+
+    /** 自動で入れたコードの知らせ（同じコードを2度入れない） */
+    private var autoInsertedKey: String? = null
+
+    /**
+     * 認証コードを入れる欄（数字だけの欄・ヒントに「コード」「認証」などとある欄）が空なら、選ばなくても自動で入れる。
+     * うまく入らなかったときのために、候補バーにはコードを残したままにする（閉じるか、時間がたつまで）
+     */
+    private fun autoInsertCode(code: OneTimeCodeStore.Code) {
+        if (code.key == autoInsertedKey || !isInputViewShown || !composer.isEmpty || agentEditing) return
+        val info = currentInputEditorInfo ?: return
+        val hint = info.hintText?.toString().orEmpty()
+        val codeField = isNumberOnly(info) || CODE_FIELD_HINT.containsMatchIn(hint)
+        if (!codeField || field?.kind == FieldKind.PASSWORD && !CODE_FIELD_HINT.containsMatchIn(hint)) return
+        val ic = currentInputConnection ?: return
+        if (!isFieldEmpty()) return
+        autoInsertedKey = code.key
+        ic.commitText(code.code, 1)
     }
 
     /** 認証コードを押した（use）・閉じた。押したら入れる。コードは覚えない（文脈にも学習にも残さない） */
@@ -2468,6 +2519,10 @@ class JpInputMethodService : InputMethodService() {
         private const val ENGLISH_WORDS_ASSET = "en-words.txt"
         /** 英単語の予測の数と、打ちかけの語として見る文字数の上限 */
         private const val ENGLISH_SUGGESTIONS = 5
+        /** 認証コードを入れる欄らしいヒントの文字 */
+        private val CODE_FIELD_HINT = Regex("(?i)コード|認証|確認番号|ワンタイム|暗証|code|otp|verification|pin")
+        /** 欄が作り直されて番号が変わっても、同じアプリの同じ種類の欄に、この時間内に戻ったら閉じる前のモードのまま */
+        private const val RETURN_KEEP_MODE_MS = 10 * 60 * 1000L
         private const val MAX_ENGLISH_WORD = 48
         /** 自分でカーソルを動かしたあと、その知らせが届ききるまで待つ時間 */
         private const val OWN_SELECTION_MS = 250L

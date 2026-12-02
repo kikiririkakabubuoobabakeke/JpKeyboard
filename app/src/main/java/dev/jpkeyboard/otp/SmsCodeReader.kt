@@ -16,28 +16,49 @@ object SmsCodeReader {
     fun hasPermission(context: Context) =
         context.checkSelfPermission(Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
 
+    /**
+     * SMS が届いたら（受信箱が変わったら）すぐ読み直す。キーボードを出している間だけ見る。戻り値の observer を [unwatch] に渡して止める
+     */
+    fun watch(context: Context): android.database.ContentObserver? {
+        if (!hasPermission(context)) return null
+        val app = context.applicationContext
+        val observer = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                Thread({ scan(app) }, "JpKbd.Sms").start()
+            }
+        }
+        runCatching { app.contentResolver.registerContentObserver(Uri.parse("content://sms"), true, observer) }
+            .onFailure { return null }
+        return observer
+    }
+
+    fun unwatch(context: Context, observer: android.database.ContentObserver?) {
+        observer ?: return
+        runCatching { context.applicationContext.contentResolver.unregisterContentObserver(observer) }
+    }
+
     /** 最近の SMS を新しい順に見て、最初に見つかったコードを渡す */
     fun scan(context: Context) {
         if (!hasPermission(context)) return
-        val since = System.currentTimeMillis() - OneTimeCodeStore.LIFETIME_MS
+        val since = System.currentTimeMillis() - OneTimeCodeStore.MAX_AGE_MS
         runCatching {
             context.contentResolver.query(
-                INBOX, arrayOf("_id", "body"), "date > ?", arrayOf(since.toString()), "date DESC",
+                INBOX, arrayOf("_id", "body", "date"), "date > ?", arrayOf(since.toString()), "date DESC",
             )?.use { c ->
                 // ルールでコードが取れた SMS を新しい順に探す。どれにもなければ、キーワードのある最新の SMS を
                 // LFM3 に任せる（英字まじりのコードなど）
-                var fallback: Pair<String, Long>? = null
+                var fallback: Triple<String, Long, Long>? = null
                 var n = 0
                 while (c.moveToNext() && n++ < 5) {
                     val body = c.getString(1) ?: continue
                     if (!OneTimeCode.hasKeyword(body)) continue
                     if (OneTimeCode.extract(body) != null) {
-                        OneTimeCodeStore.report(body, "sms", "s:${c.getLong(0)}")
+                        OneTimeCodeStore.report(body, "sms", "s:${c.getLong(0)}", c.getLong(2))
                         return
                     }
-                    if (fallback == null) fallback = body to c.getLong(0)
+                    if (fallback == null) fallback = Triple(body, c.getLong(0), c.getLong(2))
                 }
-                fallback?.let { (body, id) -> OneTimeCodeStore.report(body, "sms", "s:$id") }
+                fallback?.let { (body, id, date) -> OneTimeCodeStore.report(body, "sms", "s:$id", date) }
             }
         }
     }

@@ -121,7 +121,7 @@ object GmailImap {
             if (received < since) break
             val text = (m.subject ?: "") + "\n" + (runCatching { textOf(m) }.getOrNull() ?: "").take(MAX_BODY)
             if (!OneTimeCode.hasKeyword(text)) continue
-            OneTimeCodeStore.report(text, "gmail", "g:${inbox.getUID(m)}")
+            OneTimeCodeStore.report(text, "gmail", "g:${inbox.getUID(m)}", received)
             return
         }
     }
