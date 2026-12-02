@@ -306,6 +306,7 @@ class JpInputMethodService : InputMethodService() {
             userKaomoji = { prefs.userKaomoji },
             onLongPress = ::openSymbolTags,
             onSearchTap = ::startSymbolSearch,
+            onBlankTap = { if (searchEditing) stopOwnEditing() },
         ).apply { visibility = View.GONE }
         val clips = ClipboardPanel(
             this,
@@ -1294,10 +1295,14 @@ class JpInputMethodService : InputMethodService() {
     }
 
     /**
-     * 戻る（ボタン・ジェスチャー）。絵文字の検索欄に打っているあいだは、キーボードを閉じずに絵文字の一覧に戻る
+     * 戻る（ボタン・ジェスチャー）。キーボードを閉じずに1つ前に戻る：絵文字の検索欄に打っているあいだは絵文字の一覧に、
+     * 絵文字の一覧を出しているときはキーボードに
      */
+    private val backReturns: Boolean
+        get() = searchEditing || symbolPanel?.visibility == View.VISIBLE
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_BACK && searchEditing) {
+        if (keyCode == KeyEvent.KEYCODE_BACK && isInputViewShown && backReturns) {
             event.startTracking()
             return true
         }
@@ -1305,8 +1310,8 @@ class JpInputMethodService : InputMethodService() {
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_BACK && searchEditing) {
-            stopOwnEditing()
+        if (keyCode == KeyEvent.KEYCODE_BACK && isInputViewShown && backReturns) {
+            if (searchEditing) stopOwnEditing() else setSymbolPanel(false)
             return true
         }
         return super.onKeyUp(keyCode, event)

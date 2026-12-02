@@ -48,6 +48,8 @@ class SymbolPanel(
     private val onLongPress: (String) -> Unit,
     /** 検索欄をタップした（キーボードの入力先を検索欄にする） */
     private val onSearchTap: () -> Unit,
+    /** 検索欄に打っているあいだに、一覧の何もないところやタブをタップした（戻ると同じく一覧に戻る） */
+    private val onBlankTap: () -> Unit = {},
 ) : LinearLayout(context) {
     private val theme = KeyboardTheme.current(context)
 
@@ -72,6 +74,17 @@ class SymbolPanel(
         adapter = this@SymbolPanel.adapter
         setHasFixedSize(true)
     }
+
+    /** 検索欄に打っているあいだか（[setSearchMode]） */
+    private var searchMode = false
+
+    /** 一覧の何もないところのタップを拾う（検索欄に打っているあいだだけ使う） */
+    private val blankTaps = android.view.GestureDetector(context, object : android.view.GestureDetector.SimpleOnGestureListener() {
+        override fun onSingleTapUp(e: android.view.MotionEvent): Boolean {
+            if (searchMode && grid.findChildViewUnder(e.x, e.y) == null) onBlankTap()
+            return false
+        }
+    })
     private val empty = TextView(context).apply {
         typeface = KeyboardFonts.regular(context)
         text = "まだ使った文字はありません"
@@ -152,6 +165,15 @@ class SymbolPanel(
     val bottomBar = KeyboardPanels.BottomBar(context, theme, { onClose() }, { onBackspace() })
 
     init {
+        grid.addOnItemTouchListener(object : RecyclerView.SimpleOnItemTouchListener() {
+            override fun onInterceptTouchEvent(rv: RecyclerView, e: android.view.MotionEvent): Boolean {
+                blankTaps.onTouchEvent(e)
+                return false
+            }
+        })
+        // 「まだ使った文字はありません」などを出しているときも、そこは何もないところ
+        empty.setOnClickListener { if (searchMode) onBlankTap() }
+        empty.isClickable = false
         orientation = VERTICAL
         background = theme.paper(context)
         addView(tabScroll, LayoutParams(LayoutParams.MATCH_PARENT, (40 * d).toInt()))
@@ -189,6 +211,8 @@ class SymbolPanel(
      * （キーボードにあるので）
      */
     fun setSearchMode(on: Boolean) {
+        searchMode = on
+        empty.isClickable = on
         bottomBar.visibility = if (on) View.GONE else View.VISIBLE
     }
 
@@ -234,7 +258,11 @@ class SymbolPanel(
                 val p = (12 * d).toInt()
                 setPadding(p, 0, p, 0)
                 background = theme.ripple()
-                setOnClickListener { select(i) }
+                setOnClickListener {
+                    // 検索欄に打っているあいだにタブを選んだら、一覧に戻ってそのタブを出す
+                    if (searchMode) onBlankTap()
+                    select(i)
+                }
             }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
         }
     }
