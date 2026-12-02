@@ -1293,6 +1293,25 @@ class JpInputMethodService : InputMethodService() {
         root.requestLayout()
     }
 
+    /**
+     * 戻る（ボタン・ジェスチャー）。絵文字の検索欄に打っているあいだは、キーボードを閉じずに絵文字の一覧に戻る
+     */
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_BACK && searchEditing) {
+            event.startTracking()
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_BACK && searchEditing) {
+            stopOwnEditing()
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
+    }
+
     /** 検索欄に打っているあいだだけ、キーボードの外を触った知らせを受ける（[watchOutsideTouch]） */
     private fun watchOutside(on: Boolean) {
         val w = window.window ?: return
