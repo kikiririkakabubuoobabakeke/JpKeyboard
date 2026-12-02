@@ -362,7 +362,30 @@ class JpInputMethodService : InputMethodService() {
             }
         }
         inputRoot = root
+        watchOutsideTouch()
         return root
+    }
+
+    /**
+     * 絵文字の検索欄に打っているあいだは、キーボードの外（アプリの画面）をタップしたら絵文字の一覧に戻る。
+     * キーボードの窓はキーボードの高さしかないので、外のタップは「外を触った」知らせ（ACTION_OUTSIDE）で受ける
+     * （[setFullWindow] でそのあいだだけ知らせを受ける。タップそのものはアプリに届く）
+     */
+    private fun watchOutsideTouch() {
+        val w = window.window ?: return
+        val base = w.callback ?: return
+        if (base is OutsideWatcher) return
+        w.callback = OutsideWatcher(base)
+    }
+
+    private inner class OutsideWatcher(private val base: android.view.Window.Callback) : android.view.Window.Callback by base {
+        override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+            if (event.actionMasked == android.view.MotionEvent.ACTION_OUTSIDE) {
+                if (searchEditing) inputRoot?.post { if (searchEditing) stopOwnEditing() }
+                return true
+            }
+            return base.dispatchTouchEvent(event)
+        }
     }
 
     override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
@@ -1261,6 +1284,7 @@ class JpInputMethodService : InputMethodService() {
         candidateBar?.visibility = View.VISIBLE
         ownField = panel.searchField
         panel.searchField.setEditing(true)
+        watchOutside(true)
         clearComposer()
         refreshComposing(updateEditor = false)
         updateEnglishSuggestions()
@@ -1269,8 +1293,19 @@ class JpInputMethodService : InputMethodService() {
         root.requestLayout()
     }
 
+    /** 検索欄に打っているあいだだけ、キーボードの外を触った知らせを受ける（[watchOutsideTouch]） */
+    private fun watchOutside(on: Boolean) {
+        val w = window.window ?: return
+        if (on) {
+            w.addFlags(android.view.WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH)
+        } else {
+            w.clearFlags(android.view.WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH)
+        }
+    }
+
     /** 一覧をキーボードの場所に戻す。reopen なら一覧を出し直す（検索の結果はそのまま） */
     private fun endSymbolSearchEditing(reopen: Boolean) {
+        watchOutside(false)
         val panel = symbolPanel ?: return
         val kb = keyboard ?: return
         val area = keyArea ?: return
