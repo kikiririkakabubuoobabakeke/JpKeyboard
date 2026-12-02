@@ -31,6 +31,11 @@ interface ITaggerService {
      */
     void oneTimeCode(int requestId, String text, ITaggerCallback callback);
 
+    /**
+     * 絵文字・顔文字・記号を探す言葉を、自然文から考える。結果は {"words":["...",...]}
+     */
+    void symbolWords(int requestId, String query, ITaggerCallback callback);
+
     /** 走っている生成を止める。requestId が最新のものと一致するときだけ効く */
     void cancel(int requestId);
 }

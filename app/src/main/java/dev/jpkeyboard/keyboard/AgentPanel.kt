@@ -45,7 +45,7 @@ class AgentPanel(
     private val sizeScale: Float = 1f,
     /** 文字の大きさの倍率。候補の文字の大きさに合わせる（[scalesFor]） */
     private val textScale: Float = 1f,
-) : LinearLayout(context) {
+) : LinearLayout(context), OwnField {
     companion object {
         /** このパネルの大きさを決めたときの候補バーの高さ（dp）。倍率 1 のときの見た目はこの高さの候補バーに合わせてある */
         private const val DESIGN_BAR_DP = 42f
@@ -94,12 +94,12 @@ class AgentPanel(
     }
 
     /** この欄に書き込むための入力の口。キーボードの入力先をこの欄にしているあいだ使う */
-    val connection: InputConnection = object : BaseInputConnection(inputView, true) {
+    override val connection: InputConnection = object : BaseInputConnection(inputView, true) {
         override fun getEditable(): Editable = inputView.editableText
     }
 
     /** この欄に書いた文字（入力中の文字も含む）。空なら、アプリの入力欄の文字が対象になる */
-    val ownText: String get() = inputView.text.toString()
+    override val ownText: String get() = inputView.text.toString()
 
     private var target = ""
     private val actionRow = LinearLayout(context).apply {
@@ -189,7 +189,7 @@ class AgentPanel(
      * キーボードの入力先をこの欄にしているか。しているあいだは、欄を明るくして枠を太く濃くする
      * （青は「実行」などの操作の色なので使わない）
      */
-    fun setEditing(on: Boolean) {
+    override fun setEditing(on: Boolean) {
         inputView.background = if (on) {
             rounded(Color.TRANSPARENT, 0f, stroke = true, strokeColor = textColor)
         } else {

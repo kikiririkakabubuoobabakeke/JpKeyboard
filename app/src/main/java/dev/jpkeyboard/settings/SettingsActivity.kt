@@ -54,6 +54,7 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
         WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = !isDark(keyboard.background)
         if (savedInstanceState == null) {
             supportFragmentManager.beginTransaction().replace(R.id.container, SettingsFragment()).commit()
+            openSymbolTagsIfRequested(intent)
         }
         supportFragmentManager.addOnBackStackChangedListener { updateTitle() }
         toolbar.setNavigationOnClickListener { onBackPressedDispatcher.onBackPressed() }
@@ -100,6 +101,17 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         runBenchmarkIfRequested(intent)
+        openSymbolTagsIfRequested(intent)
+    }
+
+    /** キーボードの絵文字の一覧で長押しして開いたとき、その文字のタグを直す画面を出す */
+    private fun openSymbolTagsIfRequested(intent: android.content.Intent) {
+        val symbol = intent.getStringExtra(EXTRA_SYMBOL_TAGS)?.takeIf { it.isNotEmpty() } ?: return
+        intent.removeExtra(EXTRA_SYMBOL_TAGS)
+        supportFragmentManager.beginTransaction()
+            .replace(R.id.container, SymbolTagsFragment.create(SymbolTagsFragment.MODE_TAGS, symbol))
+            .addToBackStack("タグ")
+            .commit()
     }
 
     private fun runBenchmarkIfRequested(intent: android.content.Intent) {
@@ -142,7 +154,10 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
         return true
     }
 
-    private companion object {
-        const val RECOLOR_DELAY_MS = 250L
+    companion object {
+        private const val RECOLOR_DELAY_MS = 250L
+
+        /** この文字のタグを直す画面を開く（キーボードの絵文字の一覧の長押しから） */
+        const val EXTRA_SYMBOL_TAGS = "symbol_tags"
     }
 }

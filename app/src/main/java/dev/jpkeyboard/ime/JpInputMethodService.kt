@@ -102,10 +102,16 @@ class JpInputMethodService : InputMethodService() {
     /** キーボードを含むIME全体のルート。パネルの表示で高さが変わったときに再配置する */
     private var inputRoot: View? = null
     /**
-     * キーボードの入力先をエージェントパネルの入力欄にしているか。しているあいだは、確定・入力中の文字・削除・
-     * カーソル移動をすべてパネルの欄（[AgentPanel.connection]）に向ける
+     * キーボードの入力先にしている、キーボード自身の入力欄（エージェントの欄・絵文字の検索欄）。null ならアプリの入力欄。
+     * 欄にしているあいだは、確定・入力中の文字・削除・カーソル移動をすべてその欄（[OwnField.connection]）に向ける
      */
-    private var agentEditing = false
+    private var ownField: dev.jpkeyboard.keyboard.OwnField? = null
+    private val ownEditing: Boolean get() = ownField != null
+    /** 絵文字の検索欄に打っているか */
+    private val searchEditing: Boolean get() = ownField != null && ownField === symbolPanel?.searchField
+    /** 絵文字の検索の要求（LFM3 に言葉を考えさせている間） */
+    private var symbolSearchRequest: Int? = null
+    private var symbolSearchSerial = 0
     /** 選択テキストやクリップボード由来の固定対象。キーを打つと解除する */
     private var agentOverrideText: String? = null
     /** 直前にパネルへ表示した対象文 */
@@ -295,6 +301,9 @@ class JpInputMethodService : InputMethodService() {
             onBackspace = { onKey(KeyAction.Backspace) },
             onClose = { setSymbolPanel(false) },
             recent = { prefs.recentSymbols },
+            userKaomoji = { prefs.userKaomoji },
+            onLongPress = ::openSymbolTags,
+            onSearchTap = ::startSymbolSearch,
         ).apply { visibility = View.GONE }
         val clips = ClipboardPanel(
             this,
@@ -521,6 +530,9 @@ class JpInputMethodService : InputMethodService() {
     override fun onFinishInputView(finishingInput: Boolean) {
         // キーボードを閉じる（閉じられる）ときは、入力中の文字を見えているとおりに確定しておく
         keepComposing("hide")
+        // 絵文字の検索欄に打っていたら、欄を一覧に戻す
+        if (searchEditing) stopOwnEditing(reopen = false)
+        cancelSymbolSearch()
         SmsCodeReader.unwatch(this, smsObserver)
         smsObserver = null
         super.onFinishInputView(finishingInput)
@@ -546,9 +558,9 @@ class JpInputMethodService : InputMethodService() {
         candidatesStart: Int, candidatesEnd: Int,
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
-        if (agentEditing) {
+        if (ownEditing) {
             // パネルの欄に打っているあいだに、アプリの入力欄でカーソルが動いた（入力欄をタップした等）。入力先をアプリに戻す
-            if (newSelStart != oldSelStart || newSelEnd != oldSelEnd) stopAgentEditing()
+            if (newSelStart != oldSelStart || newSelEnd != oldSelEnd) stopOwnEditing()
             return
         }
         if (agentPanel?.visibility == View.VISIBLE) refreshAgentTarget()
@@ -592,7 +604,7 @@ class JpInputMethodService : InputMethodService() {
      * 入力中の状態を解くだけにする（書き直すと、アプリが中身を変えていたときに2重に入るおそれがある）
      */
     private fun keepComposing(reason: String) {
-        if (composer.isEmpty || agentEditing) return
+        if (composer.isEmpty || ownEditing) return
         // 入力欄に出しているのと同じ文字（スペースを押す前のライブ変換の仮表示も含む）
         val text = shownComposingText()
         currentInputConnection?.finishComposingText()
@@ -776,19 +788,19 @@ class JpInputMethodService : InputMethodService() {
     // ---- キー入力 ----
 
     /** 文字を書き込む先。エージェントパネルの入力欄に打っているあいだはその欄、それ以外はアプリの入力欄 */
-    private fun editTarget(): InputConnection? = if (agentEditing) agentPanel?.connection else currentInputConnection
+    private fun editTarget(): InputConnection? = ownField?.connection ?: currentInputConnection
 
     /**
      * 削除・カーソル移動などのキーを送る。エージェントパネルの入力欄に打っているあいだは、その欄の中で行う
      * （キーイベントはアプリにしか届かないため）
      */
     private fun sendEditKey(code: Int) {
-        if (!agentEditing) {
+        if (!ownEditing) {
             sendDownUpKeyEvents(code)
             return
         }
-        val ic = agentPanel?.connection ?: return
-        val text = agentPanel?.ownText.orEmpty()
+        val ic = ownField?.connection ?: return
+        val text = ownField?.ownText.orEmpty()
         val sel = ic.getTextBeforeCursor(text.length, 0)?.length ?: text.length
         when (code) {
             KeyEvent.KEYCODE_DEL -> if (!ic.getSelectedText(0).isNullOrEmpty()) ic.commitText("", 1) else ic.deleteSurroundingText(1, 0)
@@ -800,11 +812,11 @@ class JpInputMethodService : InputMethodService() {
 
     /** 確定した文字を文脈として覚える。エージェントパネルの入力欄に打った文字は、アプリの文脈に入れない */
     private fun trackCommit(text: String) {
-        if (!agentEditing) tracker.onCommit(text)
+        if (!ownEditing) tracker.onCommit(text)
     }
 
     private fun trackDelete(count: Int) {
-        if (!agentEditing) tracker.onDeleteBeforeCursor(count)
+        if (!ownEditing) tracker.onDeleteBeforeCursor(count)
     }
 
     private fun onKey(action: KeyAction) {
@@ -1152,6 +1164,9 @@ class JpInputMethodService : InputMethodService() {
     private fun setSymbolPanel(open: Boolean) {
         val panel = symbolPanel ?: return
         val kb = keyboard ?: return
+        // 検索欄に打っている途中なら、欄を一覧に戻す（開き直すので、ここでは出さない）
+        if (searchEditing) stopOwnEditing(reopen = false)
+        if (!open) cancelSymbolSearch()
         if (open) {
             if (!composer.isEmpty) commitText(flushText())
             clipboardPanel?.visibility = View.GONE
@@ -1201,6 +1216,99 @@ class JpInputMethodService : InputMethodService() {
         prefs.addRecentSymbol(s)
     }
 
+    /** 絵文字の一覧で長押しした文字のタグを、設定の画面で直す */
+    private fun openSymbolTags(s: String) {
+        setSymbolPanel(false)
+        val intent = Intent(this, dev.jpkeyboard.settings.SettingsActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .putExtra(dev.jpkeyboard.settings.SettingsActivity.EXTRA_SYMBOL_TAGS, s)
+        runCatching { startActivity(intent) }
+    }
+
+    /**
+     * 絵文字の検索欄をタップした：一覧を閉じてキーボードを出し、検索欄をキーボードの上に移して入力先にする。
+     * 改行で探す（[submitSymbolSearch]）
+     */
+    private fun startSymbolSearch() {
+        val panel = symbolPanel ?: return
+        val root = inputRoot as? LinearLayout ?: return
+        if (searchEditing) return
+        stopOwnEditing(refresh = false)
+        if (!composer.isEmpty) commitText(flushText())
+        cancelSymbolSearch()
+        panel.visibility = View.GONE
+        val row = panel.detachSearchRow()
+        root.addView(row, 0, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, panel.searchRowHeight))
+        ownField = panel.searchField
+        panel.searchField.setEditing(true)
+        clearComposer()
+        refreshComposing(updateEditor = false)
+        updateEnglishSuggestions()
+        // LFM3 が読み込まれていなければ、打っているあいだに読み込んでおく
+        if (Lfm3Model.isDownloaded(this) && !tagger.isBound) tagger.start()
+        root.requestLayout()
+    }
+
+    /** 検索欄を一覧に戻す。reopen なら一覧を出し直す（検索の結果はそのまま） */
+    private fun endSymbolSearchEditing(reopen: Boolean) {
+        val panel = symbolPanel ?: return
+        val kb = keyboard ?: return
+        panel.attachSearchRow()
+        if (reopen) {
+            panel.layoutParams = panel.layoutParams.apply { height = kb.height }
+            panel.visibility = View.VISIBLE
+            matchBottomBar(panel.bottomBar, kb)
+        }
+        inputRoot?.requestLayout()
+    }
+
+    /**
+     * 検索欄の言葉で探す。打った言葉でタグをすぐ探して出し、LFM3 が使えれば、言葉から考えた言葉でも探して足す
+     */
+    private fun submitSymbolSearch() {
+        val panel = symbolPanel ?: return
+        if (!composer.isEmpty) commitText(flushText())
+        val query = panel.searchField.ownText.trim()
+        stopOwnEditing()
+        if (query.isEmpty()) return
+        cancelSymbolSearch()
+        val serial = ++symbolSearchSerial
+        val ctx = applicationContext
+        val items = panel.allItems()
+        val userTags = prefs.symbolTags
+        val strong = listOf(query) + query.split(Regex("[\\s　、,，]+"))
+        fun run(weak: List<String>, done: Boolean) {
+            Thread {
+                val found = dev.jpkeyboard.keyboard.SymbolSearch.search(ctx, items, userTags, strong, weak)
+                taggerHandler.post {
+                    if (serial != symbolSearchSerial) return@post
+                    panel.showResults(found)
+                    if (done) panel.setSearching(false)
+                }
+            }.start()
+        }
+        run(emptyList(), done = false)
+        if (!Lfm3Model.isDownloaded(this)) {
+            panel.setSearching(false)
+            return
+        }
+        if (!tagger.isBound) tagger.start()
+        panel.setSearching(true)
+        symbolSearchRequest = tagger.symbolWords(query) { words ->
+            symbolSearchRequest = null
+            if (serial != symbolSearchSerial) return@symbolWords
+            if (words.isNullOrEmpty()) panel.setSearching(false) else run(words, done = true)
+        }
+        if (symbolSearchRequest == null && serial == symbolSearchSerial) panel.setSearching(false)
+    }
+
+    private fun cancelSymbolSearch() {
+        symbolSearchSerial++
+        symbolSearchRequest?.let { tagger.cancel(it) }
+        symbolSearchRequest = null
+        symbolPanel?.setSearching(false)
+    }
+
     /** エージェントパネルを開く・閉じる。キーボードは隠さず、上に入力欄を出す */
     private fun setAgentPanel(open: Boolean) {
         val panel = agentPanel ?: return
@@ -1237,24 +1345,38 @@ class JpInputMethodService : InputMethodService() {
     /** パネルの入力欄をタップした：キーボードの入力先をパネルの欄にする。アプリで入力中の文字は先に確定する */
     private fun startAgentEditing() {
         val panel = agentPanel ?: return
-        if (agentEditing || panel.visibility != View.VISIBLE) return
+        if (ownField === panel || panel.visibility != View.VISIBLE) return
+        stopOwnEditing(refresh = false)
         if (!composer.isEmpty) commitText(flushText())
-        agentEditing = true
+        ownField = panel
         panel.setEditing(true)
         clearComposer()
         refreshComposing(updateEditor = false)
         updateEnglishSuggestions()
     }
 
-    /** キーボードの入力先をアプリの入力欄に戻す。パネルの欄で入力中の文字は、読みのまま欄に残す */
-    private fun stopAgentEditing(refresh: Boolean = true) {
-        if (!agentEditing) return
-        agentPanel?.connection?.finishComposingText()
+    /**
+     * キーボードの入力先をアプリの入力欄に戻す。欄で入力中の文字は、読みのまま欄に残す。
+     * 絵文字の検索欄なら、欄を一覧に戻して一覧を出し直す（reopen が false なら出さない）
+     */
+    private fun stopOwnEditing(refresh: Boolean = true, reopen: Boolean = true) {
+        val f = ownField ?: return
+        val search = searchEditing
+        f.connection.finishComposingText()
         clearComposer()
-        agentEditing = false
-        agentPanel?.setEditing(false)
+        ownField = null
+        f.setEditing(false)
         refreshComposing(updateEditor = false)
-        if (refresh) refreshAgentTarget(force = true)
+        if (search) {
+            endSymbolSearchEditing(reopen)
+        } else if (refresh) {
+            refreshAgentTarget(force = true)
+        }
+    }
+
+    /** エージェントパネルの欄に打っていれば、入力先をアプリに戻す */
+    private fun stopAgentEditing(refresh: Boolean = true) {
+        if (ownField != null && ownField === agentPanel) stopOwnEditing(refresh)
     }
 
     private fun hideAgentPanel() {
@@ -1594,18 +1716,40 @@ class JpInputMethodService : InputMethodService() {
             w.attributes = w.attributes.apply {
                 token = anchor.windowToken
                 type = android.view.WindowManager.LayoutParams.TYPE_APPLICATION_ATTACHED_DIALOG
+                // 置く場所はキーボードの真ん中。高さが決まるまでは見せない
+                gravity = android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL
+                alpha = 0f
             }
-            w.addFlags(android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
+            w.addFlags(
+                android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM or
+                    android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            )
         }
         runCatching { dialog.show() }.onFailure { return false }
         // 設定画面の外なので、色はキーボードの色から直接付ける（地・文字・ボタン）
         val theme = KeyboardTheme.current(this)
-        // 設定画面のダイアログと同じく、左右 24dp・上下 80dp 空けて置く
+        // 設定画面のダイアログと同じく、左右 24dp 空けて置く（上下はキーボードの真ん中に合わせるので空けない）
         val h = dp(24)
-        val v = dp(80)
         dialog.window?.setBackgroundDrawable(
-            android.graphics.drawable.InsetDrawable(android.graphics.drawable.ColorDrawable(theme.background), h, v, h, v),
+            android.graphics.drawable.InsetDrawable(android.graphics.drawable.ColorDrawable(theme.background), h, 0, h, 0),
         )
+        // 手元で押せるよう、候補バーとキーボードを合わせた場所の真ん中に置く
+        val target = keyboard?.takeIf { it.isShown } ?: anchor
+        dialog.window?.decorView?.let { decor ->
+            decor.post {
+                val w = dialog.window ?: return@post
+                val loc = IntArray(2)
+                target.getLocationOnScreen(loc)
+                val barTop = candidateBar?.takeIf { it.isShown }?.let { b -> IntArray(2).also { b.getLocationOnScreen(it) }[1] } ?: loc[1]
+                val top = minOf(barTop, loc[1])
+                val center = (top + loc[1] + target.height) / 2
+                w.attributes = w.attributes.apply {
+                    y = (center - decor.height / 2).coerceAtLeast(0)
+                    alpha = 1f
+                }
+            }
+        }
         fun paint(v: View) {
             if (v is android.widget.TextView) v.setTextColor(theme.text)
             if (v is android.view.ViewGroup) for (i in 0 until v.childCount) paint(v.getChildAt(i))
@@ -1616,7 +1760,7 @@ class JpInputMethodService : InputMethodService() {
 
     /** 英単語を使ったことを覚える。覚える設定でないとき・パスワード欄など学習しない欄では覚えない */
     private fun learnEnglishWord(word: String) {
-        if (!prefs.englishLearning || field?.isSecret != false || agentEditing) return
+        if (!prefs.englishLearning || field?.isSecret != false || ownEditing) return
         prefs.learnEnglish(word)
     }
 
@@ -1649,7 +1793,7 @@ class JpInputMethodService : InputMethodService() {
      * うまく入らなかったときのために、候補バーにはコードを残したままにする（閉じるか、時間がたつまで）
      */
     private fun autoInsertCode(code: OneTimeCodeStore.Code) {
-        if (code.key == autoInsertedKey || !isInputViewShown || !composer.isEmpty || agentEditing) return
+        if (code.key == autoInsertedKey || !isInputViewShown || !composer.isEmpty || ownEditing) return
         val info = currentInputEditorInfo ?: return
         val hint = info.hintText?.toString().orEmpty()
         val codeField = isNumberOnly(info) || CODE_FIELD_HINT.containsMatchIn(hint)
@@ -2416,9 +2560,9 @@ class JpInputMethodService : InputMethodService() {
      * 読むのは入力を始めたときの1回だけ（[outerContext]）
      */
     private fun conversionContext(): Pair<String, String> {
-        if (agentEditing) {
+        if (ownEditing) {
             // エージェントパネルの入力欄に打っているときは、その欄の入力中の文字より前を文脈にする
-            val own = agentPanel?.ownText.orEmpty()
+            val own = ownField?.ownText.orEmpty()
             // 欄に出している入力中の文字（ライブ変換の表示のことがある）を除く
             val composing = shownComposingText()
             val before = if (own.endsWith(composing)) own.dropLast(composing.length) else own
@@ -2481,8 +2625,12 @@ class JpInputMethodService : InputMethodService() {
         LiveText.withKatakana(if (reading in candidates) candidates else candidates + reading, reading)
 
     private fun performEnter() {
-        // エージェントパネルの入力欄に打っているときの Enter は「実行」
-        if (agentEditing) {
+        // 絵文字の検索欄に打っているときの Enter は「検索」、エージェントパネルの入力欄では「実行」
+        if (searchEditing) {
+            submitSymbolSearch()
+            return
+        }
+        if (ownEditing) {
             submitAgentPanel()
             return
         }

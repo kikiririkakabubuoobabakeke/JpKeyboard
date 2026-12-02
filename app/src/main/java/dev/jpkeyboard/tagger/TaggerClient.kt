@@ -146,6 +146,18 @@ class TaggerClient(private val context: Context) {
         onResult = { json -> onResult(json?.let { runCatching { org.json.JSONObject(it).getString("code") }.getOrNull() }) },
     ) { svc, id, cb -> svc.oneTimeCode(id, text, cb) }
 
+    /** 絵文字・顔文字・記号を探す言葉を考えさせる。モデルがない・タイムアウトは null */
+    fun symbolWords(
+        query: String,
+        timeoutMs: Long = DEFAULT_COMMAND_TIMEOUT_MS,
+        onResult: (List<String>?) -> Unit,
+    ): Int? = start(
+        timeoutMs,
+        onResult = { json ->
+            onResult(json?.let { j -> runCatching { org.json.JSONObject(j).getJSONArray("words").let { a -> List(a.length()) { a.getString(it) } } }.getOrNull() })
+        },
+    ) { svc, id, cb -> svc.symbolWords(id, query, cb) }
+
     private fun start(
         timeoutMs: Long,
         onResult: (String?) -> Unit,

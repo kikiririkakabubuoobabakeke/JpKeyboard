@@ -1,445 +1,445 @@
 # 顔文字の一覧。Mozc（https://github.com/google/mozc）の src/data/emoticon/emoticon.tsv と categorized.tsv から作った
 # （分類のない顔文字は、読みが同じ顔文字の分類に寄せた）。Copyright 2010-2018, Google Inc. BSD 3-Clause License。
-# 1行に「分類<TAB>顔文字」
-SMILE	＼(^o^)／
-SMILE	(^o^)
-SMILE	(^^)
-SMILE	(*^^*)
-SMILE	^_^
-SMILE	:D
-SMILE	・ω・
-SMILE	(*´ω｀*)
-SMILE	(^O^)
-SMILE	(^_^)
-SMILE	(・∀・)
-SMILE	(*^_^*)
-SMILE	:)
-SMILE	(*´∀｀*)
-SMILE	(*´∀｀)
-SMILE	(^O^)／
-SMILE	(^○^)
-SMILE	(^^)/
-SMILE	(^q^)
-SMILE	(⌒▽⌒)
-SMILE	(^.^)
-SMILE	;)
-SMILE	（＾ν＾）
-SMILE	(#^.^#)
-SMILE	(#^^#)
-SMILE	(^_-)
-SMILE	(*´Д｀)
-SMILE	(*´艸｀*)
-SMILE	(*´ｪ`*)
-SMILE	(*´ω`*)
-SMILE	(●´ω｀●)
-SMILE	(●´ϖ`●)
-SMILE	(*´ڡ`●)
-SMILE	(๑´ڡ`๑)
-SMILE	٩(๑´3｀๑)۶
-SMILE	(๑˙❥˙๑)
-SMILE	(^^♪
-SMILE	(^。^)
-SMILE	(^・^)
-SMILE	(^o^)v
-SMILE	(^_^)v
-SMILE	(^O^)v
-SMILE	(^^)v
-SMILE	(*^^)v
-SMILE	(*^。^*)
-SMILE	(*^▽^*)
-SMILE	（*^_^*）
-SMILE	（＾ｖ＾）
-SMILE	（＾◇＾）
-SMILE	（＾ｕ＾）
-SMILE	（ ＾ν＾）
-SMILE	（●＾o＾●）
-SMILE	(｡･･｡)
-SMILE	(｡>﹏<｡)
-SMILE	(>ω<)
-SMILE	(〃ω〃)
-SMILE	(〃∇〃)
-SMILE	(*ﾟ∀ﾟ)
-SMILE	(*ﾉｪﾉ)ｷｬｰ
-SMILE	(^_-)-☆
-SMILE	(^_^)/~
-SMILE	(^_^)/
-SMILE	(^o^)／
-SMILE	(^o^)丿
-SMILE	ヽ(^o^)丿
-SMILE	!(^o^)!
-SMILE	ヽ(^。^)ノ
-SMILE	ヽ(´ｴ`)ﾉ
-SMILE	ヽ(=´▽`=)ﾉ
-SMILE	(=^･^=)
-SMILE	(^_^.)
-SMILE	(*μ_μ)
-SMILE	( ´∀｀)
-SMILE	(ﾉ´∀｀*)
-SMILE	(о´∀`о)
-SMILE	（ ・∀・）
-SMILE	（ ﾟ∀ﾟ ）
-SMILE	(≧▽≦)
-SMILE	(≧∀≦)
-SMILE	(≧∇≦)b
-SMILE	（≧∇≦）
-SMILE	ლ(´ڡ`ლ)
-SMILE	٩(♡ε♡ )۶
-SMILE	ヽ(｀▽´)/
-SMILE	(ㆁωㆁ*)
-SMILE	(ｕ_ｕ*)
-SMILE	(^0_0^)
-SMILE	^m^
-SMILE	:-)
-SMILE	|:3ミ
-SMILE	・ｖ・
-SMILE	<3
-SMILE	：8]
-SMILE	ʕ•ٹ•ʔ
-SMILE	(•ө•)♡
-SMILE	＼(-o-)／
-SMILE	＼(~o~)／
-SMILE	＼(^o^)／ｵﾜﾀ
-SMILE	(^^)/~~~
-SMILE	(^.^)/~~~
-SMILE	(@^^)/~~~
-SMILE	($・・)/~~~
-SMILE	(/･ω･)/
-SMILE	(　･ิω･ิ)
-SMILE	(･ิω･ิ)
-SMILE	( ･ิω･ิ)
-SMILE	( ･ิϖ･ิ)
-SMILE	(*ﾉω・*)ﾃﾍ
-SMILE	(*'ω'*)
-SMILE	(*‘ω‘ *)
-SMILE	(´vωv`*)
-SMILE	(*´ｪ｀*)ﾎﾟｯ
-SMILE	(⌒,_ゝ⌒)
-SMILE	(*>_<*)ﾉ
-SMILE	(￣ー￣)ﾆﾔﾘ
-SMILE	(￣ー￣)ｂｸﾞｯ!
-SMILE	( ´∀｀)bｸﾞｯ!
-SMILE	( ・∀・)ｲｲ!!
-SMILE	(・∀・)ｲｲ!!
-SMILE	(・∀・)ｲｲﾈ!!
-SMILE	(o・ω・o)
-SMILE	(//∇//)
-SMILE	❤(ӦｖӦ｡)
-SMILE	•̀.̫•́✧
-SMILE	ʕ•̀ω•́ʔ✧
-SMILE	(๑•̀ㅁ•́๑)✧
-SMILE	(๑•̀ㅂ•́)و✧
-SMILE	( ^ω^ )ﾆｺﾆｺ
-SMILE	( ^)o(^ )
-SMILE	(∩´∀｀)∩ﾜｰｲ
-SMILE	v(´∀｀*v)ﾋﾟｰｽ
-SMILE	( ´ ▽ ` )ﾉ
-SMILE	( ｰ`дｰ´)ｷﾘｯ
-SMILE	ヾ(｡>﹏<｡)ﾉﾞ✧*。
-SMILE	(*˘︶˘*).｡.:*♡
-SMILE	(人´∀｀)．☆．。．:*･ﾟ
-SMILE	( T_T)＼(^-^ )
-SMILE	(^ム^)
-SURPRISE	(✽ ﾟдﾟ ✽)
-SURPRISE	( ﾟдﾟ)ﾎﾟｶｰﾝ
-SURPRISE	＼(◎o◎)／
-SWEAT	^^;
-SWEAT	(^_^;)
-SWEAT	(-_-;)
-SWEAT	(-.-;)
-SWEAT	(・・;)
-SWEAT	(・_・;)
-SWEAT	(・・;
-SWEAT	(・。・;
-SWEAT	(；・∀・)
-SWEAT	(；´∀｀)
-SWEAT	(；´Д｀)
-SWEAT	(^o^;)
-SWEAT	(^o^;
-SWEAT	(^.^;
-SWEAT	(^^ゞ
-SWEAT	（；^ω^）
-SWEAT	（；＾ω＾）
-SWEAT	(゜o゜;
-SWEAT	(~_~;)
-SWEAT	(~O~;)
-SWEAT	(＠_＠;)
-SWEAT	(*_*;
-SWEAT	(ーー;)
-SWEAT	(_ _;)
-SWEAT	m(_ _;)m
-SWEAT	(¯―¯٥)
-SWEAT	(;´Д｀)ﾊｧﾊｧ
-SWEAT	(*´Д`)ﾊｧﾊｧ
-SWEAT	(^O^;)
-SWEAT	(；一_一)
-SWEAT	Σ(´∀｀；)
-SWEAT	Σ(・∀・；)
-SWEAT	(・.・;)
-SWEAT	(=o=;)
-SWEAT	^_^;
-SWEAT	(； ･`ω･´)
-SWEAT	(； ･`д･´)
-SWEAT	(´-﹏-`；)
-SWEAT	(´ε｀；)ｳｰﾝ…
-SWEAT	(ㆀ˘･з･˘)
-SWEAT	( •̀ㅁ•́;)
-SWEAT	(ー_ー)!!
-SWEAT	(;ﾟ∀ﾟ)=3ﾊｧﾊｧ
-SWEAT	(;´д｀)ﾄﾎﾎ…
-SWEAT	(@@;)
-SADNESS	(T_T)
-SADNESS	(´・ω・｀)
-SADNESS	(;_;)
-SADNESS	m(_ _)m
-SADNESS	(´・ω・`)
-SADNESS	m(__)m
-SADNESS	(._.)
-SADNESS	(´；ω；｀)
-SADNESS	＿|￣|○
-SADNESS	(ToT)
-SADNESS	(TT)
-SADNESS	(TдT)
-SADNESS	(TOT)
-SADNESS	(;O;)
-SADNESS	(*´﹃｀*)
-SADNESS	(ヽ´ω`)
-SADNESS	٩(๑´0`๑)۶
-SADNESS	(;_;
-SADNESS	(/_;)
-SADNESS	(:_;)
-SADNESS	(｡ŏ﹏ŏ)
-SADNESS	(_ _)
-SADNESS	_(_^_)_
-SADNESS	_(._.)_
-SADNESS	(ﾉД`)ｼｸｼｸ
-SADNESS	(´Д｀)ﾊｧ…
-SADNESS	(ﾟДﾟ)ﾊｧ?
-SADNESS	(;_:)
-SADNESS	(　；∀；)
-SADNESS	( ；∀；)
-SADNESS	(´Д⊂ヽ
-SADNESS	٩(′д‵)۶
-SADNESS	(｀；ω；´)
-SADNESS	;-(
-SADNESS	・３・
-SADNESS	−３−
-SADNESS	•́ε•̀٥
-SADNESS	(ToT)/~~~
-SADNESS	(T_T)/~~~
-SADNESS	(;_;)/~~~
-SADNESS	( ´Д｀)=3
-SADNESS	( TДT)
-SADNESS	( ･ั﹏･ั)
-SADNESS	(･ัω･ั)
-SADNESS	(´；ω；｀)ｳｯ…
-SADNESS	(´；ω；｀)ﾌﾞﾜｯ
-SADNESS	(つд⊂)ｴｰﾝ
-SADNESS	(´д⊂)‥ﾊｩ
-SADNESS	(´Д⊂ｸﾞｽﾝ
-SADNESS	(´・ω・｀)ｼｮﾎﾞｰﾝ
-SADNESS	(´・ω:;.:...
-SADNESS	｡ﾟ(ﾟ´Д｀ﾟ)ﾟ｡
-SADNESS	(´ . .̫ . `)
-SADNESS	(๑´•.̫ • `๑)
-SADNESS	｡･ﾟ･(ﾉД`)･ﾟ･｡
-SADNESS	｡･ﾟ･(ﾉ∀`)･ﾟ･｡
-SADNESS	(´°̥̥̥̥̥̥̥̥ω°̥̥̥̥̥̥̥̥｀)
-SADNESS	(__)
-DISPLEASURE	(-_-)
-DISPLEASURE	(-.-)
-DISPLEASURE	(--)
-DISPLEASURE	(・へ・)
-DISPLEASURE	٩(๑òωó๑)۶
-DISPLEASURE	٩(๑`^´๑)۶
-DISPLEASURE	（●｀ε´●）
-DISPLEASURE	(｀´）
-DISPLEASURE	(~o~)
-DISPLEASURE	(~_~)
-DISPLEASURE	(~O~)
-DISPLEASURE	(~_~メ)
-DISPLEASURE	(-_-メ)
-DISPLEASURE	(ー_ー;)
-DISPLEASURE	(ー_ー)
-DISPLEASURE	((+_+))
-DISPLEASURE	(=_=;)
-DISPLEASURE	(=_=)
-DISPLEASURE	( 一一)
-DISPLEASURE	(# ﾟДﾟ)
-DISPLEASURE	(ーー゛)
-DISPLEASURE	(－－〆)
-DISPLEASURE	（#^ω^）
-DISPLEASURE	ヽ(｀Д´#)ﾉ
-DISPLEASURE	:|
-DISPLEASURE	:(
-DISPLEASURE	:-(
-DISPLEASURE	:-P
-DISPLEASURE	(#･∀･)
-DISPLEASURE	ﾈﾑｲ(´･ωゞ)
-DISPLEASURE	ヽ(`Д´)ﾉﾌﾟﾝﾌﾟﾝ
-DISPLEASURE	ヽ(｀Д´#)ﾉ ﾑｷｰ!!
-DISPLEASURE	（´-`）.｡oO
-DISPLEASURE	(^_^メ)
-OTHER	☆彡
-OTHER	(*_*)
-OTHER	(ﾟ∀ﾟ)
-OTHER	(´ε｀ )
-OTHER	☆ミ
-OTHER	(p_-)
-OTHER	(..)
-OTHER	φ(..)
-OTHER	(・_・)
-OTHER	(・o・)
-OTHER	(・・)
-OTHER	(・・?
-OTHER	(・。・)
-OTHER	(^Q^)
-OTHER	(^m^)
-OTHER	(^ρ^)
-OTHER	(゜゜)
-OTHER	(゜o゜)
-OTHER	(゜-゜)
-OTHER	(゜_゜)
-OTHER	(゜.゜)
-OTHER	(゜レ゜)
-OTHER	(@_@)
-OTHER	(@@)
-OTHER	(@_@。
-OTHER	(+_+)
-OTHER	(+o+)
-OTHER	(｡･_･｡)
-OTHER	(ΦωΦ)
-OTHER	_(┐「ε:)_
-OTHER	_(:3」∠)_
-OTHER	( ﾟдﾟ)
-OTHER	( ﾟдﾟ )
-OTHER	( ﾟдﾟ )彡
-OTHER	(´ﾟдﾟ｀)
-OTHER	(ﾟдﾟ)！
-OTHER	ヮ(ﾟдﾟ)ォ!
-OTHER	( ﾟдﾟ)ﾊｯ!
-OTHER	( ﾟ∀ﾟ)o彡°
-OTHER	(ﾟ∀ﾟ)ｱﾋｬ
-OTHER	ﾍ(ﾟ∀ﾟﾍ)ｱﾋｬ
-OTHER	Σ(ﾟ∀ﾟﾉ)ﾉｷｬｰ
-OTHER	(ﾉ∀`)ｱﾁｬｰ
-OTHER	(ﾟдﾟ)ｳﾏｰ
-OTHER	|дﾟ)ﾁﾗｯ
-OTHER	(・д・)ﾁｯ
-OTHER	(/ω・＼)ﾁﾗｯ
-OTHER	(-ω☆)ｷﾗﾘ
-OTHER	(-д☆)ｷﾗｯ
-OTHER	(-_-)zzz
-OTHER	／(^o^)＼
-OTHER	ヽ(´ー｀)ノ
-OTHER	(=^・^=)
-OTHER	(=^・・^=)
-OTHER	(?_?)
-OTHER	(,,ﾟДﾟ)
-OTHER	Σ(ﾟДﾟ)
-OTHER	(≧∇≦)/
-OTHER	((´^ω^))
-OTHER	♪～(´ε｀ )
-OTHER	∠( ﾟдﾟ)／
-OTHER	((≡ﾟ♀ﾟ≡))
-OTHER	σ(ﾟ∀ﾟ )ｵﾚ
-OTHER	ヽ(ﾟ∀｡)ﾉｳｪ
-OTHER	ψ(｀∇´)ψ
-OTHER	(｀･ω･´)ゞ
-OTHER	<(｀･ω･´)
-OTHER	く(｀･ω･´)
-OTHER	∠(｀・ω・´)
-OTHER	:-O
-OTHER	:-|
-OTHER	○o。
-OTHER	○o。.
-OTHER	Ｃ:。ミ
-OTHER	|彡ｻｯ
-OTHER	くコ:彡
-OTHER	●～*
-OTHER	.。o○
-OTHER	ʕ•ӫ̫͡•ʔ
-OTHER	ʕº̫͡ºʔ
-OTHER	Uo･ｪ･oU
-OTHER	U^ｪ^U
-OTHER	＼(◎o◎)／！
-OTHER	( ´ー｀)y-~~
-OTHER	( ･`ω･´)
-OTHER	( ･`д･´)
-OTHER	( ･´ｰ･｀)どや
-OTHER	(*´σｰ｀)ｴﾍﾍ
-OTHER	（´(ｪ)｀）
-OTHER	（・(ｪ)・）
-OTHER	（*´▽｀*）
-OTHER	(*´ω｀*)ﾓｷｭ
-OTHER	(´∀｀*)ｳﾌﾌ
-OTHER	( ´,_ゝ｀)ﾌﾟｯ
-OTHER	(*￣(ｴ)￣*)
-OTHER	ｶﾜ(・∀・)ｲｲ!!
-OTHER	（・∀・）ﾆﾔﾆﾔ
-OTHER	(人∀・)ﾀﾉﾑ
-OTHER	_φ(･_･
-OTHER	(*°∀°)=3
-OTHER	（ ＾ω＾）おっ
-OTHER	( ˘ω˘)ｽﾔｧ
-OTHER	( ˘ω˘)ｸｿﾈﾐ
-OTHER	( ^^) _U~~
-OTHER	( ^^) _旦~~
-OTHER	( ﾟДﾟ)y─┛~~
-OTHER	( ﾟдﾟ )ｸﾜｯ!!
-OTHER	( ﾟдﾟ )彡そう！
-OTHER	щ(ﾟдﾟщ)ｶﾓｰﾝ
-OTHER	(ﾟＡﾟ;)ｺﾞｸﾘ
-OTHER	(ﾟ∀ﾟ)ｷﾀｺﾚ!!
-OTHER	(;ﾟ∀ﾟ)=3ﾑｯﾊｰ
-OTHER	ヽ(ﾟ∀ﾟ)ﾉ ﾊﾟｯ☆
-OTHER	Σヽ(｀д´；)ﾉ うおおおお！
-OTHER	|ω・｀)ﾉ ﾔｧ
-OTHER	┐(´д｀)┌ﾔﾚﾔﾚ
-OTHER	( ´ー｀)ﾌｩｰ．．．
-OTHER	(´～｀)ﾓｸﾞﾓｸﾞ
-OTHER	(つд⊂)ｺﾞｼｺﾞｼ
-OTHER	(つ∀-)ｵﾔｽﾐｰ
-OTHER	(-。-)y-゜゜゜
-OTHER	(^。^)y-.。o○
-OTHER	（｀ェ´）ﾋﾟｬｰ
-OTHER	☆（ゝω・）vｷｬﾋﾟ
-OTHER	（＾ω＾）ﾍﾟﾛﾍﾟﾛ
-OTHER	(ΦωΦ)ﾌﾌﾌ…
-OTHER	ヽ(･ω･)/ｽﾞｺｰ
-OTHER	(｢・ω・)｢ｶﾞｵｰ
-OTHER	(｀・ω・´)ｼｬｷｰﾝ
-OTHER	(´∀｀∩)↑age↑
-OTHER	ε-(´∀｀*)ﾎｯ
-OTHER	ﾟ(ﾟ´ω`ﾟ)ﾟ｡ﾋﾟｰ
-OTHER	ι(´Д｀υ)ｱﾂｨｰ
-OTHER	φ(..)メモメモ
-OTHER	Ω＼ζ°)ﾁｰﾝ
-OTHER	¯\_(ツ)_/¯
-OTHER	┌(_Д_┌ )┐
-OTHER	(  Д ) ﾟ ﾟ
-OTHER	(╯°□°）╯︵ ┻━┻
-OTHER	(ノ｀Д´)ノ彡┻━┻
-OTHER	( ｀・∀・´)ﾉﾖﾛｼｸ
-OTHER	(ヾﾉ･∀･`)ﾑﾘﾑﾘ
-OTHER	(ヾﾉ･∀･`)ﾅｲﾅｲ
-OTHER	ε≡≡ﾍ( ´Д`)ﾉ
-OTHER	ヾ(*´∀｀*)ﾉｷｬｯｷｬ
-OTHER	((o(´∀｀)o))ﾜｸﾜｸ
-OTHER	(σ・∀・)σｹﾞｯﾂ!!
-OTHER	( ﾟ∀ﾟ)･∵. ｸﾞﾊｯ!!
-OTHER	＿|￣|○ il||li
-OTHER	⊂ﾟＵ┬───┬~
-OTHER	m9(^Д^)ﾌﾟｷﾞｬｰ
-OTHER	(*´･ω･)(･ω･｀*)ﾈｰ
-OTHER	c(`Д´と⌒ｃ)つ彡 ﾔﾀﾞﾔﾀﾞ
-OTHER	(-_-)/~~~ピシー!ピシー!
-OTHER	(゜∀。)ﾜﾋｬﾋｬﾋｬﾋｬﾋｬﾋｬ
-OTHER	( ‘д‘⊂彡☆))Д´) ﾊﾟｰﾝ
-OTHER	工ｴｴｪｪ(´д｀)ｪｪｴｴ工
-OTHER	ｷﾀ━━━━(ﾟ∀ﾟ)━━━━!!
-OTHER	(((((((((((っ･ω･)っ ﾌﾞｰﾝ
-OTHER	((((；ﾟДﾟ))))ｶﾞｸｶﾞｸﾌﾞﾙﾌﾞﾙ
-OTHER	(。-ω-)zzz. . . (。ﾟωﾟ) ﾊｯ!
-OTHER	(:3[▓▓]
-OTHER	(¦3[▓▓]
-OTHER	=͟͟͞͞ (¦3[▓▓]
+# 1行に「分類<TAB>顔文字<TAB>タグ（Mozc の読み。空白区切り）」
+SMILE	＼(^o^)／	にこにこ にこっ にこ ばんざい おわた おーい はーい
+SMILE	(^o^)	にこにこ にこっ にこ わーい
+SMILE	(^^)	にこにこ にこっ にこ
+SMILE	(*^^*)	にこにこ にこっ にこ
+SMILE	^_^	にこっ にこ
+SMILE	:D	よこおき にこにこ にこっ にこ わーい
+SMILE	・ω・	にこ
+SMILE	(*´ω｀*)	てれ
+SMILE	(^O^)	にこにこ にこっ にこ わーい
+SMILE	(^_^)	にこにこ にこっ にこ
+SMILE	(・∀・)	にこにこ にこっ にこ
+SMILE	(*^_^*)	にこにこ にこっ にこ わーい
+SMILE	:)	よこおき すまいる またね
+SMILE	(*´∀｀*)	てれ またーり うっとり
+SMILE	(*´∀｀)	てれ
+SMILE	(^O^)／	にこにこ おーい はーい
+SMILE	(^○^)	にこにこ にこっ にこ わーい
+SMILE	(^^)/	にこにこ おーい はーい ではでは
+SMILE	(^q^)	にこにこ にこっ にこ よだれ
+SMILE	(⌒▽⌒)	にこにこ にこっ にこ にゃー
+SMILE	(^.^)	にこにこ にこっ にこ
+SMILE	;)	よこおき うぃんく ういんく にこにこ にこっ にこ
+SMILE	（＾ν＾）	にゅっ にこにこ にこっ にこ
+SMILE	(#^.^#)	にこにこ にこっ にこ
+SMILE	(#^^#)	にこっ にこ にこにこ
+SMILE	(^_-)	にこにこ ういんく うぃんく
+SMILE	(*´Д｀)	てれ あーん
+SMILE	(*´艸｀*)	てれ ぽっ きゃっ
+SMILE	(*´ｪ`*)	てれ ぽっ
+SMILE	(*´ω`*)	てれ
+SMILE	(●´ω｀●)	てれ にこ にこにこ ぽっ
+SMILE	(●´ϖ`●)	にこ にこにこ にこっ
+SMILE	(*´ڡ`●)	ぺろ
+SMILE	(๑´ڡ`๑)	ぺろ ぺろっ おいしい
+SMILE	٩(๑´3｀๑)۶	ばんざい
+SMILE	(๑˙❥˙๑)	くちびる
+SMILE	(^^♪	にこにこ にこっ にこ
+SMILE	(^。^)	にこにこ にこっ にこ わーい
+SMILE	(^・^)	にこにこ にこっ にこ
+SMILE	(^o^)v	にこにこ にこっ にこ ぶい ぴーす
+SMILE	(^_^)v	にこにこ にこっ にこ ぶい ぴーす
+SMILE	(^O^)v	ぶい ぴーす
+SMILE	(^^)v	にこにこ にこっ にこ ぶい ぴーす
+SMILE	(*^^)v	にこにこ にこっ にこ ぶい ぴーす
+SMILE	(*^。^*)	にこにこ にこっ にこ
+SMILE	(*^▽^*)	てれ
+SMILE	（*^_^*）	にこにこ にこっ にこ
+SMILE	（＾ｖ＾）	にこにこ にこっ にこ わーい
+SMILE	（＾◇＾）	にこにこ にこっ にこ わーい
+SMILE	（＾ｕ＾）	にこにこ にこっ にこ
+SMILE	（ ＾ν＾）	にゅっ にこにこ にこっ にこ
+SMILE	（●＾o＾●）	にこにこ にこっ にこ わーい
+SMILE	(｡･･｡)	てれ
+SMILE	(｡>﹏<｡)	てれ はずかしい
+SMILE	(>ω<)	うれしい
+SMILE	(〃ω〃)	てれ
+SMILE	(〃∇〃)	てれ
+SMILE	(*ﾟ∀ﾟ)	にこ にこにこ にこっ つー
+SMILE	(*ﾉｪﾉ)ｷｬｰ	てれ きゃー
+SMILE	(^_-)-☆	にこにこ ういんく うぃんく
+SMILE	(^_^)/~	ばいばい さようなら さよなら
+SMILE	(^_^)/	にこにこ にこっ にこ おーい はーい
+SMILE	(^o^)／	にこにこ おーい はーい
+SMILE	(^o^)丿	にこにこ にこっ にこ はーい てをあげて
+SMILE	ヽ(^o^)丿	にこにこ ばんざい
+SMILE	!(^o^)!	にこにこ にこっ にこ ぴんぽーん
+SMILE	ヽ(^。^)ノ	にこにこ にこっ にこ ばんざい
+SMILE	ヽ(´ｴ`)ﾉ	ばんざい
+SMILE	ヽ(=´▽`=)ﾉ	わーい ばんざい
+SMILE	(=^･^=)	にこ にこにこ にこっ
+SMILE	(^_^.)	にこにこ にこっ にこ
+SMILE	(*μ_μ)	てれ
+SMILE	( ´∀｀)	もなー にこ にこにこ にこっ
+SMILE	(ﾉ´∀｀*)	てれ
+SMILE	(о´∀`о)	にこ
+SMILE	（ ・∀・）	もららー
+SMILE	（ ﾟ∀ﾟ ）	にこにこ にこ にこっ
+SMILE	(≧▽≦)	うれしい
+SMILE	(≧∀≦)	にこ
+SMILE	(≧∇≦)b	うれしい いい いいね
+SMILE	（≧∇≦）	にこ
+SMILE	ლ(´ڡ`ლ)	ぺろ おいしい
+SMILE	٩(♡ε♡ )۶	はーと
+SMILE	ヽ(｀▽´)/	わーい ばんざい
+SMILE	(ㆁωㆁ*)	てれ
+SMILE	(ｕ_ｕ*)	てれ ぽっ
+SMILE	(^0_0^)	にこにこ めがね にこ にこっ
+SMILE	^m^	にこにこ にこ にこっ
+SMILE	:-)	よこおき すまいる こんにちは なんちゃって
+SMILE	|:3ミ	よこおき ばかぼんのぱぱ
+SMILE	・ｖ・	にこ
+SMILE	<3	よこおき はーと
+SMILE	：8]	よこおき ごりら どうぶつ
+SMILE	ʕ•ٹ•ʔ	どうぶつ
+SMILE	(•ө•)♡	はーと
+SMILE	＼(-o-)／	わーい にこにこ ばんざい
+SMILE	＼(~o~)／	にこにこ ばんざい
+SMILE	＼(^o^)／ｵﾜﾀ	おわた
+SMILE	(^^)/~~~	ばいばい さようなら さよなら
+SMILE	(^.^)/~~~	ばいばい さようなら さよなら
+SMILE	(@^^)/~~~	ばいばい さようなら さよなら
+SMILE	($・・)/~~~	ばいばい さようなら さよなら
+SMILE	(/･ω･)/	ばんざい
+SMILE	(　･ิω･ิ)	まゆ きり きりっ
+SMILE	(･ิω･ิ)	まゆ
+SMILE	( ･ิω･ิ)	まゆ きり きりっ
+SMILE	( ･ิϖ･ิ)	まゆ
+SMILE	(*ﾉω・*)ﾃﾍ	てれ ぽっ てへ
+SMILE	(*'ω'*)	てれ
+SMILE	(*‘ω‘ *)	にこ にこにこ
+SMILE	(´vωv`*)	てれ
+SMILE	(*´ｪ｀*)ﾎﾟｯ	てれ ぽっ
+SMILE	(⌒,_ゝ⌒)	にこっ ぷっ
+SMILE	(*>_<*)ﾉ	てれ
+SMILE	(￣ー￣)ﾆﾔﾘ	にやり
+SMILE	(￣ー￣)ｂｸﾞｯ!	ぐっ
+SMILE	( ´∀｀)bｸﾞｯ!	ぐっ
+SMILE	( ・∀・)ｲｲ!!	いい
+SMILE	(・∀・)ｲｲ!!	いい
+SMILE	(・∀・)ｲｲﾈ!!	いいね
+SMILE	(o・ω・o)	にこ にこにこ
+SMILE	(//∇//)	てれ
+SMILE	❤(ӦｖӦ｡)	てれ はーと
+SMILE	•̀.̫•́✧	きりっ
+SMILE	ʕ•̀ω•́ʔ✧	どうぶつ
+SMILE	(๑•̀ㅁ•́๑)✧	きりっ
+SMILE	(๑•̀ㅂ•́)و✧	よし ぐっ
+SMILE	( ^ω^ )ﾆｺﾆｺ	にこにこ
+SMILE	( ^)o(^ )	にこにこ わーい
+SMILE	(∩´∀｀)∩ﾜｰｲ	わーい
+SMILE	v(´∀｀*v)ﾋﾟｰｽ	ぴーす ぶい
+SMILE	( ´ ▽ ` )ﾉ	はーい
+SMILE	( ｰ`дｰ´)ｷﾘｯ	きりっ まゆ
+SMILE	ヾ(｡>﹏<｡)ﾉﾞ✧*。	うれしい
+SMILE	(*˘︶˘*).｡.:*♡	はーと
+SMILE	(人´∀｀)．☆．。．:*･ﾟ	うっとり
+SMILE	( T_T)＼(^-^ )	よしよし
+SMILE	(^ム^)	にこにこ にこっ にこ わーい
+SURPRISE	(✽ ﾟдﾟ ✽)	ぽかーん びっくり
+SURPRISE	( ﾟдﾟ)ﾎﾟｶｰﾝ	ぽかーん
+SURPRISE	＼(◎o◎)／	びっくり
+SWEAT	^^;	にこにこ あせ ぎくっ ぽりぽり
+SWEAT	(^_^;)	にこにこ あせ ぎくっ ぽりぽり
+SWEAT	(-_-;)	ぎくっ あせ じろ じとっ じと じとー
+SWEAT	(-.-;)	じとっ じと じとー ぎくっ
+SWEAT	(・・;)	びくっ びっくり めがてん あせ
+SWEAT	(・_・;)	ぎくっ あせ めがてん えー
+SWEAT	(・・;	めがてん なぜ なぞ はてな あせ ぎくっ
+SWEAT	(・。・;	あせ めがてん びくっ
+SWEAT	(；・∀・)	ぎくっ あせ
+SWEAT	(；´∀｀)	あせ
+SWEAT	(；´Д｀)	あせ はぁはぁ
+SWEAT	(^o^;)	わーい にこ にこにこ にこっ あせ ぎくっ
+SWEAT	(^o^;	ぎくっ あせ
+SWEAT	(^.^;	にこにこ あせ ぎくっ ぽりぽり
+SWEAT	(^^ゞ	にこにこ あせ ぎくっ ぽりぽり
+SWEAT	（；^ω^）	あせ
+SWEAT	（；＾ω＾）	あせ
+SWEAT	(゜o゜;	ぎくっ びっくり めがてん あせ えっと えーと
+SWEAT	(~_~;)	あせ ほへー
+SWEAT	(~O~;)	ほへー あせ
+SWEAT	(＠_＠;)	びくっ びっくり めがてん あせ
+SWEAT	(*_*;	びくっ びっくり めがてん あせ
+SWEAT	(ーー;)	ぎくっ あせ じろ じとっ じと じとー
+SWEAT	(_ _;)	ぺこり おじぎ あせ ごめん ごめんなさい
+SWEAT	m(_ _;)m	ぺこり おじぎ あせ ごめん ごめんなさい
+SWEAT	(¯―¯٥)	なみだ なく
+SWEAT	(;´Д｀)ﾊｧﾊｧ	はぁはぁ あせ
+SWEAT	(*´Д`)ﾊｧﾊｧ	はぁはぁ
+SWEAT	(^O^;)	わーい にこっ にこ にこにこ あせ
+SWEAT	(；一_一)	じろ じとっ じと じとー あせ
+SWEAT	Σ(´∀｀；)	どきっ あせ
+SWEAT	Σ(・∀・；)	どきっ あせ
+SWEAT	(・.・;)	めがてん あせ びっくり びくっ
+SWEAT	(=o=;)	てつやあけ あせ ねむい
+SWEAT	^_^;	にこにこ あせ ぎくっ ぽりぽり
+SWEAT	(； ･`ω･´)	あせ
+SWEAT	(； ･`д･´)	あせ まゆ
+SWEAT	(´-﹏-`；)	あせ
+SWEAT	(´ε｀；)ｳｰﾝ…	うーん あせ
+SWEAT	(ㆀ˘･з･˘)	あせ
+SWEAT	( •̀ㅁ•́;)	あせ
+SWEAT	(ー_ー)!!	じとっ じと びっくり
+SWEAT	(;ﾟ∀ﾟ)=3ﾊｧﾊｧ	はぁはぁ あせ
+SWEAT	(;´д｀)ﾄﾎﾎ…	とほほ あせ
+SWEAT	(@@;)	びくっ びっくり めがてん あせ
+SADNESS	(T_T)	しくしく なみだ なく えーん
+SADNESS	(´・ω・｀)	しょぼーん しょんぼり がっかり
+SADNESS	(;_;)	しくしく なみだ なく えーん うるうる
+SADNESS	m(_ _)m	ぺこり ごめん ごめんなさい おじぎ ありがとう
+SADNESS	(´・ω・`)	しょぼーん がっくり がくーり しょんぼり
+SADNESS	m(__)m	ぺこり ごめん ごめんなさい おじぎ
+SADNESS	(._.)	ぺこり どれどれ ごめんなさい ごめん
+SADNESS	(´；ω；｀)	なみだ なく
+SADNESS	＿|￣|○	がっくり がくーり
+SADNESS	(ToT)	しくしく なみだ なく えーん
+SADNESS	(TT)	しくしく なみだ なく えーん
+SADNESS	(TдT)	しくしく なみだ なく えーん
+SADNESS	(TOT)	しくしく なみだ なく えーん
+SADNESS	(;O;)	しくしく なみだ なく えーん
+SADNESS	(*´﹃｀*)	だらー
+SADNESS	(ヽ´ω`)	ぐったり げっそり
+SADNESS	٩(๑´0`๑)۶	うわーん
+SADNESS	(;_;	しくしく なみだ うるうる
+SADNESS	(/_;)	しくしく なみだ なく えーん
+SADNESS	(:_;)	しくしく なみだ なく えーん うるうる
+SADNESS	(｡ŏ﹏ŏ)	うーん
+SADNESS	(_ _)	ぺこり ごめん ごめんなさい おじぎ
+SADNESS	_(_^_)_	ぺこり ごめん ごめんなさい おじぎ
+SADNESS	_(._.)_	ぺこり ごめん ごめんなさい おじぎ
+SADNESS	(ﾉД`)ｼｸｼｸ	しくしく なみだ なく えーん
+SADNESS	(´Д｀)ﾊｧ…	はぁ
+SADNESS	(ﾟДﾟ)ﾊｧ?	はぁ
+SADNESS	(;_:)	しくしく なみだ なく えーん
+SADNESS	(　；∀；)	しくしく なく なみだ えーん
+SADNESS	( ；∀；)	なみだ しくしく なく えーん
+SADNESS	(´Д⊂ヽ	しくしく なみだ えーん
+SADNESS	٩(′д‵)۶	はぁ うわーん
+SADNESS	(｀；ω；´)	ぶわっ なく なみだ
+SADNESS	;-(	よこおき なく なみだ しくしく
+SADNESS	・３・	ぶー
+SADNESS	−３−	ぶー
+SADNESS	•́ε•̀٥	ぶー
+SADNESS	(ToT)/~~~	ばいばい さようなら さよなら
+SADNESS	(T_T)/~~~	ばいばい さようなら さよなら
+SADNESS	(;_;)/~~~	ばいばい さようなら さよなら なみだ なく えーん
+SADNESS	( ´Д｀)=3	ためいき はぁ
+SADNESS	( TДT)	なみだ なく えーん
+SADNESS	( ･ั﹏･ั)	うーん
+SADNESS	(･ัω･ั)	うーん
+SADNESS	(´；ω；｀)ｳｯ…	うっ なみだ なく しくしく
+SADNESS	(´；ω；｀)ﾌﾞﾜｯ	ぶわっ なみだ なく しくしく
+SADNESS	(つд⊂)ｴｰﾝ	えーん
+SADNESS	(´д⊂)‥ﾊｩ	はぅ
+SADNESS	(´Д⊂ｸﾞｽﾝ	ぐすん なく
+SADNESS	(´・ω・｀)ｼｮﾎﾞｰﾝ	しょぼーん
+SADNESS	(´・ω:;.:...	しょぼーん
+SADNESS	｡ﾟ(ﾟ´Д｀ﾟ)ﾟ｡	しくしく なく えーん なみだ
+SADNESS	(´ . .̫ . `)	しょぼーん
+SADNESS	(๑´•.̫ • `๑)	しょぼーん
+SADNESS	｡･ﾟ･(ﾉД`)･ﾟ･｡	なみだ しくしく えーん
+SADNESS	｡･ﾟ･(ﾉ∀`)･ﾟ･｡	なみだ なく えーん
+SADNESS	(´°̥̥̥̥̥̥̥̥ω°̥̥̥̥̥̥̥̥｀)	なみだ なく
+SADNESS	(__)	ぺこり ごめん ごめんなさい おじぎ
+DISPLEASURE	(-_-)	じとっ じと じとー むっ
+DISPLEASURE	(-.-)	じとっ じと じとー むっ
+DISPLEASURE	(--)	むか
+DISPLEASURE	(・へ・)	むか
+DISPLEASURE	٩(๑òωó๑)۶	むか むかっ むきー ぷんぷん
+DISPLEASURE	٩(๑`^´๑)۶	むか むかっ むきー ぷんぷん
+DISPLEASURE	（●｀ε´●）	ぷんぷん いかり むか
+DISPLEASURE	(｀´）	むか むかー
+DISPLEASURE	(~o~)	ほへー
+DISPLEASURE	(~_~)	ほへー
+DISPLEASURE	(~O~)	ほへー
+DISPLEASURE	(~_~メ)	むか むかー
+DISPLEASURE	(-_-メ)	むか
+DISPLEASURE	(ー_ー;)	じろ じとっ じと じとー あせ
+DISPLEASURE	(ー_ー)	じとっ じとー
+DISPLEASURE	((+_+))	うーん
+DISPLEASURE	(=_=;)	てつやあけ ねむい
+DISPLEASURE	(=_=)	てつやあけ てつや ねむい
+DISPLEASURE	( 一一)	じろ じとー じと じとっ
+DISPLEASURE	(# ﾟДﾟ)	いかり むか
+DISPLEASURE	(ーー゛)	むか
+DISPLEASURE	(－－〆)	むか むかー
+DISPLEASURE	（#^ω^）	いかり むか ぴきぴき
+DISPLEASURE	ヽ(｀Д´#)ﾉ	むか むかっ うわーん
+DISPLEASURE	:|	よこおき しんけん
+DISPLEASURE	:(	よこおき おこる かなしい やだね～
+DISPLEASURE	:-(	よこおき おこる かなしい やだね～
+DISPLEASURE	:-P	よこおき したぺろり
+DISPLEASURE	(#･∀･)	いかり きー
+DISPLEASURE	ﾈﾑｲ(´･ωゞ)	ねむい
+DISPLEASURE	ヽ(`Д´)ﾉﾌﾟﾝﾌﾟﾝ	ぷんぷん こら いかり
+DISPLEASURE	ヽ(｀Д´#)ﾉ ﾑｷｰ!!	むきー
+DISPLEASURE	（´-`）.｡oO	うーん
+DISPLEASURE	(^_^メ)	にこにこ むか ぴくぴく やくざ
+OTHER	☆彡	きらきら ほし ながれぼし
+OTHER	(*_*)	びくっ びっくり めがてん
+OTHER	(ﾟ∀ﾟ)	あひゃ びっくり めがてん
+OTHER	(´ε｀ )	ちゅっ
+OTHER	☆ミ	きらきら ほし ながれぼし
+OTHER	(p_-)	むしめがね
+OTHER	(..)	どれどれ
+OTHER	φ(..)	めもめも
+OTHER	(・_・)	びくっ びっくり めがてん えー
+OTHER	(・o・)	びくっ びっくり めがてん ぽかーん
+OTHER	(・・)	めがてん びっくり びくっ しーん
+OTHER	(・・?	めがてん なぜ なぞ はてな
+OTHER	(・。・)	めがてん びっくり びくっ
+OTHER	(^Q^)	じゅるっ にこっ
+OTHER	(^m^)	とんとん
+OTHER	(^ρ^)	あひゃ
+OTHER	(゜゜)	うーん えっと えーと
+OTHER	(゜o゜)	おーい
+OTHER	(゜-゜)	うーん えっと えーと
+OTHER	(゜_゜)	うーん えっと えーと
+OTHER	(゜.゜)	うーん えっと えーと
+OTHER	(゜レ゜)	うーん
+OTHER	(@_@)	びくっ びっくり めがてん
+OTHER	(@@)	めがてん びっくり びくっ
+OTHER	(@_@。	びくっ びっくり めがてん
+OTHER	(+_+)	びくっ びっくり まぶしい うーん
+OTHER	(+o+)	うーん
+OTHER	(｡･_･｡)	うーん
+OTHER	(ΦωΦ)	ねこ どうぶつ
+OTHER	_(┐「ε:)_	ばた たかざわじゅんすけ
+OTHER	_(:3」∠)_	たかざわじゅんすけ
+OTHER	( ﾟдﾟ)	ぽかーん
+OTHER	( ﾟдﾟ )	みんな みるな
+OTHER	( ﾟдﾟ )彡	ふりむき
+OTHER	(´ﾟдﾟ｀)	びっくり
+OTHER	(ﾟдﾟ)！	びっくり
+OTHER	ヮ(ﾟдﾟ)ォ!	わお
+OTHER	( ﾟдﾟ)ﾊｯ!	はっ びっくり
+OTHER	( ﾟ∀ﾟ)o彡°	じょるじゅ
+OTHER	(ﾟ∀ﾟ)ｱﾋｬ	あひゃ
+OTHER	ﾍ(ﾟ∀ﾟﾍ)ｱﾋｬ	あひゃ
+OTHER	Σ(ﾟ∀ﾟﾉ)ﾉｷｬｰ	きゃー びっくり
+OTHER	(ﾉ∀`)ｱﾁｬｰ	あちゃー
+OTHER	(ﾟдﾟ)ｳﾏｰ	うまー
+OTHER	|дﾟ)ﾁﾗｯ	ちらっ
+OTHER	(・д・)ﾁｯ	ちっ
+OTHER	(/ω・＼)ﾁﾗｯ	ちらっ
+OTHER	(-ω☆)ｷﾗﾘ	きらり
+OTHER	(-д☆)ｷﾗｯ	きらっ
+OTHER	(-_-)zzz	ねてる いねむり ふてね ねる
+OTHER	／(^o^)＼	おわた
+OTHER	ヽ(´ー｀)ノ	またーり ばんざーい
+OTHER	(=^・^=)	どうぶつ ねこ
+OTHER	(=^・・^=)	どうぶつ ねこ
+OTHER	(?_?)	なぜ なぞ はてな
+OTHER	(,,ﾟДﾟ)	ぎこ
+OTHER	Σ(ﾟДﾟ)	うおっ びっくり ぎくっ
+OTHER	(≧∇≦)/	いえい
+OTHER	((´^ω^))	ぷぎー
+OTHER	♪～(´ε｀ )	くちぶえ
+OTHER	∠( ﾟдﾟ)／	びしっ
+OTHER	((≡ﾟ♀ﾟ≡))	ねこ
+OTHER	σ(ﾟ∀ﾟ )ｵﾚ	おれ
+OTHER	ヽ(ﾟ∀｡)ﾉｳｪ	うぇ
+OTHER	ψ(｀∇´)ψ	かもーん
+OTHER	(｀･ω･´)ゞ	けいれい しゃきーん びしっ
+OTHER	<(｀･ω･´)	けいれい
+OTHER	く(｀･ω･´)	けいれい
+OTHER	∠(｀・ω・´)	けいれい
+OTHER	:-O	よこおき さけび ぼうぜん
+OTHER	:-|	よこおき どうしましょう・・
+OTHER	○o。	ごぼごぼ
+OTHER	○o。.	ごぼごぼ ぶくぶく あわ
+OTHER	Ｃ:。ミ	どうぶつ たこ
+OTHER	|彡ｻｯ	さっ
+OTHER	くコ:彡	どうぶつ いか
+OTHER	●～*	ばくだん
+OTHER	.。o○	ごぼごぼ ぶくぶく あわ
+OTHER	ʕ•ӫ̫͡•ʔ	どうぶつ
+OTHER	ʕº̫͡ºʔ	どうぶつ
+OTHER	Uo･ｪ･oU	どうぶつ いぬ
+OTHER	U^ｪ^U	どうぶつ いぬ
+OTHER	＼(◎o◎)／！	びっくり
+OTHER	( ´ー｀)y-~~	たばこ いっぷく
+OTHER	( ･`ω･´)	まゆ しゃきーん
+OTHER	( ･`д･´)	まゆ しゃきーん
+OTHER	( ･´ｰ･｀)どや	どや どやがお
+OTHER	(*´σｰ｀)ｴﾍﾍ	えへへ
+OTHER	（´(ｪ)｀）	くまー くま どうぶつ
+OTHER	（・(ｪ)・）	くまー くま どうぶつ
+OTHER	（*´▽｀*）	もえ
+OTHER	(*´ω｀*)ﾓｷｭ	もきゅ
+OTHER	(´∀｀*)ｳﾌﾌ	うふふ
+OTHER	( ´,_ゝ｀)ﾌﾟｯ	ぷっ
+OTHER	(*￣(ｴ)￣*)	どうぶつ くま
+OTHER	ｶﾜ(・∀・)ｲｲ!!	かわいい
+OTHER	（・∀・）ﾆﾔﾆﾔ	にやにや
+OTHER	(人∀・)ﾀﾉﾑ	たのむ
+OTHER	_φ(･_･	めも
+OTHER	(*°∀°)=3	もえ
+OTHER	（ ＾ω＾）おっ	おっ
+OTHER	( ˘ω˘)ｽﾔｧ	すやあ すやぁ
+OTHER	( ˘ω˘)ｸｿﾈﾐ	くそねみ
+OTHER	( ^^) _U~~	おちゃ
+OTHER	( ^^) _旦~~	おちゃ
+OTHER	( ﾟДﾟ)y─┛~~	たばこ いっぷく
+OTHER	( ﾟдﾟ )ｸﾜｯ!!	くわっ
+OTHER	( ﾟдﾟ )彡そう！	そう ふりむき
+OTHER	щ(ﾟдﾟщ)ｶﾓｰﾝ	かもーん
+OTHER	(ﾟＡﾟ;)ｺﾞｸﾘ	ごくり あせ
+OTHER	(ﾟ∀ﾟ)ｷﾀｺﾚ!!	きたこれ
+OTHER	(;ﾟ∀ﾟ)=3ﾑｯﾊｰ	むっはー むはー
+OTHER	ヽ(ﾟ∀ﾟ)ﾉ ﾊﾟｯ☆	ぱっ
+OTHER	Σヽ(｀д´；)ﾉ うおおおお！	うおお うおおおお
+OTHER	|ω・｀)ﾉ ﾔｧ	やぁ
+OTHER	┐(´д｀)┌ﾔﾚﾔﾚ	やれやれ
+OTHER	( ´ー｀)ﾌｩｰ．．．	ふぅ
+OTHER	(´～｀)ﾓｸﾞﾓｸﾞ	もぐもぐ
+OTHER	(つд⊂)ｺﾞｼｺﾞｼ	ごしごし
+OTHER	(つ∀-)ｵﾔｽﾐｰ	おやすみ ねる
+OTHER	(-。-)y-゜゜゜	いっぷく たばこ
+OTHER	(^。^)y-.。o○	いっぷく たばこ
+OTHER	（｀ェ´）ﾋﾟｬｰ	ぴゃー
+OTHER	☆（ゝω・）vｷｬﾋﾟ	きゃぴ
+OTHER	（＾ω＾）ﾍﾟﾛﾍﾟﾛ	ぺろぺろ
+OTHER	(ΦωΦ)ﾌﾌﾌ…	ふふふ
+OTHER	ヽ(･ω･)/ｽﾞｺｰ	ずこー
+OTHER	(｢・ω・)｢ｶﾞｵｰ	がおー
+OTHER	(｀・ω・´)ｼｬｷｰﾝ	しゃきーん
+OTHER	(´∀｀∩)↑age↑	あげ
+OTHER	ε-(´∀｀*)ﾎｯ	ほっ
+OTHER	ﾟ(ﾟ´ω`ﾟ)ﾟ｡ﾋﾟｰ	ぴー
+OTHER	ι(´Д｀υ)ｱﾂｨｰ	あついー
+OTHER	φ(..)メモメモ	めも めもめも
+OTHER	Ω＼ζ°)ﾁｰﾝ	ちーん
+OTHER	¯\_(ツ)_/¯	すくめる
+OTHER	┌(_Д_┌ )┐	ぶりっじ
+OTHER	(  Д ) ﾟ ﾟ	ぽーん
+OTHER	(╯°□°）╯︵ ┻━┻	ちゃぶだい
+OTHER	(ノ｀Д´)ノ彡┻━┻	ちゃぶだい ちゃぶだいがえし
+OTHER	( ｀・∀・´)ﾉﾖﾛｼｸ	よろしく
+OTHER	(ヾﾉ･∀･`)ﾑﾘﾑﾘ	むりむり
+OTHER	(ヾﾉ･∀･`)ﾅｲﾅｲ	ないない
+OTHER	ε≡≡ﾍ( ´Д`)ﾉ	だっしゅ
+OTHER	ヾ(*´∀｀*)ﾉｷｬｯｷｬ	きゃっ きゃっきゃ
+OTHER	((o(´∀｀)o))ﾜｸﾜｸ	わくわく
+OTHER	(σ・∀・)σｹﾞｯﾂ!!	げっつ
+OTHER	( ﾟ∀ﾟ)･∵. ｸﾞﾊｯ!!	ぐはっ
+OTHER	＿|￣|○ il||li	がーん
+OTHER	⊂ﾟＵ┬───┬~	いぬ どうぶつ みにちゅあだっくす
+OTHER	m9(^Д^)ﾌﾟｷﾞｬｰ	ぷぎゃー
+OTHER	(*´･ω･)(･ω･｀*)ﾈｰ	ねー
+OTHER	c(`Д´と⌒ｃ)つ彡 ﾔﾀﾞﾔﾀﾞ	やだやだ
+OTHER	(-_-)/~~~ピシー!ピシー!	ぴしー
+OTHER	(゜∀。)ﾜﾋｬﾋｬﾋｬﾋｬﾋｬﾋｬ	あひゃ わひゃ
+OTHER	( ‘д‘⊂彡☆))Д´) ﾊﾟｰﾝ	ぱーん
+OTHER	工ｴｴｪｪ(´д｀)ｪｪｴｴ工	ええ えぇ
+OTHER	ｷﾀ━━━━(ﾟ∀ﾟ)━━━━!!	きたー
+OTHER	(((((((((((っ･ω･)っ ﾌﾞｰﾝ	ぶーん
+OTHER	((((；ﾟДﾟ))))ｶﾞｸｶﾞｸﾌﾞﾙﾌﾞﾙ	がくぶる
+OTHER	(。-ω-)zzz. . . (。ﾟωﾟ) ﾊｯ!	ねる ぐーぐー
+OTHER	(:3[▓▓]	ねる ふとん
+OTHER	(¦3[▓▓]	ねる ふとん
+OTHER	=͟͟͞͞ (¦3[▓▓]	ねる ふとん

@@ -7,8 +7,13 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.icu.text.BreakIterator
-import android.graphics.drawable.ColorDrawable
-import android.graphics.drawable.RippleDrawable
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.text.Editable
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.InputConnection
+import android.widget.EditText
+import android.widget.ProgressBar
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -24,7 +29,10 @@ import dev.jpkeyboard.R
 
 /**
  * 絵文字・記号の一覧。ツールバーの「絵文字・記号」で開き、キーボードの場所に重ねて出す。
- * 上にタブ（最近・顔・顔文字・絵…）、真ん中に一覧、下に「あいう」（キーボードに戻る）と削除。
+ * 上にタブ（最近・記号…・顔文字・顔・絵…）、真ん中に一覧、その下に検索欄、いちばん下に「あいう」（キーボードに戻る）と削除。
+ * 長押しすると、その文字のタグを直す設定の画面を開く。
+ * 検索欄をタップすると、キーボードの入力先がこの欄になり（[searchField]）、欄はキーボードの上に移る（[detachSearchRow]）。
+ * 改行で探して、結果を「検索」のタブに出す（[showResults]）
  */
 @SuppressLint("ViewConstructor")
 class SymbolPanel(
@@ -34,6 +42,12 @@ class SymbolPanel(
     private val onClose: () -> Unit,
     /** 最近使った文字（新しい順） */
     private val recent: () -> List<String>,
+    /** 登録した顔文字（「顔文字」の先頭に出す） */
+    private val userKaomoji: () -> List<String>,
+    /** 長押し（その文字のタグを直す） */
+    private val onLongPress: (String) -> Unit,
+    /** 検索欄をタップした（キーボードの入力先を検索欄にする） */
+    private val onSearchTap: () -> Unit,
 ) : LinearLayout(context) {
     private val theme = KeyboardTheme.current(context)
 
@@ -68,6 +82,66 @@ class SymbolPanel(
 
     private var categories: List<SymbolCatalog.Category> = emptyList()
 
+    /** 検索の結果。探したことがなければ null（「検索」のタブを出さない） */
+    private var results: List<String>? = null
+    private var selected = 0
+
+    private val searchInput = EditText(context).apply {
+        typeface = KeyboardFonts.regular(context)
+        setTextColor(textColor)
+        setHintTextColor(hintColor)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        hint = "検索"
+        isSingleLine = true
+        gravity = Gravity.CENTER_VERTICAL or Gravity.START
+        setPadding((12 * d).toInt(), 0, (12 * d).toInt(), 0)
+        // キーボード自身の画面の中なので、フォーカスは取らせない。文字はキーボードから [searchField] で書き込む
+        showSoftInputOnFocus = false
+        isFocusable = false
+        isFocusableInTouchMode = false
+        isClickable = true
+        isLongClickable = false
+        background = fieldBackground(false)
+        setOnClickListener { onSearchTap() }
+    }
+    private val searchProgress = ProgressBar(context).apply {
+        indeterminateTintList = ColorStateList.valueOf(hintColor)
+        visibility = View.GONE
+    }
+
+    /** 検索欄の段。打っているあいだはキーボードの上に移す */
+    val searchRow: FrameLayout = FrameLayout(context).apply {
+        background = theme.paper(context)
+        val p = (6 * d).toInt()
+        setPadding((8 * d).toInt(), p, (8 * d).toInt(), p)
+        addView(searchInput, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        val size = (20 * d).toInt()
+        addView(searchProgress, FrameLayout.LayoutParams(size, size, Gravity.END or Gravity.CENTER_VERTICAL).apply {
+            marginEnd = (12 * d).toInt()
+        })
+    }
+
+    /** 検索欄の高さ（px） */
+    val searchRowHeight = (48 * d).toInt()
+
+    /** 検索欄。キーボードの入力先をここにしているあいだ使う */
+    val searchField = object : OwnField {
+        override val connection: InputConnection = object : BaseInputConnection(searchInput, true) {
+            override fun getEditable(): Editable = searchInput.editableText
+        }
+        override val ownText: String get() = searchInput.text.toString()
+        override fun setEditing(on: Boolean) {
+            searchInput.background = fieldBackground(on)
+        }
+    }
+
+    private fun fieldBackground(editing: Boolean) = GradientDrawable().apply {
+        cornerRadius = 0f
+        setColor(Color.TRANSPARENT)
+        val line = theme.lineWidth(context).toInt().coerceAtLeast(1)
+        if (editing) setStroke((1 * d).toInt().coerceAtLeast(2), textColor) else setStroke(line, theme.strongLine)
+    }
+
     /** 1マスの幅（px） */
     private var cellWidth = 44 * d
 
@@ -86,6 +160,7 @@ class SymbolPanel(
             addView(empty, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         }
         addView(body, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        addView(searchRow, LayoutParams(LayoutParams.MATCH_PARENT, searchRowHeight))
         addView(bottomBar, LayoutParams(LayoutParams.MATCH_PARENT, (44 * d).toInt()))
     }
 
@@ -96,19 +171,62 @@ class SymbolPanel(
         cellWidth = w.toFloat() / gridLayout.spanCount
     }
 
-    /** 開くたびに呼ぶ。最近使った文字があればそのタブから、なければ「顔」から出す */
+    /** 開くたびに呼ぶ。最近使った文字があればそのタブから、なければ「記号」から出す。検索の結果は開き直すと消す */
     fun open() {
-        if (categories.isEmpty()) {
-            categories = SymbolCatalog.categories(context)
-            buildTabs()
-        }
+        if (categories.isEmpty()) categories = SymbolCatalog.categories(context)
+        results = null
+        searchInput.setText("")
+        setSearching(false)
+        buildTabs()
         select(if (recent().isNotEmpty()) 0 else 1)
+    }
+
+    /** 検索欄の段を一覧から外す（キーボードの上に移すため） */
+    fun detachSearchRow(): View {
+        removeView(searchRow)
+        return searchRow
+    }
+
+    /** 検索欄の段を一覧に戻す */
+    fun attachSearchRow() {
+        (searchRow.parent as? ViewGroup)?.removeView(searchRow)
+        addView(searchRow, indexOfChild(bottomBar), LayoutParams(LayoutParams.MATCH_PARENT, searchRowHeight))
+    }
+
+    /** LFM3 が言葉を考えているあいだ、検索欄の右に回るしるしを出す */
+    fun setSearching(on: Boolean) {
+        searchProgress.visibility = if (on) View.VISIBLE else View.GONE
+    }
+
+    /** 検索の結果を「検索」のタブに出す（なければ足して選ぶ） */
+    fun showResults(items: List<String>) {
+        val first = results == null
+        results = items
+        if (first) buildTabs()
+        if (first || selected == SEARCH_TAB) select(SEARCH_TAB)
+    }
+
+    /** 探す対象（すべての分類の文字と登録した顔文字） */
+    fun allItems(): List<String> {
+        if (categories.isEmpty()) categories = SymbolCatalog.categories(context)
+        return (userKaomoji() + categories.flatMap { it.items }).distinct()
+    }
+
+    /** タブの並び。最近、（探したら）検索、分類 */
+    private fun labels(): List<String> =
+        listOf("最近") + (if (results != null) listOf("検索") else emptyList()) + categories.map { it.label }
+
+    private fun itemsOf(index: Int): List<String> {
+        if (index == 0) return recent()
+        val r = results
+        if (r != null && index == SEARCH_TAB) return r
+        val c = categories[index - if (r != null) 2 else 1]
+        return if (c.label == SymbolCatalog.KAOMOJI) (userKaomoji() + c.items).distinct() else c.items
     }
 
     private fun buildTabs() {
         tabs.removeAllViews()
-        val labels = listOf("最近") + categories.map { it.label }
-        labels.forEachIndexed { i, label ->
+        labels().forEachIndexed { i, label ->
             tabs.addView(TextView(context).apply {
                 typeface = KeyboardFonts.regular(context)
                 text = label
@@ -124,18 +242,22 @@ class SymbolPanel(
 
     @SuppressLint("NotifyDataSetChanged")
     private fun select(index: Int) {
+        selected = index
         for (i in 0 until tabs.childCount) {
             (tabs.getChildAt(i) as TextView).apply {
                 setTextColor(if (i == index) textColor else hintColor)
                 typeface = if (i == index) KeyboardFonts.bold(context) else KeyboardFonts.regular(context)
             }
         }
-        val items = if (index == 0) recent() else categories[index - 1].items
+        val items = itemsOf(index)
         adapter.items = items
         gridLayout.spanSizeLookup.invalidateSpanIndexCache()
         adapter.notifyDataSetChanged()
         grid.scrollToPosition(0)
+        empty.text = if (index == 0) "まだ使った文字はありません" else "見つかりませんでした"
         empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+        // 選んだタブが見えるように横に送る
+        tabs.getChildAt(index)?.let { tab -> tabScroll.post { tabScroll.smoothScrollTo((tab.left - 24 * d).toInt().coerceAtLeast(0), 0) } }
     }
 
     /** 1字（絵文字なども1字と数える）だけか。顔文字などは小さめの字で、横に長ければ何マスも使う */
@@ -177,6 +299,10 @@ class SymbolPanel(
                 text = s
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, if (single(s)) 24f else LONG_SP)
                 setOnClickListener { onSymbol(s) }
+                setOnLongClickListener {
+                    onLongPress(s)
+                    true
+                }
             }
         }
     }
@@ -184,5 +310,8 @@ class SymbolPanel(
     private companion object {
         /** 顔文字など、2字以上のものの字の大きさ（sp） */
         const val LONG_SP = 16f
+
+        /** 「検索」のタブの位置（「最近」の次） */
+        const val SEARCH_TAB = 1
     }
 }

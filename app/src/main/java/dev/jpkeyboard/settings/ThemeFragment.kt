@@ -86,11 +86,17 @@ class ThemeFragment : PreferenceFragmentCompat() {
         val ctx = requireContext()
         val sample = KeyboardPreview(ctx, KeyboardTheme.load(ctx, prefs))
         preview = sample
-        return LinearLayout(ctx).apply {
+        val page = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             addView(sample, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
             addView(list, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         }
+        // 今の色を組み合わせに保存するのは、右下の浮いたボタンから。一覧の終わりが隠れないよう下に余白を足す
+        (list as? ViewGroup)?.findViewById<androidx.recyclerview.widget.RecyclerView>(androidx.preference.R.id.recycler_view)?.apply {
+            clipToPadding = false
+            setPadding(paddingLeft, paddingTop, paddingRight, paddingBottom + SettingsUi.dp(ctx, 88f))
+        }
+        return SettingsUi.withAddButton(ctx, page, "今の色を保存", R.drawable.ic_save) { saveAsPreset() }
     }
 
     override fun onResume() {
@@ -145,18 +151,6 @@ class ThemeFragment : PreferenceFragmentCompat() {
             Preference(ctx).apply {
                 title = "色の組み合わせ"
                 setOnPreferenceClickListener { choosePreset(); true }
-            },
-        )
-        presetCat.addPreference(
-            Preference(ctx).apply {
-                title = "今の色を組み合わせに保存"
-                setOnPreferenceClickListener { saveAsPreset(); true }
-            },
-        )
-        presetCat.addPreference(
-            Preference(ctx).apply {
-                title = "組み合わせを消す"
-                setOnPreferenceClickListener { deletePresets(); true }
             },
         )
 
@@ -240,9 +234,10 @@ class ThemeFragment : PreferenceFragmentCompat() {
         return presets.filter { it.fixed || it.name !in hidden } + user
     }
 
+    /** 組み合わせを選ぶ。長押しすると消す（既定とシステム既定は消せない） */
     private fun choosePreset() {
         val list = allPresets()
-        AppDialogBuilder(requireContext())
+        val dialog = AppDialogBuilder(requireContext())
             .setTitle("色の組み合わせ")
             .setItems(list.map { it.name }.toTypedArray()) { _, which ->
                 val p = list[which]
@@ -259,6 +254,31 @@ class ThemeFragment : PreferenceFragmentCompat() {
                 prefs.setColor(Prefs.THEME_BAR_BACKGROUND, p.barBackground)
                 prefs.setColor(Prefs.THEME_BAR_TEXT, p.barText)
                 refresh()
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+        dialog.listView?.setOnItemLongClickListener { _, _, which, _ ->
+            val p = list.getOrNull(which) ?: return@setOnItemLongClickListener false
+            if (p.fixed) {
+                android.widget.Toast.makeText(requireContext(), "この組み合わせは消せません", android.widget.Toast.LENGTH_SHORT).show()
+            } else {
+                confirmDeletePreset(p) {
+                    dialog.dismiss()
+                    choosePreset()
+                }
+            }
+            true
+        }
+    }
+
+    /** 組み合わせを1つ消す。消す前に確かめる */
+    private fun confirmDeletePreset(p: Preset, onDeleted: () -> Unit) {
+        AppDialogBuilder(requireContext())
+            .setTitle("「${p.name}」を消しますか？")
+            .setPositiveButton("消す") { _, _ ->
+                prefs.userThemePresets = prefs.userThemePresets.filter { it.optString("name") != p.name }
+                if (presets.any { it.name == p.name }) prefs.hiddenThemePresets = prefs.hiddenThemePresets + p.name
+                onDeleted()
             }
             .setNegativeButton("キャンセル", null)
             .show()
@@ -302,26 +322,6 @@ class ThemeFragment : PreferenceFragmentCompat() {
             android.widget.Toast.makeText(ctx, "「$name」を保存しました", android.widget.Toast.LENGTH_SHORT).show()
             dialog.dismiss()
         }
-    }
-
-    /** 組み合わせを消す。既定とシステム既定は消せない（もとからあるほかのものも消せる） */
-    private fun deletePresets() {
-        val list = allPresets().filter { !it.fixed }
-        if (list.isEmpty()) {
-            android.widget.Toast.makeText(requireContext(), "消せる組み合わせはありません", android.widget.Toast.LENGTH_SHORT).show()
-            return
-        }
-        val checked = BooleanArray(list.size)
-        AppDialogBuilder(requireContext())
-            .setTitle("組み合わせを消す")
-            .setMultiChoiceItems(list.map { it.name }.toTypedArray(), checked) { _, which, isChecked -> checked[which] = isChecked }
-            .setPositiveButton("消す") { _, _ ->
-                val names = list.filterIndexed { i, _ -> checked[i] }.map { it.name }.toSet()
-                prefs.userThemePresets = prefs.userThemePresets.filter { it.optString("name") !in names }
-                prefs.hiddenThemePresets = prefs.hiddenThemePresets + names.filter { n -> presets.any { it.name == n } }
-            }
-            .setNegativeButton("キャンセル", null)
-            .show()
     }
 
     /** RGB のつまみと「#RRGGBB」の欄で色を決めるダイアログ */

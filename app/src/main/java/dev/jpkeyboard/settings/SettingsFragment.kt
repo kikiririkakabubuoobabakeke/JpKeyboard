@@ -350,7 +350,7 @@ class SettingsFragment : Fragment() {
         )
     }
 
-    /** 単語：登録した単語と、英単語の予測と登録 */
+    /** 単語：登録した単語と、英単語の予測と登録、顔文字の登録と絵文字・記号のタグ */
     private fun buildWordsPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
         addView(SettingsUi.sectionHeader(ctx, "日本語"))
         addView(
@@ -364,6 +364,18 @@ class SettingsFragment : Fragment() {
                 addView(SettingsUi.switchRow(ctx, title = "英単語の予測", checked = prefs.englishPrediction) { prefs.englishPrediction = it }.root)
                 addView(SettingsUi.divider(ctx))
                 addView(SettingsUi.actionRow(ctx, title = "英単語の登録", showChevron = true) { openFragment(EnglishWordsFragment(), "英単語の登録") }.root)
+            },
+        )
+        addView(SettingsUi.sectionHeader(ctx, "絵文字と記号"))
+        addView(
+            SettingsUi.card(ctx) {
+                addView(SettingsUi.actionRow(ctx, title = "顔文字の登録", showChevron = true) {
+                    openFragment(SymbolTagsFragment.create(SymbolTagsFragment.MODE_KAOMOJI), "顔文字の登録")
+                }.root)
+                addView(SettingsUi.divider(ctx))
+                addView(SettingsUi.actionRow(ctx, title = "タグ", showChevron = true) {
+                    openFragment(SymbolTagsFragment.create(SymbolTagsFragment.MODE_TAGS), "タグ")
+                }.root)
             },
         )
     }
@@ -939,7 +951,7 @@ class SettingsFragment : Fragment() {
         val ctx = context ?: return
         AppDialogBuilder(ctx)
             .setTitle("設定を初期化")
-            .setMessage("登録した単語・最近使った記号・Gmail のアカウントは残ります。")
+            .setMessage("登録した単語と顔文字・付けたタグ・最近使った記号・Gmail のアカウントは残ります。")
             .setPositiveButton("初期化") { _, _ ->
                 prefs.resetSettings()
                 // Gmail の読み取りはオフに戻るので、動いている見張りも止める

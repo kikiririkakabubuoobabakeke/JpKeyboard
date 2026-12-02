@@ -69,6 +69,13 @@ class TaggerService : Service() {
             worker.execute { runOneTimeCode(requestId, text, callback) }
         }
 
+        override fun symbolWords(requestId: Int, query: String, callback: ITaggerCallback) {
+            latestRequest.set(requestId)
+            val h = handle
+            if (h != 0L) NativeConverter.cancel(h)
+            worker.execute { runSymbolWords(requestId, query, callback) }
+        }
+
         override fun cancel(requestId: Int) {
             if (latestRequest.get() != requestId) return
             latestRequest.incrementAndGet()
@@ -246,6 +253,36 @@ class TaggerService : Service() {
         }
     }
 
+    /** 絵文字・顔文字・記号を探す言葉を考える。モデルがまだなら読み込みを始めて諦める（IME 側は打った言葉だけで探す） */
+    private fun runSymbolWords(requestId: Int, query: String, callback: ITaggerCallback) {
+        if (latestRequest.get() != requestId) return
+        val h = handle
+        if (h == 0L) {
+            loadModel()
+            error(callback, requestId, "not ready")
+            return
+        }
+        val started = SystemClock.elapsedRealtime()
+        val raw = try {
+            NativeConverter.generateRaw(h, SymbolSearchPrompt.build(query), MAX_SYMBOL_TOKENS)
+        } catch (e: Exception) {
+            Log.e(TAG, "symbol generateRaw failed", e)
+            null
+        }
+        if (latestRequest.get() != requestId) return
+        val words = raw?.let { SymbolSearchPrompt.parse(it) }.orEmpty()
+        Log.d(TAG, "symbol words ${words.size} ${SystemClock.elapsedRealtime() - started}ms")
+        if (words.isEmpty()) {
+            error(callback, requestId, "no words")
+            return
+        }
+        try {
+            callback.onResult(requestId, org.json.JSONObject().put("words", org.json.JSONArray(words)).toString())
+        } catch (e: Exception) {
+            Log.w(TAG, "symbol callback failed", e)
+        }
+    }
+
     private fun error(callback: ITaggerCallback, requestId: Int, message: String) {
         try {
             callback.onError(requestId, message)
@@ -269,5 +306,6 @@ class TaggerService : Service() {
         private const val MAX_TOKENS = 80
         private const val MAX_INTENT_TOKENS = 96
         private const val MAX_CODE_TOKENS = 32
+        private const val MAX_SYMBOL_TOKENS = 96
     }
 }

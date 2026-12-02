@@ -425,6 +425,25 @@ class Prefs(context: Context) {
         get() = sp.getString(RECENT_SYMBOLS, null)?.split('\n')?.filter { it.isNotEmpty() } ?: emptyList()
         set(v) = sp.edit().putString(RECENT_SYMBOLS, v.joinToString("\n")).apply()
 
+    /** 使う人が絵文字・顔文字・記号に付けたタグ（文字 → タグ）。もとからのタグに足して、検索で使う */
+    var symbolTags: Map<String, List<String>>
+        get() = runCatching {
+            val o = org.json.JSONObject(sp.getString(SYMBOL_TAGS, "{}").orEmpty())
+            o.keys().asSequence().associateWith { k ->
+                val a = o.getJSONArray(k)
+                List(a.length()) { a.getString(it) }
+            }
+        }.getOrDefault(emptyMap())
+        set(v) = sp.edit().putString(
+            SYMBOL_TAGS,
+            org.json.JSONObject(v.filterValues { it.isNotEmpty() }.mapValues { org.json.JSONArray(it.value) }).toString(),
+        ).apply()
+
+    /** 登録した顔文字（登録した順）。絵文字の一覧の「顔文字」の先頭に出す */
+    var userKaomoji: List<String>
+        get() = sp.getString(USER_KAOMOJI, "").orEmpty().split('\n').filter { it.isNotBlank() }
+        set(v) = sp.edit().putString(USER_KAOMOJI, v.filter { it.isNotBlank() }.distinct().joinToString("\n")).apply()
+
     /**
      * 使う人が作った色の組み合わせ。1つは JSON のオブジェクト
      * {"name", "background", "key", "funcKey", "text", "accent", "tint", "tintPercent", "barBackground", "barText"}（色は省略で既定）
@@ -517,7 +536,7 @@ class Prefs(context: Context) {
     /** 設定を初期化する。登録した単語・最近使った記号・クリップボードの履歴は残す */
     fun resetSettings() {
         // 登録した単語・最近使った記号・クリップボードの履歴・Gmail のアカウント（入れ直すのが手間なもの）は残す
-        val kept = listOf(USER_WORDS, RECENT_SYMBOLS, CLIPBOARD_HISTORY, ENGLISH_USER_WORDS, ENGLISH_LEARNED, USER_THEME_PRESETS, GMAIL_ADDRESS, GMAIL_PASSWORD)
+        val kept = listOf(USER_WORDS, RECENT_SYMBOLS, SYMBOL_TAGS, USER_KAOMOJI, CLIPBOARD_HISTORY, ENGLISH_USER_WORDS, ENGLISH_LEARNED, USER_THEME_PRESETS, GMAIL_ADDRESS, GMAIL_PASSWORD)
             .mapNotNull { key -> sp.getString(key, null)?.let { key to it } }
         sp.edit().clear().apply()
         sp.edit().apply {
@@ -558,6 +577,8 @@ class Prefs(context: Context) {
             setOf("SELECT_ALL", "CUT", "COPY", "TYPE_CLIPBOARD"),
         )
         const val RECENT_SYMBOLS = "recent_symbols"
+        const val SYMBOL_TAGS = "symbol_tags"
+        const val USER_KAOMOJI = "user_kaomoji"
         const val CONTEXT_ALLOWED_BROWSERS = "context_allowed_browsers"
         const val CLIPBOARD_HISTORY = "clipboard_history"
         const val ENGLISH_LEARNING = "english_learning"

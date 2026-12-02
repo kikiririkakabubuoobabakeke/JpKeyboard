@@ -424,13 +424,23 @@ internal object SettingsUi {
     }
 
     /** page の右下に「＋」ボタンを重ねる（一覧に足す操作）。56dp の四角を地の色で塗り、細い線で囲む */
-    fun withAddButton(ctx: Context, page: View, label: String, onClick: () -> Unit): View {
-        val add = TextView(ctx).apply {
-            text = "+"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
-            setTextColor(colorOnSurface(ctx))
-            gravity = Gravity.CENTER
-            includeFontPadding = false
+    fun withAddButton(ctx: Context, page: View, label: String, iconRes: Int? = null, onClick: () -> Unit): View {
+        val add: View = if (iconRes != null) {
+            ImageView(ctx).apply {
+                setImageResource(iconRes)
+                imageTintList = ColorStateList.valueOf(colorOnSurface(ctx))
+                scaleType = ImageView.ScaleType.CENTER
+            }
+        } else {
+            TextView(ctx).apply {
+                text = "+"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
+                setTextColor(colorOnSurface(ctx))
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+            }
+        }
+        add.apply {
             contentDescription = label
             background = RippleDrawable(
                 ColorStateList.valueOf(colorOutlineVariant(ctx)),
