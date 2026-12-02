@@ -15,9 +15,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
-import androidx.preference.Preference
-import androidx.preference.PreferenceCategory
-import androidx.preference.PreferenceFragmentCompat
+import androidx.fragment.app.Fragment
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import dev.jpkeyboard.R
@@ -26,9 +24,9 @@ import dev.jpkeyboard.keyboard.KeyboardTheme
 
 /**
  * キーボードの色を選ぶ画面。色は RGB のつまみか「#RRGGBB」で決める。
- * 選んだ色は次にキーボードを出したときに反映される。
+ * 選んだ色は次にキーボードを出したときに反映される。ほかの設定の画面と同じ部品（[SettingsUi]）で作る
  */
-class ThemeFragment : PreferenceFragmentCompat() {
+class ThemeFragment : Fragment() {
 
     private class Slot(val key: String, val title: String, val summary: String, val default: (KeyboardTheme) -> Int)
 
@@ -76,42 +74,87 @@ class ThemeFragment : PreferenceFragmentCompat() {
     )
 
     private lateinit var prefs: Prefs
-    private val colorPrefs = mutableMapOf<String, Preference>()
+    /** 色ごとの行（丸の見本と値を [refresh] で入れる） */
+    private val colorRows = mutableMapOf<String, Pair<View, SettingsUi.RowHandles>>()
+    private var tintSlider: SettingsUi.SliderRowHandles? = null
     /** 画面の上に固定して出すキーボードの見本 */
     private var preview: KeyboardPreview? = null
     private val prefsListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> updatePreview() }
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
-        val list = super.onCreateView(inflater, container, savedInstanceState)
         val ctx = requireContext()
+        prefs = Prefs(ctx)
         val sample = KeyboardPreview(ctx, KeyboardTheme.load(ctx, prefs))
         preview = sample
+        colorRows.clear()
+        val list = SettingsUi.pageScroll(ctx) {
+            addView(SettingsUi.sectionHeader(ctx, "おまかせ"))
+            addView(
+                SettingsUi.card(ctx) {
+                    addView(SettingsUi.actionRow(ctx, title = "色の組み合わせ", showChevron = true) { choosePreset() }.root)
+                },
+            )
+            addView(SettingsUi.sectionHeader(ctx, "色"))
+            addView(
+                SettingsUi.card(ctx) {
+                    for (slot in slots) {
+                        val row = SettingsUi.actionRow(ctx, title = slot.title, summary = "") { editColor(slot) }
+                        // 先頭に、いまの色の丸を出す（ほかの画面のアイコンと同じ大きさ・間隔）
+                        val dot = View(ctx).apply {
+                            layoutParams = LinearLayout.LayoutParams(SettingsUi.dp(ctx, 36f), SettingsUi.dp(ctx, 36f)).apply {
+                                marginEnd = SettingsUi.dp(ctx, 14f)
+                            }
+                        }
+                        row.root.addView(dot, 0)
+                        colorRows[slot.key] = dot to row
+                        addView(row.root)
+                        addView(SettingsUi.divider(ctx))
+                    }
+                    val tint = SettingsUi.sliderRow(
+                        ctx, title = "色合いの強さ", value = prefs.themeTintPercent, min = 0, max = 60, step = 5, unit = "%",
+                    ) { prefs.setTintPercent(it) }
+                    tintSlider = tint
+                    addView(tint.root)
+                    addView(SettingsUi.divider(ctx))
+                    addView(
+                        SettingsUi.actionRow(ctx, title = "すべて既定に戻す") {
+                            Prefs.THEME_COLOR_KEYS.forEach { prefs.setColor(it, null) }
+                            prefs.setTintPercent(0)
+                            prefs.themeSystemBase = false
+                            tintSlider?.setValue(0, "%")
+                            refresh()
+                        }.root,
+                    )
+                },
+            )
+            // 右下の保存のボタンに一覧の終わりが隠れないよう、下に余白を足す
+            addView(View(ctx), LinearLayout.LayoutParams(1, SettingsUi.dp(ctx, 72f)))
+        }
+        refresh()
         val page = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             addView(sample, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
             addView(list, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         }
-        // 今の色を組み合わせに保存するのは、右下の浮いたボタンから。一覧の終わりが隠れないよう下に余白を足す
-        (list as? ViewGroup)?.findViewById<androidx.recyclerview.widget.RecyclerView>(androidx.preference.R.id.recycler_view)?.apply {
-            clipToPadding = false
-            setPadding(paddingLeft, paddingTop, paddingRight, paddingBottom + SettingsUi.dp(ctx, 88f))
-        }
+        // 今の色を組み合わせに保存するのは、右下の浮いたボタンから
         return SettingsUi.withAddButton(ctx, page, "今の色を保存", R.drawable.ic_save) { saveAsPreset() }
     }
 
     override fun onResume() {
         super.onResume()
-        preferenceManager.sharedPreferences?.registerOnSharedPreferenceChangeListener(prefsListener)
+        requireContext().getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE).registerOnSharedPreferenceChangeListener(prefsListener)
         updatePreview()
     }
 
     override fun onPause() {
-        preferenceManager.sharedPreferences?.unregisterOnSharedPreferenceChangeListener(prefsListener)
+        requireContext().getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(prefsListener)
         super.onPause()
     }
 
     override fun onDestroyView() {
         preview = null
+        tintSlider = null
+        colorRows.clear()
         super.onDestroyView()
     }
 
@@ -138,67 +181,18 @@ class ThemeFragment : PreferenceFragmentCompat() {
         return KeyboardTheme.load(requireContext(), colors, tint)
     }
 
-    override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
-        preferenceManager.sharedPreferencesName = Prefs.NAME
-        val ctx = requireContext()
-        prefs = Prefs(ctx)
-        val screen = preferenceManager.createPreferenceScreen(ctx)
-        preferenceScreen = screen
-
-        val presetCat = PreferenceCategory(ctx).apply { title = "おまかせ" }
-        screen.addPreference(presetCat)
-        presetCat.addPreference(
-            Preference(ctx).apply {
-                title = "色の組み合わせ"
-                setOnPreferenceClickListener { choosePreset(); true }
-            },
-        )
-
-        val colorCat = PreferenceCategory(ctx).apply { title = "色" }
-        screen.addPreference(colorCat)
-        for (slot in slots) {
-            val p = Preference(ctx).apply {
-                isPersistent = false
-                title = slot.title
-                setOnPreferenceClickListener { editColor(slot); true }
-            }
-            colorPrefs[slot.key] = p
-            colorCat.addPreference(p)
-        }
-        colorCat.addPreference(
-            SliderPreference(
-                ctx, titleText = "色合いの強さ", min = 0, max = 60, step = 5, unit = "%",
-                read = { prefs.themeTintPercent }, write = { prefs.setTintPercent(it) },
-            ).apply { key = Prefs.THEME_TINT_PERCENT },
-        )
-        colorCat.addPreference(
-            Preference(ctx).apply {
-                title = "すべて既定に戻す"
-                setOnPreferenceClickListener {
-                    Prefs.THEME_COLOR_KEYS.forEach { prefs.setColor(it, null) }
-                    prefs.setTintPercent(0)
-                    prefs.themeSystemBase = false
-                    findPreference<SliderPreference>(Prefs.THEME_TINT_PERCENT)?.value = 0
-                    refresh()
-                    true
-                }
-            },
-        )
-        refresh()
-    }
-
     /** 各色の行に、いまの色の丸と値を出す */
     private fun refresh() {
-        val ctx = requireContext()
+        val ctx = context ?: return
         // 選んでいない色は、実際に使われている色（選んだ色から作った色を含む）を出す
         val defaults = KeyboardTheme.load(ctx, prefs)
         val custom = customColors()
         for (slot in slots) {
-            val p = colorPrefs[slot.key] ?: continue
+            val (dot, row) = colorRows[slot.key] ?: continue
             val chosen = custom[slot.key]
             val shown = chosen ?: slot.default(defaults)
-            p.icon = swatch(ctx, shown)
-            p.summary = if (chosen != null) {
+            dot.background = swatch(ctx, shown)
+            row.summaryView.text = if (chosen != null) {
                 Prefs.formatColor(chosen)
             } else {
                 if (slot.key == Prefs.THEME_TINT) "なし" else "既定 ${Prefs.formatColor(shown)}"
@@ -249,7 +243,7 @@ class ThemeFragment : PreferenceFragmentCompat() {
                 prefs.themeSystemBase = p.system
                 prefs.setColor(Prefs.THEME_TINT, p.tint)
                 prefs.setTintPercent(p.tintPercent)
-                findPreference<SliderPreference>(Prefs.THEME_TINT_PERCENT)?.value = p.tintPercent
+                tintSlider?.setValue(p.tintPercent, "%")
                 // 候補バーの色は、作った組み合わせなら保存した色、もとからあるものなら組み合わせに合わせる
                 prefs.setColor(Prefs.THEME_BAR_BACKGROUND, p.barBackground)
                 prefs.setColor(Prefs.THEME_BAR_TEXT, p.barText)
@@ -456,7 +450,7 @@ class ThemeFragment : PreferenceFragmentCompat() {
                     // 色合いを選んだのに強さが 0 のままだと何も変わらないので、ほどほどの強さにする
                     if (slot.key == Prefs.THEME_TINT && prefs.themeTintPercent == 0) {
                         prefs.setTintPercent(20)
-                        findPreference<SliderPreference>(Prefs.THEME_TINT_PERCENT)?.value = 20
+                        tintSlider?.setValue(20, "%")
                     }
                     refresh()
                     dialog?.dismiss()
@@ -473,8 +467,11 @@ class ThemeFragment : PreferenceFragmentCompat() {
             .show()
     }
 
-    private fun swatch(context: Context, color: Int) = GradientDrawable().apply {
-        val size = (28 * context.resources.displayMetrics.density).toInt()
+    /** 色の丸。行の先頭のアイコン（36dp の枠に 20dp の絵）と同じ大きさに見えるよう、枠の中に小さめに描く */
+    private fun swatch(context: Context, color: Int) = android.graphics.drawable.InsetDrawable(dot(context, color), SettingsUi.dp(context, 6f))
+
+    private fun dot(context: Context, color: Int) = GradientDrawable().apply {
+        val size = (24 * context.resources.displayMetrics.density).toInt()
         shape = GradientDrawable.OVAL
         setColor(color)
         setStroke((1 * context.resources.displayMetrics.density).toInt().coerceAtLeast(1), 0x55808080)

@@ -101,6 +101,8 @@ class JpInputMethodService : InputMethodService() {
     private var agentPanel: AgentPanel? = null
     /** キーボードを含むIME全体のルート。パネルの表示で高さが変わったときに再配置する */
     private var inputRoot: View? = null
+    /** キーボードと、キーボードの場所に重ねる一覧（変換一覧・絵文字・クリップボード）を入れる枠 */
+    private var keyArea: FrameLayout? = null
     /**
      * キーボードの入力先にしている、キーボード自身の入力欄（エージェントの欄・絵文字の検索欄）。null ならアプリの入力欄。
      * 欄にしているあいだは、確定・入力中の文字・削除・カーソル移動をすべてその欄（[OwnField.connection]）に向ける
@@ -341,6 +343,7 @@ class JpInputMethodService : InputMethodService() {
             addView(symbols, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, 0))
             addView(clips, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, 0))
         }
+        this.keyArea = keyArea
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             // エージェントはキーボードの上に出す。キーボードは隠さないので、開いたまま入力できる
@@ -1170,13 +1173,25 @@ class JpInputMethodService : InputMethodService() {
         if (open) {
             if (!composer.isEmpty) commitText(flushText())
             clipboardPanel?.visibility = View.GONE
-            panel.layoutParams = panel.layoutParams.apply { height = kb.height }
-            panel.visibility = View.VISIBLE
-            matchBottomBar(panel.bottomBar, kb)
+            showSymbolBrowse(panel, kb)
             panel.open()
         } else {
             panel.visibility = View.GONE
+            candidateBar?.visibility = View.VISIBLE
         }
+    }
+
+    /**
+     * 絵文字の一覧をキーボードの場所に重ねて出す。上の候補バー（ツールバー）は隠し、その分だけ一覧を高くする
+     * （キーボード全体の高さは変えない）
+     */
+    private fun showSymbolBrowse(panel: SymbolPanel, kb: KeyboardView) {
+        val bar = candidateBar
+        val barHeight = if (bar != null && bar.visibility == View.VISIBLE) bar.height else 0
+        bar?.visibility = View.GONE
+        panel.layoutParams = panel.layoutParams.apply { height = kb.height + barHeight }
+        panel.visibility = View.VISIBLE
+        matchBottomBar(panel.bottomBar, kb)
     }
 
     /** 重ねて出す一覧の下の段を、キーボードのいちばん下の段（「あ→A」・改行）と同じ大きさ・文字にする */
@@ -1212,6 +1227,8 @@ class JpInputMethodService : InputMethodService() {
     }
 
     private fun commitSymbol(s: String) {
+        // 検索欄に打っている途中に選んだら、入力先をアプリに戻してから打つ
+        if (searchEditing) stopOwnEditing()
         commitText(s)
         prefs.addRecentSymbol(s)
     }
@@ -1236,9 +1253,12 @@ class JpInputMethodService : InputMethodService() {
         stopOwnEditing(refresh = false)
         if (!composer.isEmpty) commitText(flushText())
         cancelSymbolSearch()
-        panel.visibility = View.GONE
-        val row = panel.detachSearchRow()
-        root.addView(row, 0, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, panel.searchRowHeight))
+        // 一覧をキーボードの場所から外し、キーボードの上に移す。キーボードと、変換の候補を出す候補バーを下に出す
+        (panel.parent as? android.view.ViewGroup)?.removeView(panel)
+        panel.setSearchMode(true)
+        root.addView(panel, 0, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, panel.searchModeHeight))
+        panel.visibility = View.VISIBLE
+        candidateBar?.visibility = View.VISIBLE
         ownField = panel.searchField
         panel.searchField.setEditing(true)
         clearComposer()
@@ -1249,15 +1269,21 @@ class JpInputMethodService : InputMethodService() {
         root.requestLayout()
     }
 
-    /** 検索欄を一覧に戻す。reopen なら一覧を出し直す（検索の結果はそのまま） */
+    /** 一覧をキーボードの場所に戻す。reopen なら一覧を出し直す（検索の結果はそのまま） */
     private fun endSymbolSearchEditing(reopen: Boolean) {
         val panel = symbolPanel ?: return
         val kb = keyboard ?: return
-        panel.attachSearchRow()
+        val area = keyArea ?: return
+        (panel.parent as? android.view.ViewGroup)?.removeView(panel)
+        panel.setSearchMode(false)
+        // 変換一覧のすぐ上（もとの重なり順）に戻す
+        val at = (candidatePanel?.let { area.indexOfChild(it) + 1 } ?: area.childCount).coerceIn(0, area.childCount)
+        area.addView(panel, at, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, kb.height))
         if (reopen) {
-            panel.layoutParams = panel.layoutParams.apply { height = kb.height }
-            panel.visibility = View.VISIBLE
-            matchBottomBar(panel.bottomBar, kb)
+            showSymbolBrowse(panel, kb)
+        } else {
+            panel.visibility = View.GONE
+            candidateBar?.visibility = View.VISIBLE
         }
         inputRoot?.requestLayout()
     }

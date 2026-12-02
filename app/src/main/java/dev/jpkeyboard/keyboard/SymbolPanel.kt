@@ -31,7 +31,7 @@ import dev.jpkeyboard.R
  * 絵文字・記号の一覧。ツールバーの「絵文字・記号」で開き、キーボードの場所に重ねて出す。
  * 上にタブ（最近・記号…・顔文字・顔・絵…）、真ん中に一覧、その下に検索欄、いちばん下に「あいう」（キーボードに戻る）と削除。
  * 長押しすると、その文字のタグを直す設定の画面を開く。
- * 検索欄をタップすると、キーボードの入力先がこの欄になり（[searchField]）、欄はキーボードの上に移る（[detachSearchRow]）。
+ * 検索欄をタップすると、キーボードの入力先がこの欄になり（[searchField]）、一覧ごとキーボードの上に移る（[setSearchMode]）。
  * 改行で探して、結果を「検索」のタブに出す（[showResults]）
  */
 @SuppressLint("ViewConstructor")
@@ -124,6 +124,9 @@ class SymbolPanel(
     /** 検索欄の高さ（px） */
     val searchRowHeight = (48 * d).toInt()
 
+    /** 検索欄に打っているあいだの、一覧全体の高さ（px）。タブ・2段ほどの一覧・検索欄 */
+    val searchModeHeight = (40 * d).toInt() + ((48 * 2 + 8) * d).toInt() + searchRowHeight
+
     /** 検索欄。キーボードの入力先をここにしているあいだ使う */
     val searchField = object : OwnField {
         override val connection: InputConnection = object : BaseInputConnection(searchInput, true) {
@@ -181,16 +184,12 @@ class SymbolPanel(
         select(if (recent().isNotEmpty()) 0 else 1)
     }
 
-    /** 検索欄の段を一覧から外す（キーボードの上に移すため） */
-    fun detachSearchRow(): View {
-        removeView(searchRow)
-        return searchRow
-    }
-
-    /** 検索欄の段を一覧に戻す */
-    fun attachSearchRow() {
-        (searchRow.parent as? ViewGroup)?.removeView(searchRow)
-        addView(searchRow, indexOfChild(bottomBar), LayoutParams(LayoutParams.MATCH_PARENT, searchRowHeight))
+    /**
+     * 検索欄に打っているあいだの形。一覧はキーボードの上に置くので、下の段（「あいう」・削除）は出さない
+     * （キーボードにあるので）
+     */
+    fun setSearchMode(on: Boolean) {
+        bottomBar.visibility = if (on) View.GONE else View.VISIBLE
     }
 
     /** LFM3 が言葉を考えているあいだ、検索欄の右に回るしるしを出す */
