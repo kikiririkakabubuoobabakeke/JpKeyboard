@@ -28,7 +28,7 @@
         <item name="colorOutline">@color/brand_outline</item>
         <item name="colorOutlineVariant">@color/brand_outline_variant</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
-        <!-- ボタン・ダイアログなども角を丸めず、平らな四角にする -->
+        <!-- 塗りは平らなまま、角は大きく丸める（まとまり・ダイアログ・ボタン） -->
         <item name="shapeAppearanceCornerSmall">@style/ShapeAppearance.LiConve.Small</item>
         <item name="shapeAppearanceCornerMedium">@style/ShapeAppearance.LiConve.Medium</item>
         <item name="shapeAppearanceCornerLarge">@style/ShapeAppearance.LiConve.Large</item>
@@ -73,24 +73,26 @@
 
     <style name="ShapeAppearance.LiConve.Small" parent="">
         <item name="cornerFamily">rounded</item>
-        <item name="cornerSize">0dp</item>
+        <item name="cornerSize">12dp</item>
     </style>
     <style name="ShapeAppearance.LiConve.Medium" parent="">
         <item name="cornerFamily">rounded</item>
-        <item name="cornerSize">0dp</item>
+        <item name="cornerSize">16dp</item>
     </style>
     <style name="ShapeAppearance.LiConve.Large" parent="">
         <item name="cornerFamily">rounded</item>
-        <item name="cornerSize">0dp</item>
+        <item name="cornerSize">24dp</item>
     </style>
     <style name="ShapeAppearance.LiConve.ExtraLarge" parent="">
         <item name="cornerFamily">rounded</item>
-        <item name="cornerSize">0dp</item>
+        <item name="cornerSize">28dp</item>
     </style>
 
     <!-- 設定画面のダイアログ。選択肢の文字をキーボードの文字の色にする -->
     <style name="ThemeOverlay.LiConve.Dialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
         <item name="android:textColorAlertDialogListItem">@color/sync_text_primary</item>
         <item name="colorOnSurfaceVariant">@color/sync_on_surface</item>
+        <!-- ダイアログの地は、まとまりと同じ明るい面にする -->
+        <item name="colorSurfaceContainerHigh">@color/sync_surface_container</item>
     </style>
 </resources>

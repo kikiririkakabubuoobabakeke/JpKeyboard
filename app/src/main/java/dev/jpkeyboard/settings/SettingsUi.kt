@@ -94,29 +94,31 @@ internal object SettingsUi {
         setPadding(0, dp(ctx, 22f), 0, dp(ctx, 6f))
     }
 
+    /** まとまりの角の丸み */
+    const val CARD_RADIUS_DP = 24f
+
     /**
-     * 項目のまとまり（中に複数の行を並べる）。塗った面や角丸にはせず、上下に細い線を引くだけ。
-     * 枠の色を指定したときは、四角い細い線で囲む
+     * 項目のまとまり（中に複数の行を並べる）。影や線は付けず、地より少し明るい面を角の大きく丸い形で敷く。
+     * 枠の色を指定したときは、細い線でも囲む
      */
     fun card(ctx: Context, strokeColor: Int? = null, bgColor: Int? = null, init: LinearLayout.() -> Unit): MaterialCardView {
         val inner = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            if (strokeColor == null) background = RuleDrawable(colorOutline(ctx), hairline(ctx))
+            setPadding(0, dp(ctx, 4f), 0, dp(ctx, 4f))
             init()
         }
         return MaterialCardView(ctx).apply {
-            radius = 0f
+            radius = dp(ctx, CARD_RADIUS_DP).toFloat()
             cardElevation = 0f
-            setCardBackgroundColor(bgColor ?: Color.TRANSPARENT)
+            setCardBackgroundColor(bgColor ?: colorSurfaceContainer(ctx))
             strokeWidth = if (strokeColor != null) hairline(ctx) else 0
             if (strokeColor != null) setStrokeColor(strokeColor)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply {
-                // まとまりどうしの線が二重に見えないよう、間を空ける
-                topMargin = dp(ctx, 10f)
-                bottomMargin = dp(ctx, 10f)
+                topMargin = dp(ctx, 8f)
+                bottomMargin = dp(ctx, 8f)
             }
             addView(inner, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
@@ -132,7 +134,7 @@ internal object SettingsUi {
     }
 
     /** 行の先頭のアイコン。丸い地は付けず、線の絵だけを薄い色で出す */
-    fun iconBadge(ctx: Context, iconRes: Int, tint: Int = colorOnSurfaceVariant(ctx)): View {
+    fun iconBadge(ctx: Context, iconRes: Int, tint: Int = colorOnSurface(ctx)): View {
         val size = dp(ctx, 36f)
         val pad = dp(ctx, 8f)
         return ImageView(ctx).apply {
@@ -442,14 +444,18 @@ internal object SettingsUi {
         }
         add.apply {
             contentDescription = label
+            // まるい浮いたボタン。まとまりと同じ面に、ごく薄い線で縁を付ける
             background = RippleDrawable(
                 ColorStateList.valueOf(colorOutlineVariant(ctx)),
                 GradientDrawable().apply {
-                    setColor(colorSurface(ctx))
-                    setStroke(hairline(ctx), colorOutline(ctx))
+                    shape = GradientDrawable.OVAL
+                    setColor(colorSurfaceContainer(ctx))
+                    setStroke(hairline(ctx), colorOutlineVariant(ctx))
                 },
                 null,
             )
+            elevation = dp(ctx, 2f).toFloat()
+            outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
             setOnClickListener { onClick() }
         }
         return android.widget.FrameLayout(ctx).apply {

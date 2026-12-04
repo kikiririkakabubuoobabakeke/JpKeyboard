@@ -50,7 +50,8 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
         setSupportActionBar(toolbar)
         // 見出しの文字と戻るの矢印、上のステータスバーのアイコンも、キーボードの地と文字の色に合わせる
         toolbar.setTitleTextColor(keyboard.text)
-        toolbar.setNavigationIconTint(keyboard.text)
+        // 題名は真ん中に。戻るは、まとまりと同じ面のまるいボタン
+        toolbar.isTitleCentered = true
         WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = !isDark(keyboard.background)
         if (savedInstanceState == null) {
             supportFragmentManager.beginTransaction().replace(R.id.container, SettingsFragment()).commit()
@@ -79,7 +80,8 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
         val mix = KeyboardTheme::mix
         val colors = mapOf(
             R.color.sync_background to bg,
-            R.color.sync_surface_container to bg,
+            // まとまり（角の丸い面）とダイアログの地。地より少し明るくして浮かせる
+            R.color.sync_surface_container to cardColor(t),
             R.color.sync_surface_variant to mix(bg, fg, 0.06f),
             R.color.sync_on_surface to fg,
             R.color.sync_on_surface_variant to t.hint,
@@ -95,6 +97,10 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
             theme.applyStyle(R.style.ThemeOverlay_LiConve_KeyboardColors, true)
         }
     }
+
+    /** まとまりの面の色。明るい地なら白に寄せ、暗い地なら文字の色に少し寄せて、地から浮いて見せる */
+    private fun cardColor(t: KeyboardTheme): Int =
+        if (isDark(t.background)) KeyboardTheme.mix(t.background, t.text, 0.08f) else KeyboardTheme.mix(t.background, Color.WHITE, 0.85f)
 
     private fun isDark(color: Int) = 0.299 * Color.red(color) + 0.587 * Color.green(color) + 0.114 * Color.blue(color) < 128
 
@@ -126,6 +132,10 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
     private fun updateTitle() {
         val sub = supportFragmentManager.backStackEntryCount > 0
         supportActionBar?.setDisplayHomeAsUpEnabled(sub)
+        if (sub) toolbar().navigationIcon = backButton
+        // まるい戻るボタンは、まとまりの左の端（画面の端から 16dp）にそろえる
+        val pad = if (sub) (8 * resources.displayMetrics.density).toInt() else 0
+        toolbar().setPadding(pad, 0, pad, 0)
         supportActionBar?.title = if (sub) supportFragmentManager.getBackStackEntryAt(
             supportFragmentManager.backStackEntryCount - 1,
         ).name else ""
@@ -133,6 +143,23 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
         val toolbar = findViewById<MaterialToolbar>(R.id.toolbar)
         toolbar.logo = if (sub) null else titleLogo
         toolbar.contentDescription = if (sub) null else getString(R.string.app_name)
+    }
+
+    private fun toolbar() = findViewById<MaterialToolbar>(R.id.toolbar)
+
+    /** 戻るのボタンの絵。まとまりと同じ面のまるい形に、文字の色の「＜」を重ねる */
+    private val backButton by lazy {
+        val t = KeyboardTheme.load(this, Prefs(this))
+        val size = (48 * resources.displayMetrics.density).toInt()
+        val circle = android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.OVAL
+            setColor(cardColor(t))
+            setStroke((0.7f * resources.displayMetrics.density).toInt().coerceAtLeast(1), KeyboardTheme.mix(t.background, t.text, 0.12f))
+            setSize(size, size)
+        }
+        val arrow = getDrawable(R.drawable.ic_chevron_left)!!.mutate().apply { setTint(t.text) }
+        val inset = (12 * resources.displayMetrics.density).toInt()
+        android.graphics.drawable.LayerDrawable(arrayOf(circle, arrow)).apply { setLayerInset(1, inset, inset, inset, inset) }
     }
 
     /** 最初の画面の見出しの絵。見出しの文字と同じ色で塗る */

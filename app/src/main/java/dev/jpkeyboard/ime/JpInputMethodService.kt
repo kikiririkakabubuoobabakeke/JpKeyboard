@@ -1839,9 +1839,15 @@ class JpInputMethodService : InputMethodService() {
         val theme = KeyboardTheme.current(this)
         // 設定画面のダイアログと同じく、左右 24dp 空けて置く（上下はキーボードの真ん中に合わせるので空けない）
         val h = dp(24)
-        dialog.window?.setBackgroundDrawable(
-            android.graphics.drawable.InsetDrawable(android.graphics.drawable.ColorDrawable(theme.background), h, 0, h, 0),
-        )
+        // 地は設定画面のダイアログと同じく、地より少し明るい面を角の大きく丸い形で敷く
+        val face = android.graphics.drawable.GradientDrawable().apply {
+            setColor(
+                if (dark) KeyboardTheme.mix(theme.background, theme.text, 0.08f)
+                else KeyboardTheme.mix(theme.background, android.graphics.Color.WHITE, 0.85f),
+            )
+            cornerRadius = dp(28).toFloat()
+        }
+        dialog.window?.setBackgroundDrawable(android.graphics.drawable.InsetDrawable(face, h, 0, h, 0))
         // 手元で押せるよう、候補バーとキーボードを合わせた場所の真ん中に置く
         val target = keyboard?.takeIf { it.isShown } ?: anchor
         dialog.window?.decorView?.let { decor ->
