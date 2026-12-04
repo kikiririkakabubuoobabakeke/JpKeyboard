@@ -144,14 +144,27 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
         supportActionBar?.title = if (sub) supportFragmentManager.getBackStackEntryAt(
             supportFragmentManager.backStackEntryCount - 1,
         ).name else ""
-        // 最初の画面では、題名の文字の代わりにアプリのアイコン（キーキャップの線画）を出す
-        val toolbar = findViewById<MaterialToolbar>(R.id.toolbar)
-        // 最初の画面では、題名の文字の代わりにアプリのロゴを出す
-        // 最初の画面では見出しの帯を出さない（ロゴは画面の中に置き、まとまりと一緒に送れるようにする）
-        toolbar.visibility = if (sub) View.VISIBLE else View.GONE
+        // 見出しの帯はどの画面でも同じ高さで出しておく（出し入れすると、画面を移る途中で中身が上下に跳ねるので）。
+        // 最初の画面では、題名の代わりにロゴを、ほかの画面の題名と同じ位置に出す
+        logoView.visibility = if (sub) View.GONE else View.VISIBLE
     }
 
     private fun toolbar() = findViewById<MaterialToolbar>(R.id.toolbar)
+
+    /** 最初の画面の見出しのロゴ。もとの絵（高さ 36dp）より少し大きく 44dp にして、帯の真ん中より少し下に置く */
+    private val logoView by lazy {
+        val d = resources.displayMetrics.density
+        android.widget.ImageView(this).apply {
+            setImageDrawable(getDrawable(R.drawable.ic_title_logo)!!.mutate().apply {
+                setTint(KeyboardTheme.load(this@SettingsActivity, Prefs(this@SettingsActivity)).text)
+            })
+            adjustViewBounds = true
+            contentDescription = getString(R.string.app_name)
+            toolbar().addView(this, androidx.appcompat.widget.Toolbar.LayoutParams(
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT, (44 * d).toInt(), android.view.Gravity.CENTER,
+            ).apply { topMargin = (6 * d).toInt() })
+        }
+    }
 
     /** 戻るのボタンの絵。まとまりと同じ面のまるい形に、文字の色の「＜」を重ねる */
     private val backButton by lazy {

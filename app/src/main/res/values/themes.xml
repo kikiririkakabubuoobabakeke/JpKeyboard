@@ -1,4 +1,4 @@
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <!--
       LiConve の配色。紙のような薄い灰色の地に、灰色の文字と細い線だけの完全なモノトーン。
       壁紙の色（Dynamic Colors）は使わない
@@ -28,6 +28,10 @@
         <item name="colorOutline">@color/brand_outline</item>
         <item name="colorOutlineVariant">@color/brand_outline_variant</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
+        <!-- 起動したときの絵（アプリのアイコンを丸く出す画面）は出さず、地の色だけにする -->
+        <item name="android:windowSplashScreenAnimatedIcon" tools:targetApi="31">@android:color/transparent</item>
+        <item name="android:windowSplashScreenBackground" tools:targetApi="31">@color/brand_background</item>
+        <item name="android:windowSplashScreenIconBackgroundColor" tools:targetApi="31">@color/brand_background</item>
         <!-- 塗りは平らなまま、角は大きく丸める（まとまり・ダイアログ・ボタン） -->
         <item name="shapeAppearanceCornerSmall">@style/ShapeAppearance.LiConve.Small</item>
         <item name="shapeAppearanceCornerMedium">@style/ShapeAppearance.LiConve.Medium</item>
