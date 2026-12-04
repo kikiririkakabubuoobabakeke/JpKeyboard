@@ -18,8 +18,6 @@ enum class ToolbarButton(val label: String, val icon: Int) {
     /** これまでにコピーしたものの一覧を開き、選んだものを打ち込む */
     CLIPBOARD_HISTORY("クリップボードの履歴", R.drawable.ic_clipboard_history),
     SETTINGS("設定", R.drawable.ic_settings),
-    /** Gmail の新着から認証コードを探す。設定で Gmail（IMAP）を有効にしたときだけ出す（選ぶ一覧には出さない） */
-    MAIL_CODE("メールの認証コードを探す", R.drawable.ic_mail),
     ;
 
     companion object {

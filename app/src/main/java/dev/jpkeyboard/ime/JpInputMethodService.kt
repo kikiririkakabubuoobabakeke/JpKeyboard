@@ -438,9 +438,9 @@ class JpInputMethodService : InputMethodService() {
         }
         // 前に出したコードは、出し直したときにも自動で入れる欄なら入れる
         updateOneTimeCode()
-        // Gmail は数字だけの欄（認証コードの欄）でだけ自分から見に行く。ほかの欄ではツールバーのボタンで見る。
+        // Gmail も SMS と同じく、キーボードを出したら見に行く。
         // コードを頼んでから届くまでキーボードを出したまま待つことが多いので、しばらく新着を見続ける
-        if (prefs.gmailActive && isNumberOnly(info)) prefs.gmailAccount?.let { GmailImap.watch(it) }
+        if (prefs.gmailActive) prefs.gmailAccount?.let { GmailImap.watch(it) }
         updateOneTimeCode()
         engine.prepare(prefs.engineConfig)
         // モデルをダウンロードした直後や、しばらく閉じていて止めたあとでも、キーボードを出したときに読み込み直す
@@ -1176,24 +1176,11 @@ class JpInputMethodService : InputMethodService() {
             ToolbarButton.SETTINGS -> startActivity(
                 Intent(this, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
-            ToolbarButton.MAIL_CODE -> {
-                val account = prefs.gmailAccount
-                if (account == null) {
-                    Toast.makeText(this, "Gmail のアカウントを読めませんでした。設定で入れ直してください", Toast.LENGTH_SHORT).show()
-                } else {
-                    GmailImap.watch(account)
-                    Toast.makeText(this, "Gmail の新着を確かめています", Toast.LENGTH_SHORT).show()
-                }
-            }
         }
     }
 
-    /** 設定で選んだボタン。Gmail（IMAP）を有効にしていれば、最後にメールのボタンを足す */
-    private fun toolbarButtons(): List<ToolbarButton> {
-        val chosen = prefs.toolbarButtons.filter { it != ToolbarButton.MAIL_CODE }
-        if (!prefs.gmailActive) return chosen
-        return chosen + ToolbarButton.MAIL_CODE
-    }
+    /** 設定で選んだボタン */
+    private fun toolbarButtons(): List<ToolbarButton> = prefs.toolbarButtons
 
     /** 数字だけを打つ欄（暗証番号の欄も含む）。日付・電話番号の欄は含めない */
     private fun isNumberOnly(info: EditorInfo): Boolean =

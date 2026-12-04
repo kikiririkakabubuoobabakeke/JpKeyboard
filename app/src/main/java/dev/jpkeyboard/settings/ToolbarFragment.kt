@@ -25,8 +25,8 @@ class ToolbarFragment : Fragment() {
     private lateinit var prefs: Prefs
     private val adapter = Adapter()
 
-    /** 選べるボタン（メールのボタンは Gmail を有効にしたときに自動で出すので、ここには出さない） */
-    private val selectable = ToolbarButton.entries.filter { it != ToolbarButton.MAIL_CODE }
+    /** 選べるボタン */
+    private val selectable = ToolbarButton.entries
 
     /** 出すボタン（並び順どおり）と、出さないボタン */
     private var shown = mutableListOf<ToolbarButton>()
