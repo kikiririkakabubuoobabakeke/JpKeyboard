@@ -148,8 +148,6 @@ class SettingsFragment : Fragment() {
     // =========================================================================
 
     private fun buildHomePage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
-        addView(SettingsUi.sectionHeader(ctx, "試し打ち"))
-        addView(buildTryTypingCard(ctx))
         // キーボードを有効にする・切り替える（両方済んだら隠す）
         val setup = SettingsUi.card(ctx) {
             val enableRow = SettingsUi.actionRow(ctx, title = "キーボードを有効にする", summary = "", showChevron = true) {
@@ -188,34 +186,6 @@ class SettingsFragment : Fragment() {
                 }
             },
         )
-    }
-
-    /** 試し打ちの欄。設定を変えたら、ここでそのまま打って確かめる */
-    private fun buildTryTypingCard(ctx: Context): View = SettingsUi.card(ctx) {
-        val pad = SettingsUi.dp(ctx, 12f)
-        val input = EditText(ctx).apply {
-            hint = "ここに入力"
-            minLines = 3
-            gravity = Gravity.TOP or Gravity.START
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-            background = null
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            setTextColor(SettingsUi.colorOnSurface(ctx))
-            setHintTextColor(SettingsUi.colorOnSurfaceVariant(ctx))
-            setPadding(pad, pad, pad, pad)
-        }
-        val clear = TextView(ctx).apply {
-            text = "クリア"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(SettingsUi.colorPrimary(ctx))
-            setPadding(pad, pad / 2, pad, pad)
-            setOnClickListener { input.text.clear() }
-        }
-        addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        addView(clear, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            gravity = Gravity.END
-        })
     }
 
     /** 変換：ライブ変換・補正・変換の構成と、文字の形 */
