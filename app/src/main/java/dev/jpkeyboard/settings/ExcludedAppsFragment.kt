@@ -27,11 +27,13 @@ import java.util.concurrent.Executors
 /**
  * 変換の文脈を使わないアプリを選ぶ画面。ブラウザは初めはオン（文脈を使わない）で、ほかのアプリと同じくスイッチで切り替えられる。
  *
- * アプリの一覧（名前の取得）は別のスレッドで作り、画面はすぐに出す。行は見えている分だけ作り、アイコンも見えたときに読む
+ * アプリの一覧（名前の取得）は別のスレッドで作り、画面はすぐに出す。前に作った一覧を覚えておき（[CACHE_FILE]）、
+ * 開いたらまずそれを出して、新しい一覧ができたら差し替える。名前はいくつかのスレッドで分けて読む。
+ * 行は見えている分だけ作り、アイコンも見えたときに、一覧作りとは別のスレッドで読む
  */
 class ExcludedAppsFragment : Fragment() {
 
-    private class App(val info: ApplicationInfo, val label: String, val browser: Boolean)
+    private class App(val pkg: String, val label: String, val browser: Boolean)
 
     /** 一覧の1行：見出しかアプリ */
     private sealed class Item {
@@ -44,8 +46,10 @@ class ExcludedAppsFragment : Fragment() {
     private val items = ArrayList<Item>()
     private val adapter = Adapter()
     private val main = Handler(Looper.getMainLooper())
-    /** 一覧とアイコンを読むスレッド。画面を作るたびに作り直す */
+    /** 一覧を作るスレッド。画面を作るたびに作り直す */
     private var worker = Executors.newSingleThreadExecutor()
+    /** アイコンを読むスレッド（一覧作りを待たずに、見えている行のアイコンを読む） */
+    private var iconWorker = Executors.newSingleThreadExecutor()
     private val icons = LruCache<String, Drawable>(64)
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
@@ -53,6 +57,7 @@ class ExcludedAppsFragment : Fragment() {
         prefs = Prefs(ctx)
         pm = ctx.packageManager
         if (worker.isShutdown) worker = Executors.newSingleThreadExecutor()
+        if (iconWorker.isShutdown) iconWorker = Executors.newSingleThreadExecutor()
         val list = RecyclerView(ctx).apply {
             layoutManager = LinearLayoutManager(ctx)
             adapter = this@ExcludedAppsFragment.adapter
@@ -66,45 +71,74 @@ class ExcludedAppsFragment : Fragment() {
 
     override fun onDestroyView() {
         worker.shutdownNow()
+        iconWorker.shutdownNow()
         super.onDestroyView()
     }
 
     @SuppressLint("NotifyDataSetChanged")
     private fun loadApps() {
         val ctx = requireContext().applicationContext
+        val cache = java.io.File(ctx.cacheDir, CACHE_FILE)
         worker.execute {
+            // 前に作った一覧があれば、まずそれを出す
+            val cached = runCatching {
+                cache.readLines().mapNotNull { line ->
+                    val c = line.split('\t')
+                    if (c.size < 3) null else App(c[0], c[2], c[1] == "1")
+                }
+            }.getOrDefault(emptyList())
+            if (cached.isNotEmpty()) show(cached)
+            // 新しい一覧を作る。名前を読むのに時間がかかるので、いくつかのスレッドで分けて読む
             val browsers = BrowserPackages.query(ctx)
             val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            val apps = pm.queryIntentActivities(launcher, PackageManager.ResolveInfoFlags.of(0))
+            val infos = pm.queryIntentActivities(launcher, PackageManager.ResolveInfoFlags.of(0))
                 .map { it.activityInfo.applicationInfo }
                 .distinctBy { it.packageName }
                 .filter { it.packageName != ctx.packageName }
-                .map { App(it, pm.getApplicationLabel(it).toString(), it.packageName in browsers) }
-                .sortedBy { it.label }
-            val next = ArrayList<Item>()
-            val browserApps = apps.filter { it.browser }
-            if (browserApps.isNotEmpty()) {
-                next += Item.Header("ブラウザ")
-                browserApps.forEach { next += Item.Row(it) }
+            val pool = Executors.newFixedThreadPool(LABEL_THREADS)
+            val apps = try {
+                infos.map { info -> pool.submit<App> { App(info.packageName, pm.getApplicationLabel(info).toString(), info.packageName in browsers) } }
+                    .map { it.get() }
+                    .sortedBy { it.label }
+            } catch (_: Exception) {
+                return@execute
+            } finally {
+                pool.shutdown()
             }
-            next += Item.Header("そのほかのアプリ")
-            apps.filter { !it.browser }.forEach { next += Item.Row(it) }
-            main.post {
-                if (!isAdded) return@post
-                items.clear()
-                items.addAll(next)
-                adapter.notifyDataSetChanged()
+            if (apps.map { it.pkg to it.label } != cached.map { it.pkg to it.label } ||
+                apps.map { it.browser } != cached.map { it.browser }
+            ) {
+                show(apps)
+                runCatching { cache.writeText(apps.joinToString("\n") { "${it.pkg}\t${if (it.browser) 1 else 0}\t${it.label}" }) }
             }
+        }
+    }
+
+    @SuppressLint("NotifyDataSetChanged")
+    private fun show(apps: List<App>) {
+        val next = ArrayList<Item>()
+        val browserApps = apps.filter { it.browser }
+        if (browserApps.isNotEmpty()) {
+            next += Item.Header("ブラウザ")
+            browserApps.forEach { next += Item.Row(it) }
+        }
+        next += Item.Header("そのほかのアプリ")
+        apps.filter { !it.browser }.forEach { next += Item.Row(it) }
+        main.post {
+            if (!isAdded) return@post
+            items.clear()
+            items.addAll(next)
+            adapter.notifyDataSetChanged()
         }
     }
 
     /** オンが「文脈を使わない」。ブラウザは初めはオンで、オフにしたものだけ文脈を使う */
     private fun isExcluded(app: App): Boolean =
-        if (app.browser) app.info.packageName !in prefs.contextAllowedBrowsers
-        else app.info.packageName in prefs.extraContextExcludedPackages
+        if (app.browser) app.pkg !in prefs.contextAllowedBrowsers
+        else app.pkg in prefs.extraContextExcludedPackages
 
     private fun setExcluded(app: App, on: Boolean) {
-        val pkg = app.info.packageName
+        val pkg = app.pkg
         if (app.browser) {
             prefs.contextAllowedBrowsers = prefs.contextAllowedBrowsers.toMutableSet().apply { if (on) remove(pkg) else add(pkg) }
         } else {
@@ -193,7 +227,7 @@ class ExcludedAppsFragment : Fragment() {
                     val h = holder as RowHolder
                     val app = item.app
                     h.title.text = app.label
-                    h.pkg.text = app.info.packageName
+                    h.pkg.text = app.pkg
                     h.sw.isChecked = isExcluded(app)
                     // 見出しのすぐ下の行には区切り線を引かない
                     val first = position == 0 || items[position - 1] !is Item.Row
@@ -209,15 +243,15 @@ class ExcludedAppsFragment : Fragment() {
                         setExcluded(app, next)
                     }
                     // アイコンは見えたときに別のスレッドで読む
-                    val pkg = app.info.packageName
+                    val pkg = app.pkg
                     h.icon.tag = pkg
                     val cached = icons.get(pkg)
                     if (cached != null) {
                         h.icon.setImageDrawable(cached)
                     } else {
                         h.icon.setImageDrawable(null)
-                        worker.execute {
-                            val d = runCatching { pm.getApplicationIcon(app.info) }.getOrNull() ?: return@execute
+                        iconWorker.execute {
+                            val d = runCatching { pm.getApplicationIcon(pkg) }.getOrNull() ?: return@execute
                             icons.put(pkg, d)
                             main.post { if (h.icon.tag == pkg) h.icon.setImageDrawable(d) }
                         }
@@ -225,5 +259,12 @@ class ExcludedAppsFragment : Fragment() {
                 }
             }
         }
+    }
+
+    private companion object {
+        /** 前に作ったアプリの一覧（1行に「パッケージ名<TAB>ブラウザなら1<TAB>名前」） */
+        const val CACHE_FILE = "context_apps.tsv"
+        /** アプリの名前を読むスレッドの数 */
+        const val LABEL_THREADS = 4
     }
 }
