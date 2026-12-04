@@ -916,7 +916,19 @@ class JpInputMethodService : InputMethodService() {
         lastKeyAt = SystemClock.uptimeMillis()
         // Shift は文字を打つ途中のキーなので、前の状態のままにする
         if (action != KeyAction.Shift) lastKeyTyped = action is KeyAction.Text || action is KeyAction.Symbol
-        // 文字種ボタンで切り替えて見せている途中に Enter 以外を押したら、変換の表示に戻してから続ける
+        // 文字種ボタン（カナ・EN）で切り替えて見せている途中に次の文字を打ったら、その文字種で確定してから打つ
+        if (formPreview != null && (action is KeyAction.Text || action is KeyAction.Symbol)) {
+            val form = formText()
+            formPreview = null
+            if (form != null) {
+                val start = composingStart
+                commitConversion(form)
+                // 確定の知らせ（カーソルの移動）は、次の文字を打ったあとに届く。そのとき入力中の文字の位置が分からないと、
+                // 入力欄の外にカーソルが動いたと見て、打ったばかりの文字まで確定してしまう。次の入力中の文字の位置を覚えておく
+                if (start >= 0 && composer.isEmpty) composingStart = start + form.length
+            }
+        }
+        // それ以外（削除など）で Enter 以外を押したら、変換の表示に戻してから続ける
         if (formPreview != null && action != KeyAction.Enter && action != KeyAction.Shift) {
             formPreview = null
             updateComposingText()

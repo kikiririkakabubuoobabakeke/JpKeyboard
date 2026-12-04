@@ -183,6 +183,12 @@ class ConversionEngine(private val context: Context) {
     private val main = Handler(Looper.getMainLooper())
     private val latest = AtomicLong(0)
     private val handles = ConcurrentHashMap<ZenzModel, Long>()
+    /**
+     * 打鍵のすき間の確かめ直し（[runChunk]）に使う、同じモデルをもう一つ読んだもの。文全体の確かめ直しと同じものを使うと、
+     * 前の打鍵の計算結果（プロンプトの使い回し）を文節の計算で上書きしてしまい、文全体の確かめ直しが3割ほど遅くなる
+     * （Mac で 20文字の文を1文字ずつ打って測った。別に読めば、使い回しが残り、速さは変わらない）
+     */
+    private val chunkHandles = ConcurrentHashMap<ZenzModel, Long>()
     @Volatile private var config: EngineConfig = EngineConfig.DEFAULT
     /** 辞書のハンドル。同梱されていない・読めないときは 0 のまま */
     @Volatile private var dictionary: Long = 0
@@ -197,6 +203,8 @@ class ConversionEngine(private val context: Context) {
             val gpu = useGpu
             if (needed == handles.keys && gpu == loadedWithGpu && newConfig == config && isReady) return@execute
             isReady = false
+            for (h in chunkHandles.values) NativeConverter.free(h)
+            chunkHandles.clear()
             for ((model, h) in handles) {
                 // GPU を使うかどうかが変わったら、全部読み込み直す
                 if (model !in needed || gpu != loadedWithGpu) {
@@ -255,6 +263,12 @@ class ConversionEngine(private val context: Context) {
                     val removed = ModelFiles.removeExtracted(context)
                     if (removed > 0) Log.i(TAG, "removed $removed extracted files")
                 }
+            }
+            // 打鍵のすき間の確かめ直し用のモデルも、最初に使うときに待たせないよう、ここで読んでおく
+            val verifier = config.verifier
+            if (isReady && verifier != null && dictionary != 0L) {
+                chunkHandle(verifier)
+                if (handles.containsKey(config.rewriter)) chunkHandle(config.rewriter)
             }
         }
     }
@@ -359,13 +373,25 @@ class ConversionEngine(private val context: Context) {
             // 読みが長いときは、打鍵のすき間に遠い部分から確かめ直し、文全体の確かめ直しは指が止まるのを待つ
             val useChunks = chunked && !immediate && reading.length > CHUNK_DISTANCE + MIN_CHUNK && dict != 0L
             val fullStarted = AtomicBoolean(false)
-            val chunkJob = ChunkJob(id, fullStarted, rewriter, scorer, dict, reading, leftContext, topic, style, preference, systemDict, onResult)
+            val rewriterModel = if (handles.containsKey(cfg.rewriter)) cfg.rewriter else verifierModel
+            val chunkJob = ChunkJob(
+                id, fullStarted, rewriterModel, verifierModel, dict, reading, leftContext, topic, style, preference, systemDict, onResult,
+            )
             if (useChunks) worker.execute { runChunk(chunkJob) }
             val delay = if (useChunks) maxOf(rerankDelayMs, FULL_VERIFY_PAUSE_MS) else rerankDelayMs
             val wait = if (immediate) 0L else delay - (SystemClock.elapsedRealtime() - requestedAt)
+            if (useChunks) {
+                // 文全体の確かめ直しの時間になったら、走っている文節の確かめ直しをすぐ打ち切る
+                // （推論のスレッドは1本なので、打ち切らないと終わるまで文全体の確かめ直しが待たされる）
+                main.postDelayed({
+                    if (latest.get() == id && fullStarted.compareAndSet(false, true)) {
+                        for (h in chunkHandles.values) NativeConverter.cancel(h)
+                    }
+                }, wait.coerceAtLeast(0))
+            }
             worker.schedule({
                 if (latest.get() != id) return@schedule
-                fullStarted.set(true)
+                if (fullStarted.compareAndSet(false, true)) for (h in chunkHandles.values) NativeConverter.cancel(h)
                 val t1 = SystemClock.elapsedRealtime()
                 val refinedScores = FloatArray(MAX_CANDIDATES)
                 // 確かめ直しに渡せる数には限りがあるので、辞書の候補は上位だけ、モデルの下書きの1位のすぐ後ろに入れる
@@ -407,6 +433,26 @@ class ConversionEngine(private val context: Context) {
                 deliver(id, Result(reading, candidates, reranked = true, clause = refinedClause), onResult, key)
             }, wait.coerceAtLeast(0), TimeUnit.MILLISECONDS)
         }
+    }
+
+    /**
+     * 打鍵のすき間の確かめ直しに使うモデル（[chunkHandles]）。まだ読んでいなければここで読む（推論のスレッドで）。
+     * 読めなければ 0（そのときは打鍵のすき間の確かめ直しはしない）
+     */
+    private fun chunkHandle(model: ZenzModel): Long {
+        chunkHandles[model]?.let { return it }
+        val t0 = SystemClock.elapsedRealtime()
+        val layers = if (loadedWithGpu) GPU_LAYERS else 0
+        val h = runCatching {
+            ModelFiles.withAsset(context, model.assetName) { fd, offset, _ ->
+                NativeConverter.loadFd(fd, offset, threads, CHUNK_SEQ_MAX, N_CTX, layers)
+            } ?: NativeConverter.load(ModelFiles.ensure(context, model).absolutePath, threads, CHUNK_SEQ_MAX, N_CTX, layers)
+        }.getOrDefault(0L)
+        if (h != 0L) {
+            chunkHandles[model] = h
+            Log.i(TAG, "loaded ${model.name} for chunks in ${SystemClock.elapsedRealtime() - t0}ms")
+        }
+        return h
     }
 
     /**
@@ -462,6 +508,7 @@ class ConversionEngine(private val context: Context) {
     fun cancel(): Long {
         val id = latest.incrementAndGet()
         for (h in handles.values) NativeConverter.cancel(h)
+        for (h in chunkHandles.values) NativeConverter.cancel(h)
         return id
     }
 
@@ -471,6 +518,8 @@ class ConversionEngine(private val context: Context) {
             isReady = false
             for (h in handles.values) NativeConverter.free(h)
             handles.clear()
+            for (h in chunkHandles.values) NativeConverter.free(h)
+            chunkHandles.clear()
             if (dictionary != 0L) NativeConverter.dictFree(dictionary)
             dictionary = 0
         }
@@ -560,7 +609,7 @@ class ConversionEngine(private val context: Context) {
 
     /** 打鍵のすき間の確かめ直しに要るもの（1回の [request] ごと） */
     private class ChunkJob(
-        val id: Long, val fullStarted: AtomicBoolean, val rewriter: Long, val scorer: Long, val dict: Long,
+        val id: Long, val fullStarted: AtomicBoolean, val rewriterModel: ZenzModel, val scorerModel: ZenzModel, val dict: Long,
         val reading: String, val left: String, val topic: String, val style: String, val preference: String,
         val systemDict: Boolean, val onResult: (Result) -> Unit,
     )
@@ -571,6 +620,10 @@ class ConversionEngine(private val context: Context) {
      * （後ろの読みが増えた分、右の文脈が変わるので）。新しい打鍵・文全体の確かめ直しが始まったら止まる
      */
     private fun runChunk(job: ChunkJob) {
+        if (latest.get() != job.id || job.fullStarted.get()) return
+        val scorer = chunkHandle(job.scorerModel).takeIf { it != 0L } ?: return
+        val rewriter = if (job.rewriterModel == job.scorerModel) scorer else chunkHandle(job.rewriterModel).takeIf { it != 0L } ?: return
+        // 読むのに時間がかかったときは、そのあいだに次の打鍵が来ているかもしれない
         if (latest.get() != job.id || job.fullStarted.get()) return
         val reading = job.reading
         val limit = reading.length - CHUNK_DISTANCE
@@ -614,7 +667,7 @@ class ConversionEngine(private val context: Context) {
         val drafts = NativeConverter.dictConvert(job.dict, piece, DICTIONARY_CANDIDATES, null)?.toList().orEmpty()
         val scores = FloatArray(MAX_CANDIDATES)
         val refined = NativeConverter.refine(
-            job.rewriter, job.scorer, "", job.left + before, right, piece, job.topic, job.style, job.preference,
+            rewriter, scorer, "", job.left + before, right, piece, job.topic, job.style, job.preference,
             drafts.ifEmpty { listOf(piece) }.toTypedArray(), (piece.length * 2 + 8).coerceAtMost(64), 0,
             job.dict, if (job.systemDict) DICTIONARY_WEIGHT else 0f, USER_WORD_BONUS, scores,
         )
@@ -742,7 +795,9 @@ class ConversionEngine(private val context: Context) {
         /** 先頭から確かめ直す周の上限（同じ打鍵のすき間で、何度も同じ所を確かめ直さない） */
         private const val MAX_CHUNK_ROUNDS = 3
         /** 打っている途中の確かめ直しを使うとき、文全体を確かめ直すまでに待つ時間 */
-        private const val FULL_VERIFY_PAUSE_MS = 300L
+        private const val FULL_VERIFY_PAUSE_MS = 150L
+        /** 打鍵のすき間の確かめ直し用のモデルの系列数（文節の下書きは辞書の上位だけなので少なくてよい） */
+        private const val CHUNK_SEQ_MAX = 8
         /** ライブ変換の最初の文節で、辞書のN-bestから下書きに使う数 */
         private const val DICTIONARY_FIRST_CANDIDATES = 12
         /** 辞書優先のとき、補助として足すモデル候補の数 */
