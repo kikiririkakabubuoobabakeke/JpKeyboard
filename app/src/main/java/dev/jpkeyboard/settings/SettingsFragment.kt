@@ -185,22 +185,24 @@ class SettingsFragment : Fragment() {
         addView(setup)
 
         // 似たものどうしでまとめる：打つ・変換する / キーボードの形と見た目 / ほかのアプリとそのほか
+        // まとまりの上に、何のまとまりかを小さく出す
         val groups = listOf(
-            listOf(
-                Triple(PAGE_INPUT, "変換", R.drawable.ic_pref_input),
+            "変換" to listOf(
+                Triple(PAGE_INPUT, "変換エンジン", R.drawable.ic_pref_input),
                 Triple(PAGE_WORDS, "単語", R.drawable.ic_pref_words),
                 Triple(PAGE_CLIPBOARD, "クリップボード", R.drawable.ic_paste),
             ),
-            listOf(
+            "キーパネル" to listOf(
                 Triple(PAGE_KEYS, "キーとフリック", R.drawable.ic_pref_keyboard),
                 Triple(PAGE_LOOK, "見た目", R.drawable.ic_pref_palette),
             ),
-            listOf(
+            "管理" to listOf(
                 Triple(PAGE_EXTERNAL, "外部連携", R.drawable.ic_pref_agent),
                 Triple(PAGE_ADVANCED, "その他", R.drawable.ic_pref_tune),
             ),
         )
-        for (items in groups) {
+        for ((label, items) in groups) {
+            addView(SettingsUi.sectionHeader(ctx, label))
             addView(
                 SettingsUi.card(ctx) {
                     items.forEachIndexed { idx, (targetPage, title, icon) ->
