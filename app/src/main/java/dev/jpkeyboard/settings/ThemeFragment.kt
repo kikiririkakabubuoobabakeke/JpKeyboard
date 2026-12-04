@@ -88,13 +88,11 @@ class ThemeFragment : Fragment() {
         preview = sample
         colorRows.clear()
         val list = SettingsUi.pageScroll(ctx) {
-            addView(SettingsUi.sectionHeader(ctx, "おまかせ"))
             addView(
                 SettingsUi.card(ctx) {
                     addView(SettingsUi.actionRow(ctx, title = "色の組み合わせ", showChevron = true) { choosePreset() }.root)
                 },
             )
-            addView(SettingsUi.sectionHeader(ctx, "色"))
             addView(
                 SettingsUi.card(ctx) {
                     for (slot in slots) {

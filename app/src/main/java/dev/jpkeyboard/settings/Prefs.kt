@@ -262,7 +262,12 @@ class Prefs(context: Context) {
                 ZenzModel.XSMALL.name -> ZenzModel.XSMALL
                 else -> ZenzModel.SMALL
             }
-            val rewriter = if (sp.getString(ENGINE_REWRITER, null) == SELF) verifier ?: ZenzModel.XSMALL else ZenzModel.XSMALL
+            // 書き直しは small か xsmall を選ぶ。前の版の「確かめ直しと同じ」は、確かめ直しのモデルにする
+            val rewriter = when (sp.getString(ENGINE_REWRITER, null)) {
+                ZenzModel.SMALL.name -> ZenzModel.SMALL
+                SELF -> verifier ?: ZenzModel.XSMALL
+                else -> ZenzModel.XSMALL
+            }
             return EngineConfig(drafter, verifier, rewriter)
         }
 
@@ -306,7 +311,12 @@ class Prefs(context: Context) {
         set(v) = sp.edit().putString(ENGINE_VERIFIER, v).apply()
 
     var engineRewriterName: String
-        get() = sp.getString(ENGINE_REWRITER, ZenzModel.XSMALL.name) ?: ZenzModel.XSMALL.name
+        get() = when (val v = sp.getString(ENGINE_REWRITER, ZenzModel.XSMALL.name)) {
+            // 前の版の「確かめ直しと同じ」は、いまの確かめ直しのモデルとして見せる
+            SELF -> if (engineVerifierName == ZenzModel.XSMALL.name) ZenzModel.XSMALL.name else ZenzModel.SMALL.name
+            null -> ZenzModel.XSMALL.name
+            else -> v
+        }
         set(v) = sp.edit().putString(ENGINE_REWRITER, v).apply()
 
     // ---- 外部アプリ ----

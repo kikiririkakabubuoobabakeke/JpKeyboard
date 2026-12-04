@@ -17,7 +17,6 @@ class LicensesFragment : Fragment() {
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         val ctx = requireContext()
         return SettingsUi.pageScroll(ctx) {
-            addView(SettingsUi.sectionHeader(ctx, "ライセンス"))
             addView(
                 SettingsUi.card(ctx) {
                     ITEMS.forEachIndexed { i, item ->

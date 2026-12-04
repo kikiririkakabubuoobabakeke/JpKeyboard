@@ -49,7 +49,53 @@ object GmailImap {
     } catch (e: AuthenticationFailedException) {
         "ログインできませんでした。メールアドレスとアプリパスワードを確かめてください"
     } catch (e: Exception) {
-        "接続できませんでした（${e.javaClass.simpleName}）"
+        Log.w(TAG, "check failed: ${causes(e)}")
+        when (rootCause(e)) {
+            // 途中で切られた・つながらない：学校や会社の Wi-Fi などで、IMAP の通信が止められていることが多い
+            is java.net.SocketException, is java.net.SocketTimeoutException, is java.net.UnknownHostException, is javax.net.ssl.SSLException ->
+                "このネットワークでは Gmail につながりませんでした。モバイルデータか別の Wi-Fi で試してください"
+            else -> "接続できませんでした（${rootCause(e).javaClass.simpleName}）"
+        }
+    }
+
+    /** 例外のいちばん奥の原因（MessagingException は原因を nextException に入れる） */
+    private fun rootCause(e: Throwable): Throwable {
+        var t = e
+        while (true) {
+            val next = (t as? javax.mail.MessagingException)?.nextException ?: t.cause
+            if (next == null || next === t) return t
+            t = next
+        }
+    }
+
+    /** 原因の連なり（種類と説明。アドレスやパスワードは説明に入らない） */
+    private fun causes(e: Throwable): String {
+        val out = StringBuilder()
+        var t: Throwable? = e
+        var depth = 0
+        while (t != null && depth < 6) {
+            if (depth > 0) out.append(" <- ")
+            out.append(t.javaClass.name).append(": ").append(t.message)
+            t = (t as? javax.mail.MessagingException)?.nextException ?: t.cause
+            depth++
+        }
+        return out.toString()
+    }
+
+    /**
+     * 確かめ用（デバッグの版だけ）：ログインせずに接続して、サーバーのあいさつだけを読む。
+     * 失敗したら原因をログに出す
+     */
+    fun probe() {
+        try {
+            val props = connectProps()
+            val logger = com.sun.mail.util.MailLogger(GmailImap::class.java, "IMAP", false, System.out)
+            val protocol = com.sun.mail.imap.protocol.IMAPProtocol("imap", HOST, 993, props, true, logger)
+            Log.i(TAG, "probe ok: ${protocol.capabilities?.keys?.take(8)}")
+            protocol.disconnect()
+        } catch (e: Exception) {
+            Log.w(TAG, "probe failed: ${causes(e)}")
+        }
     }
 
     /** キーボードを出した：見張りを始める（もう動いていれば延ばす） */
@@ -74,14 +120,15 @@ object GmailImap {
     }
 
     private fun connect(account: Account): IMAPStore {
-        val props = Properties().apply {
-            put("mail.imaps.ssl.checkserveridentity", "true")
-            put("mail.imaps.connectiontimeout", "10000")
-            put("mail.imaps.timeout", "15000")
-        }
-        val store = Session.getInstance(props).getStore("imaps") as IMAPStore
+        val store = Session.getInstance(connectProps()).getStore("imaps") as IMAPStore
         store.connect(HOST, 993, account.address, account.password)
         return store
+    }
+
+    private fun connectProps() = Properties().apply {
+        put("mail.imaps.ssl.checkserveridentity", "true")
+        put("mail.imaps.connectiontimeout", "10000")
+        put("mail.imaps.timeout", "15000")
     }
 
     private fun run(account: Account, gen: Int) {

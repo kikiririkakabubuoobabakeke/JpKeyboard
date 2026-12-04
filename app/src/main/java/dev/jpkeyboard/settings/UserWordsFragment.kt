@@ -49,7 +49,6 @@ class UserWordsFragment : Fragment() {
                     addView(SettingsUi.actionRow(ctx, title = "ファイルに書き出す") { createFile.launch("liconve-words.json") }.root)
                 },
             )
-            addView(SettingsUi.sectionHeader(ctx, "登録した単語"))
             val box = SettingsUi.card(ctx) {}
             list = box.getChildAt(0) as? LinearLayout ?: LinearLayout(ctx).also { box.addView(it) }
             addView(box)

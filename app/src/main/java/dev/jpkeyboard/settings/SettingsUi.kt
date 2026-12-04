@@ -65,9 +65,11 @@ internal object SettingsUi {
     }
 
     /** 画面全体のスクロールコンテナ */
-    fun pageScroll(ctx: Context, init: LinearLayout.() -> Unit): ScrollView {
+    fun pageScroll(ctx: Context, centered: Boolean = false, init: LinearLayout.() -> Unit): ScrollView {
         val content = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
+            // centered なら、中身が画面より短いときに上下の真ん中に置く（最初の画面）
+            if (centered) gravity = Gravity.CENTER_VERTICAL
             val hPad = dp(ctx, 16f)
             // 見出しの帯とのあいだに線は引かないので、上は詰めて、見出しと中身をひとまとまりに見せる
             setPadding(hPad, 0, hPad, dp(ctx, 32f))
@@ -134,9 +136,10 @@ internal object SettingsUi {
     }
 
     /** 行の先頭のアイコン。丸い地は付けず、線の絵だけを薄い色で出す */
-    fun iconBadge(ctx: Context, iconRes: Int, tint: Int = colorOnSurface(ctx)): View {
-        val size = dp(ctx, 36f)
-        val pad = dp(ctx, 8f)
+    fun iconBadge(ctx: Context, iconRes: Int, tint: Int = colorOnSurface(ctx), sizeDp: Float = 36f): View {
+        val size = dp(ctx, sizeDp)
+        // 絵は枠の 5/9（36dp の枠なら 20dp）
+        val pad = dp(ctx, sizeDp * 2f / 9f)
         return ImageView(ctx).apply {
             setImageResource(iconRes)
             imageTintList = ColorStateList.valueOf(tint)
@@ -169,6 +172,8 @@ internal object SettingsUi {
         summary: String? = null,
         iconRes: Int? = null,
         showChevron: Boolean = false,
+        /** 先頭のアイコンの枠の大きさ（dp） */
+        iconSizeDp: Float = 36f,
         onClick: (() -> Unit)? = null,
     ): RowHandles {
         val titleView = TextView(ctx).apply {
@@ -209,7 +214,7 @@ internal object SettingsUi {
             val h = dp(ctx, 16f)
             val v = dp(ctx, 14f)
             setPadding(h, v, h, v)
-            if (iconRes != null) addView(iconBadge(ctx, iconRes))
+            if (iconRes != null) addView(iconBadge(ctx, iconRes, sizeDp = iconSizeDp))
             addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(trailing, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 marginStart = dp(ctx, 8f)

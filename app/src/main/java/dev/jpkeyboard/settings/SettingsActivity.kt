@@ -121,6 +121,10 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
     }
 
     private fun runBenchmarkIfRequested(intent: android.content.Intent) {
+        // デバッグの版だけ：Gmail の IMAP にログインせずにつながるかを確かめる（adb から --ez imap_probe true）
+        if (dev.jpkeyboard.BuildConfig.DEBUG && intent.getBooleanExtra("imap_probe", false)) {
+            Thread { dev.jpkeyboard.otp.GmailImap.probe() }.start()
+        }
         if (intent.getBooleanExtra("bench", false)) {
             dev.jpkeyboard.engine.Benchmark.run(
                 applicationContext, intent.getStringExtra("bench_env"), intent.getBooleanExtra("bench_gpu_only", false),

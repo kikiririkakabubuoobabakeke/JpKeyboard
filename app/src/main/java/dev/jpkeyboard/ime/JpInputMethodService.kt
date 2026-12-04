@@ -1773,18 +1773,29 @@ class JpInputMethodService : InputMethodService() {
         // 候補を出さないよう求める欄では出さない。ただし Chrome などのアドレスバー（URL の欄）は、自分の候補を出すために
         // いつもこの指定をしているので、そこでは出す（辞書だけの予測で、打った語を覚えたりはしない）
         val noSuggestions = f?.noSuggestions == true && f.kind != FieldKind.URL
-        if (words == null || ic == null || f == null || f.isSecret || noSuggestions || !prefs.englishPrediction ||
+        latinPinned = emptyList()
+        if (ic == null || f == null || f.isSecret || noSuggestions ||
             keyboard?.mode != KeyboardView.Mode.ALPHA || !composer.isEmpty
         ) {
             bar.setSuggestions(emptyList())
             return
         }
         val after = ic.getTextAfterCursor(1, 0) ?: ""
-        val word = EnglishWords.currentWord(ic.getTextBeforeCursor(MAX_ENGLISH_WORD, 0) ?: "")
-        bar.setSuggestions(
-            if (word.isEmpty() || EnglishWords.continuesWord(after)) emptyList() else completeEnglish(word),
-        )
+        val before = ic.getTextBeforeCursor(MAX_ENGLISH_WORD, 0)?.toString() ?: ""
+        if (EnglishWords.continuesWord(after)) {
+            bar.setSuggestions(emptyList())
+            return
+        }
+        // 登録した語（読みが英字のもの。「s2k」など数字まじりも）を、英単語の予測より先に出す
+        val token = before.takeLastWhile { !it.isWhitespace() }
+        latinPinned = if (token.isEmpty() || userWords.isEmpty()) emptyList() else PinnedWords.match(userWords, token)
+        val word = EnglishWords.currentWord(before)
+        val english = if (words == null || !prefs.englishPrediction || word.isEmpty()) emptyList() else completeEnglish(word)
+        bar.setSuggestions((latinPinned + english).distinct())
     }
+
+    /** 英字入力で、予測の先頭に出している登録した語（選んだら、打った文字のかたまりごと置き換える） */
+    private var latinPinned: List<String> = emptyList()
 
     /** 英単語の予測。登録した語・覚えた語を辞書の語より先に出す */
     private fun completeEnglish(prefix: String): List<String> = UserEnglishWords.complete(
@@ -1932,10 +1943,14 @@ class JpInputMethodService : InputMethodService() {
      */
     private fun commitSuggestion(word: String) {
         val ic = editTarget() ?: return
-        val typed = EnglishWords.currentWord(ic.getTextBeforeCursor(MAX_ENGLISH_WORD, 0) ?: "")
+        val before = ic.getTextBeforeCursor(MAX_ENGLISH_WORD, 0)?.toString() ?: ""
+        val pinned = word in latinPinned
+        // 登録した語は、読みとして打った文字のかたまり（「s2k」）ごと置き換える
+        val typed = if (pinned) before.takeLastWhile { !it.isWhitespace() } else EnglishWords.currentWord(before)
         val kind = field?.kind
         val atEnd = ic.getTextAfterCursor(1, 0).isNullOrEmpty()
-        val noSpace = !atEnd || kind == FieldKind.EMAIL || kind == FieldKind.URL
+        // 登録した語が英字だけでなければ（日本語の語など）、後ろに空白は入れない
+        val noSpace = !atEnd || kind == FieldKind.EMAIL || kind == FieldKind.URL || (pinned && word.any { it.code > 0x7F })
         val text = if (noSpace) word else "$word "
         ic.beginBatchEdit()
         if (typed.isNotEmpty()) ic.deleteSurroundingText(typed.length, 0)
@@ -1943,7 +1958,7 @@ class JpInputMethodService : InputMethodService() {
         ic.endBatchEdit()
         if (typed.isNotEmpty()) trackDelete(typed.length)
         trackCommit(text)
-        learnEnglishWord(word)
+        if (!pinned) learnEnglishWord(word)
     }
 
     /** Shift で打ち始めた英字の途中に出している英単語の予測（先頭は打ったままの語） */
@@ -2261,7 +2276,11 @@ class JpInputMethodService : InputMethodService() {
             return
         }
         val input = if (composer.hasPending) composer.kanaWithFinalN else composer.reading
-        bar.setPinned(PinnedWords.match(userWords, input))
+        // 英字の読み（「s2k」など）は、ローマ字の打ちかけ（「s」）のうちから出す。打ったままの文字でも比べる
+        val asTyped = composer.display
+        val pinned = PinnedWords.match(userWords, input) +
+            (if (asTyped != input) PinnedWords.match(userWords, asTyped) else emptyList())
+        bar.setPinned(pinned.distinct().take(PinnedWords.MAX))
     }
 
     /** 登録した語を押したら、入力中の文字全体をその語で確定する */

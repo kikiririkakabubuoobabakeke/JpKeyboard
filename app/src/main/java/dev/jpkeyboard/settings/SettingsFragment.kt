@@ -147,7 +147,7 @@ class SettingsFragment : Fragment() {
     // 各画面。説明文は出さず、項目名と（必要なら）いまの値・状態だけを出す
     // =========================================================================
 
-    private fun buildHomePage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
+    private fun buildHomePage(ctx: Context): View = SettingsUi.pageScroll(ctx, centered = true) {
         // キーボードを有効にする・切り替える（両方済んだら隠す）
         val setup = SettingsUi.card(ctx) {
             val enableRow = SettingsUi.actionRow(ctx, title = "キーボードを有効にする", summary = "", showChevron = true) {
@@ -165,30 +165,39 @@ class SettingsFragment : Fragment() {
         setupCard = setup
         addView(setup)
 
-        addView(
-            SettingsUi.card(ctx) {
-                val items = listOf(
-                    Triple(PAGE_INPUT, "変換", R.drawable.ic_pref_input),
-                    Triple(PAGE_WORDS, "単語", R.drawable.ic_pref_words),
-                    Triple(PAGE_CLIPBOARD, "クリップボード", R.drawable.ic_paste),
-                    Triple(PAGE_KEYS, "キーとフリック", R.drawable.ic_pref_keyboard),
-                    Triple(PAGE_LOOK, "見た目", R.drawable.ic_pref_palette),
-                    Triple(PAGE_EXTERNAL, "外部連携", R.drawable.ic_pref_agent),
-                    Triple(PAGE_ADVANCED, "その他", R.drawable.ic_pref_tune),
-                )
-                items.forEachIndexed { idx, (targetPage, title, icon) ->
-                    if (idx > 0) addView(SettingsUi.divider(ctx))
-                    addView(
-                        SettingsUi.actionRow(ctx, title = title, iconRes = icon, showChevron = true) {
-                            openPage(targetPage, title)
-                        }.root,
-                    )
-                }
-            },
+        // 似たものどうしでまとめる：打つ・変換する / キーボードの形と見た目 / ほかのアプリとそのほか
+        val groups = listOf(
+            listOf(
+                Triple(PAGE_INPUT, "変換", R.drawable.ic_pref_input),
+                Triple(PAGE_WORDS, "単語", R.drawable.ic_pref_words),
+                Triple(PAGE_CLIPBOARD, "クリップボード", R.drawable.ic_paste),
+            ),
+            listOf(
+                Triple(PAGE_KEYS, "キーとフリック", R.drawable.ic_pref_keyboard),
+                Triple(PAGE_LOOK, "見た目", R.drawable.ic_pref_palette),
+            ),
+            listOf(
+                Triple(PAGE_EXTERNAL, "外部連携", R.drawable.ic_pref_agent),
+                Triple(PAGE_ADVANCED, "その他", R.drawable.ic_pref_tune),
+            ),
         )
+        for (items in groups) {
+            addView(
+                SettingsUi.card(ctx) {
+                    items.forEachIndexed { idx, (targetPage, title, icon) ->
+                        if (idx > 0) addView(SettingsUi.divider(ctx))
+                        addView(
+                            SettingsUi.actionRow(ctx, title = title, iconRes = icon, showChevron = true, iconSizeDp = 44f) {
+                                openPage(targetPage, title)
+                            }.root,
+                        )
+                    }
+                },
+            )
+        }
     }
 
-    /** 変換：ライブ変換・補正・変換の構成と、文字の形 */
+    /** 変換：ライブ変換・補正・変換の構成 */
     private fun buildInputPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
         addView(
             SettingsUi.card(ctx) {
@@ -210,7 +219,7 @@ class SettingsFragment : Fragment() {
                 addView(SettingsUi.divider(ctx))
                 addView(SettingsUi.switchRow(ctx, title = "打ち間違いを補正", checked = prefs.typoCorrection) { prefs.typoCorrection = it }.root)
                 addView(SettingsUi.divider(ctx))
-                addView(SettingsUi.switchRow(ctx, title = "辞書の候補を使う", checked = prefs.useDictionary) { prefs.useDictionary = it }.root)
+                addView(SettingsUi.switchRow(ctx, title = "辞書候補", checked = prefs.useDictionary) { prefs.useDictionary = it }.root)
             },
         )
         addView(
@@ -233,17 +242,7 @@ class SettingsFragment : Fragment() {
                 addView(SettingsUi.divider(ctx))
                 addView(SettingsUi.actionRow(ctx, title = "変換の詳細設定", showChevron = true) { openPage(PAGE_ENGINE, "変換の詳細設定") }.root)
                 addView(SettingsUi.divider(ctx))
-                addView(SettingsUi.actionRow(ctx, title = "文脈を使わないアプリ", showChevron = true) { openFragment(ExcludedAppsFragment(), "文脈を使わないアプリ") }.root)
-            },
-        )
-        addView(SettingsUi.sectionHeader(ctx, "文字の形"))
-        addView(
-            SettingsUi.card(ctx) {
-                addView(SettingsUi.switchRow(ctx, title = "数字を全角", checked = prefs.fullWidthDigits) { prefs.fullWidthDigits = it }.root)
-                addView(SettingsUi.divider(ctx))
-                addView(SettingsUi.switchRow(ctx, title = "空白を全角", checked = prefs.fullWidthSpace) { prefs.fullWidthSpace = it }.root)
-                addView(SettingsUi.divider(ctx))
-                addView(SettingsUi.switchRow(ctx, title = "文頭を自動で大文字", checked = prefs.autoCaps) { prefs.autoCaps = it }.root)
+                addView(SettingsUi.actionRow(ctx, title = "文脈を読まないアプリ", showChevron = true) { openFragment(ExcludedAppsFragment(), "文脈を読まないアプリ") }.root)
             },
         )
     }
@@ -322,13 +321,11 @@ class SettingsFragment : Fragment() {
 
     /** 単語：登録した単語と、英単語の予測と登録、顔文字の登録と絵文字・記号のタグ */
     private fun buildWordsPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
-        addView(SettingsUi.sectionHeader(ctx, "日本語"))
         addView(
             SettingsUi.card(ctx) {
                 addView(SettingsUi.actionRow(ctx, title = "単語の登録", showChevron = true) { openFragment(UserWordsFragment(), "単語の登録") }.root)
             },
         )
-        addView(SettingsUi.sectionHeader(ctx, "英語"))
         addView(
             SettingsUi.card(ctx) {
                 addView(SettingsUi.switchRow(ctx, title = "英単語の予測", checked = prefs.englishPrediction) { prefs.englishPrediction = it }.root)
@@ -336,7 +333,6 @@ class SettingsFragment : Fragment() {
                 addView(SettingsUi.actionRow(ctx, title = "英単語の登録", showChevron = true) { openFragment(EnglishWordsFragment(), "英単語の登録") }.root)
             },
         )
-        addView(SettingsUi.sectionHeader(ctx, "絵文字と記号"))
         addView(
             SettingsUi.card(ctx) {
                 addView(SettingsUi.actionRow(ctx, title = "顔文字の登録", showChevron = true) {
@@ -474,7 +470,6 @@ class SettingsFragment : Fragment() {
 
     /** 大きさ：キーと、候補バー・ツールバー */
     private fun buildSizesPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
-        addView(SettingsUi.sectionHeader(ctx, "キー"))
         addView(
             SettingsUi.card(ctx) {
                 addView(
@@ -496,7 +491,6 @@ class SettingsFragment : Fragment() {
                 )
             },
         )
-        addView(SettingsUi.sectionHeader(ctx, "候補バーとツールバー"))
         addView(
             SettingsUi.card(ctx) {
                 addView(
@@ -610,7 +604,7 @@ class SettingsFragment : Fragment() {
     private fun buildOtpPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
         addView(
             SettingsUi.card(ctx) {
-                val mainSw = SettingsUi.switchRow(ctx, title = "認証コードを候補に出す", checked = prefs.oneTimeCode) { enabled ->
+                val mainSw = SettingsUi.switchRow(ctx, title = "認証コード", checked = prefs.oneTimeCode) { enabled ->
                     prefs.oneTimeCode = enabled
                     updateOneTimeCodeAccess()
                 }

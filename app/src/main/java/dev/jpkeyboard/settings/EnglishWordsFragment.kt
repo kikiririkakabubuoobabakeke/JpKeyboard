@@ -39,7 +39,6 @@ class EnglishWordsFragment : Fragment() {
                     addView(SettingsUi.actionRow(ctx, title = "テキストで編集") { showTextDialog(ctx) }.root)
                 },
             )
-            addView(SettingsUi.sectionHeader(ctx, "登録した英単語"))
             val box = SettingsUi.card(ctx) {}
             list = box.getChildAt(0) as LinearLayout
             addView(box)

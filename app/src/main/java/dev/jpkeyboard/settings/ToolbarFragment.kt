@@ -16,7 +16,8 @@ import dev.jpkeyboard.keyboard.ToolbarButton
 
 /**
  * ツールバー：候補バーに出すボタンを選び、並べ替える。1つの一覧に、出すボタンを並び順どおり上に、
- * 出さないボタンをその下にまとめて並べる。出すボタンは長押しして上下に動かし、指を離したところに置く。
+ * 出さないボタンをその下にまとめて並べる。出すボタンは少し押さえてから上下に動かし、指を離したところに置く
+ * （端末の長押しの時間は長いので待たず、[DRAG_HOLD_MS] 押さえたら動かし始める）。
  * スイッチで出す・出さないを切り替える
  */
 class ToolbarFragment : Fragment() {
@@ -42,6 +43,7 @@ class ToolbarFragment : Fragment() {
             overScrollMode = View.OVER_SCROLL_NEVER
         }
         touchHelper.attachToRecyclerView(list)
+        holdToDrag(list)
         return SettingsUi.pageScroll(ctx) {
             addView(SettingsUi.card(ctx) { addView(list) })
             addView(
@@ -68,6 +70,9 @@ class ToolbarFragment : Fragment() {
 
     /** 長押しで動かせるのは出すボタンだけ。出すボタンのあいだにだけ置ける */
     private val touchHelper = ItemTouchHelper(object : ItemTouchHelper.SimpleCallback(ItemTouchHelper.UP or ItemTouchHelper.DOWN, 0) {
+        // 長押しを待たず、行に触れてから [DRAG_HOLD_MS] で動かし始める（[holdToDrag]）
+        override fun isLongPressDragEnabled() = false
+
         override fun getDragDirs(recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder): Int =
             if (viewHolder.bindingAdapterPosition in shown.indices) ItemTouchHelper.UP or ItemTouchHelper.DOWN else 0
 
@@ -103,6 +108,43 @@ class ToolbarFragment : Fragment() {
 
         override fun onSwiped(viewHolder: RecyclerView.ViewHolder, direction: Int) = Unit
     })
+
+    /**
+     * 行を [DRAG_HOLD_MS] 押さえたら動かし始める。その前に指が動いたら（画面を送るなど）、動かさない。
+     * 動かせるのは出すボタンの行だけ。行は触れても受け取らないので、一覧で指の動きを見る
+     */
+    private fun holdToDrag(list: RecyclerView) {
+        val slop = android.view.ViewConfiguration.get(list.context).scaledTouchSlop
+        var downX = 0f
+        var downY = 0f
+        var target: RecyclerView.ViewHolder? = null
+        val start = Runnable {
+            val h = target ?: return@Runnable
+            if (h.bindingAdapterPosition in shown.indices) touchHelper.startDrag(h)
+        }
+        list.addOnItemTouchListener(object : RecyclerView.SimpleOnItemTouchListener() {
+            override fun onInterceptTouchEvent(rv: RecyclerView, e: android.view.MotionEvent): Boolean {
+                when (e.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        downX = e.x
+                        downY = e.y
+                        target = rv.findChildViewUnder(e.x, e.y)?.let { rv.getChildViewHolder(it) }
+                        rv.removeCallbacks(start)
+                        if (target != null) rv.postDelayed(start, DRAG_HOLD_MS)
+                    }
+                    android.view.MotionEvent.ACTION_MOVE ->
+                        if (kotlin.math.abs(e.x - downX) > slop || kotlin.math.abs(e.y - downY) > slop) rv.removeCallbacks(start)
+                    android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> rv.removeCallbacks(start)
+                }
+                return false
+            }
+        })
+    }
+
+    private companion object {
+        /** 行を押さえてから動かし始めるまでの時間 */
+        const val DRAG_HOLD_MS = 180L
+    }
 
     private inner class Holder(val box: LinearLayout, val handles: SettingsUi.RowHandles, val sw: MaterialSwitch) :
         RecyclerView.ViewHolder(box)

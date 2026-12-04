@@ -33,12 +33,12 @@
         <item>NONE</item>
     </string-array>
     <string-array name="engine_rewriter_labels">
+        <item>small</item>
         <item>xsmall</item>
-        <item>確かめ直しと同じ</item>
     </string-array>
     <string-array name="engine_rewriter_values">
+        <item>SMALL</item>
         <item>XSMALL</item>
-        <item>SELF</item>
     </string-array>
 
     <!-- keyboard/ToolbarButton.kt と同じ並び -->
