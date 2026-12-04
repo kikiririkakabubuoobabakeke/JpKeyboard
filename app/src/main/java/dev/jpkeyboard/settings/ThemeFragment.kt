@@ -372,6 +372,10 @@ class ThemeFragment : Fragment() {
                 row.addView(TextView(ctx).apply { text = name }, LinearLayout.LayoutParams((20 * d).toInt(), LinearLayout.LayoutParams.WRAP_CONTENT))
                 val bar = SeekBar(ctx).apply {
                     max = 255
+                    // つまみと線は、選んでいる色によらず見えるよう、文字の色と線の色で塗る
+                    progressTintList = android.content.res.ColorStateList.valueOf(SettingsUi.colorOnSurface(ctx))
+                    thumbTintList = android.content.res.ColorStateList.valueOf(SettingsUi.colorOnSurface(ctx))
+                    progressBackgroundTintList = android.content.res.ColorStateList.valueOf(SettingsUi.colorOutline(ctx))
                     setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                         override fun onProgressChanged(sb: SeekBar, progress: Int, fromUser: Boolean) {
                             if (updating || !fromUser) return

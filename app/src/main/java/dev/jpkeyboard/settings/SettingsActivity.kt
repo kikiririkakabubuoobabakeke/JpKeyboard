@@ -88,6 +88,7 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
             R.color.sync_on_surface_variant to t.hint,
             R.color.sync_outline to t.strongLine,
             R.color.sync_outline_variant to mix(bg, fg, 0.12f),
+            R.color.sync_selection to mix(bg, fg, 0.22f),
             R.color.sync_primary to t.accent,
             R.color.sync_on_primary to t.accentText,
             R.color.sync_primary_container to mix(bg, t.accent, 0.18f),

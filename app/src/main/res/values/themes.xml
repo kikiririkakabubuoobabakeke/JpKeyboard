@@ -72,6 +72,14 @@
         <item name="colorSurfaceContainerHighest">@color/sync_surface_variant</item>
         <item name="colorOutline">@color/sync_outline</item>
         <item name="colorOutlineVariant">@color/sync_outline_variant</item>
+        <!-- 入力欄のカーソル・下線・選んだ文字、つまみなどは、差し色ではなく文字の色で出す
+             （差し色は地に近い色のこともあり、どこを打っているか・どこを選んでいるかが見えなくなるので） -->
+        <item name="colorControlActivated">@color/sync_on_surface</item>
+        <item name="colorAccent">@color/sync_on_surface</item>
+        <item name="android:textColorHighlight">@color/sync_selection</item>
+        <item name="android:colorControlActivated">@color/sync_on_surface</item>
+        <item name="android:colorAccent">@color/sync_on_surface</item>
+        <item name="android:colorControlNormal">@color/sync_on_surface_variant</item>
     </style>
 
 
@@ -98,5 +106,11 @@
         <item name="colorOnSurfaceVariant">@color/sync_on_surface</item>
         <!-- ダイアログの地は、まとまりと同じ明るい面にする -->
         <item name="colorSurfaceContainerHigh">@color/sync_surface_container</item>
+        <item name="colorControlActivated">@color/sync_on_surface</item>
+        <item name="colorAccent">@color/sync_on_surface</item>
+        <item name="android:textColorHighlight">@color/sync_selection</item>
+        <item name="android:colorControlActivated">@color/sync_on_surface</item>
+        <item name="android:colorAccent">@color/sync_on_surface</item>
+        <item name="android:colorControlNormal">@color/sync_on_surface_variant</item>
     </style>
 </resources>

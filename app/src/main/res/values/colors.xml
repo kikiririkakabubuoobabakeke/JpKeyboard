@@ -51,4 +51,6 @@
     <color name="sync_on_surface_variant">@color/brand_on_surface_variant</color>
     <color name="sync_outline">@color/brand_outline</color>
     <color name="sync_outline_variant">@color/brand_outline_variant</color>
+    <!-- 入力欄で選んだ文字の地（地と文字の色の間） -->
+    <color name="sync_selection">#FFCFCFCF</color>
 </resources>

@@ -112,6 +112,19 @@ class ExcludedAppsFragment : Fragment() {
         }
     }
 
+    /** まとまりの面。first なら上の角を、last なら下の角を丸める */
+    private fun groupFace(v: View, first: Boolean, last: Boolean): Drawable {
+        val ctx = v.context
+        val r = SettingsUi.dp(ctx, SettingsUi.CARD_RADIUS_DP).toFloat()
+        val top = if (first) r else 0f
+        val bottom = if (last) r else 0f
+        v.clipToOutline = true
+        return android.graphics.drawable.GradientDrawable().apply {
+            setColor(SettingsUi.colorSurfaceContainer(ctx))
+            cornerRadii = floatArrayOf(top, top, top, top, bottom, bottom, bottom, bottom)
+        }
+    }
+
     private class RowHolder(view: View, val icon: ImageView, val title: TextView, val pkg: TextView, val sw: MaterialSwitch, val line: View) :
         RecyclerView.ViewHolder(view)
 
@@ -183,7 +196,13 @@ class ExcludedAppsFragment : Fragment() {
                     h.pkg.text = app.info.packageName
                     h.sw.isChecked = isExcluded(app)
                     // 見出しのすぐ下の行には区切り線を引かない
-                    h.line.visibility = if (position > 0 && items[position - 1] is Item.Row) View.VISIBLE else View.INVISIBLE
+                    val first = position == 0 || items[position - 1] !is Item.Row
+                    val last = position == items.size - 1 || items[position + 1] !is Item.Row
+                    h.line.visibility = if (first) View.GONE else View.VISIBLE
+                    // ほかの画面のまとまりと同じく、見出しの下の行をひとつの角の丸い面に見せる（最初の行の上と最後の行の下だけ丸める）
+                    h.itemView.background = groupFace(h.itemView, first, last)
+                    val pad = SettingsUi.dp(h.itemView.context, 4f)
+                    h.itemView.setPadding(0, if (first) pad else 0, 0, if (last) pad else 0)
                     (h.sw.parent as View).setOnClickListener {
                         val next = !h.sw.isChecked
                         h.sw.isChecked = next
