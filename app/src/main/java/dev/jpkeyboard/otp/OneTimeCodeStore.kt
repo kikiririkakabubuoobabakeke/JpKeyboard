@@ -19,6 +19,12 @@ object OneTimeCodeStore {
      */
     const val MAX_AGE_MS = 3 * 60 * 1000L
 
+    /**
+     * LFM3 に読ませるのは、届いてからこの時間以内の知らせだけ（それより古いものはルールで取り出すだけ）。
+     * 打とうとしているコードは、たいていいま届いたものなので、古い知らせで LFM3 を動かさない
+     */
+    const val LFM_MAX_AGE_MS = 30 * 1000L
+
     data class Code(val code: String, val source: String, val receivedAt: Long, val key: String)
 
     private val main = Handler(Looper.getMainLooper())
@@ -45,6 +51,7 @@ object OneTimeCodeStore {
         if (age > MAX_AGE_MS) return
         if (!OneTimeCode.hasKeyword(text)) return
         OneTimeCode.extract(text)?.let { offer(it, source, key, age = age) }
+        if (age > LFM_MAX_AGE_MS) return
         main.post {
             val ask = refiner ?: return@post
             // キーボードを出すたびに同じ SMS を読み直すので、同じ知らせは 1 度だけ聞く
