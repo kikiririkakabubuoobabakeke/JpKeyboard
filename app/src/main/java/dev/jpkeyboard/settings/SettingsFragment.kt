@@ -171,6 +171,10 @@ class SettingsFragment : Fragment() {
             val selectRow = SettingsUi.actionRow(ctx, title = "キーボードを切り替える", summary = "", showChevron = true) {
                 requireContext().getSystemService(InputMethodManager::class.java).showInputMethodPicker()
             }
+            for (row in listOf(enableRow, selectRow)) {
+                row.titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, HOME_TITLE_SP)
+                row.summaryView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            }
             setupEnableRow = enableRow
             setupSelectRow = selectRow
             addView(enableRow.root)
@@ -202,9 +206,9 @@ class SettingsFragment : Fragment() {
                     items.forEachIndexed { idx, (targetPage, title, icon) ->
                         if (idx > 0) addView(SettingsUi.divider(ctx))
                         addView(
-                            SettingsUi.actionRow(ctx, title = title, iconRes = icon, showChevron = true, iconSizeDp = 40f) {
+                            SettingsUi.actionRow(ctx, title = title, iconRes = icon, showChevron = true, iconSizeDp = 48f) {
                                 openPage(targetPage, title)
-                            }.root,
+                            }.also { it.titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, HOME_TITLE_SP) }.root,
                         )
                     }
                 },
@@ -247,12 +251,10 @@ class SettingsFragment : Fragment() {
         if (rows.isEmpty() || scroll.height == 0 || page.height == 0) return
         // いま足している分を除いた、ふつうの高さ
         val applied = rows.sumOf { row -> base[row]!!.let { (t, b) -> row.paddingTop + row.paddingBottom - t - b } }
-        // 画面より短いときも画面の高さに伸ばされているので、中身の高さは測り直す
-        page.measure(
-            View.MeasureSpec.makeMeasureSpec(page.width, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
-        )
-        val natural = page.measuredHeight - applied
+        // 画面より短いときも画面の高さに伸ばされているので、中身の高さは最後のまとまりの下端から求める
+        val last = (page.childCount - 1 downTo 0).map { page.getChildAt(it) }.firstOrNull { it.visibility == View.VISIBLE } ?: return
+        val lastMargin = (last.layoutParams as? ViewGroup.MarginLayoutParams)?.bottomMargin ?: 0
+        val natural = last.bottom + lastMargin + page.paddingBottom - applied
         val per = ((scroll.height - natural) / rows.size).coerceAtLeast(0)
         // 足す分が変わらなければ何もしない（ここで直すと配置し直しになり、またここに来るので）
         if (rows.all { row -> base[row]!!.let { (t, b) -> row.paddingTop + row.paddingBottom - t - b == per } }) return
@@ -1106,6 +1108,8 @@ class SettingsFragment : Fragment() {
         const val PAGE_ENGINE = "engine"
         const val PAGE_WORDS = "words"
         const val PAGE_CLIPBOARD = "clipboard"
+        /** 最初の画面の項目名の大きさ（ほかの画面は 16sp） */
+        private const val HOME_TITLE_SP = 18f
         const val PAGE_FLICK = "flick"
         const val PAGE_FONTS = "fonts"
         const val PAGE_SIZES = "sizes"
