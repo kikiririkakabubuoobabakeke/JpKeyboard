@@ -148,8 +148,22 @@ class SettingsFragment : Fragment() {
     // =========================================================================
 
     private fun buildHomePage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
-        // キーボードを有効にする・切り替える（両方済んだら隠す）。出ても出なくてもほかのまとまりの位置が変わらないよう、
-        // いちばん下に置く
+        // アプリのロゴ。見出しの帯ではなく画面の中に、真ん中に置く（収まらないときは、まとまりと一緒に送れる）。
+        // もとの絵（高さ 36dp）より少し大きく 44dp にする
+        addView(
+            android.widget.ImageView(ctx).apply {
+                setImageResource(R.drawable.ic_title_logo)
+                imageTintList = android.content.res.ColorStateList.valueOf(SettingsUi.colorOnSurface(ctx))
+                adjustViewBounds = true
+                contentDescription = getString(R.string.app_name)
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, SettingsUi.dp(ctx, 44f)).apply {
+                gravity = android.view.Gravity.CENTER_HORIZONTAL
+                topMargin = SettingsUi.dp(ctx, 24f)
+                bottomMargin = SettingsUi.dp(ctx, 20f)
+            },
+        )
+        // キーボードを有効にする・切り替える（両方済んだら隠す）。いちばん上に出す
         val setup = SettingsUi.card(ctx) {
             val enableRow = SettingsUi.actionRow(ctx, title = "キーボードを有効にする", summary = "", showChevron = true) {
                 startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
@@ -164,6 +178,7 @@ class SettingsFragment : Fragment() {
             addView(selectRow.root)
         }
         setupCard = setup
+        addView(setup)
 
         // 似たものどうしでまとめる：打つ・変換する / キーボードの形と見た目 / ほかのアプリとそのほか
         val groups = listOf(
@@ -195,7 +210,53 @@ class SettingsFragment : Fragment() {
                 },
             )
         }
-        addView(setup)
+        // 画面の下まで空きを残さないよう、まとまりを画面の高さいっぱいに広げ、行の高さを等しく分ける
+        // （画面より長いときは、行はふつうの高さのまま送れる）。下の余白も、ほかの画面より小さくする
+        setPadding(paddingLeft, paddingTop, paddingRight, SettingsUi.dp(ctx, 12f))
+        fillHeight(this)
+    }
+
+    /**
+     * 最初の画面で、画面の下に空きが残るときは、その空きを行に等しく分けて行を高くし、画面の高さいっぱいに並べる。
+     * 画面より長いとき（キーボードの設定のまとまりが出ているときなど）は、行はふつうの高さのまま送れる
+     */
+    private fun fillHeight(page: LinearLayout) {
+        val base = HashMap<View, Pair<Int, Int>>()
+        page.post {
+            val scroll = page.parent as? View ?: return@post
+            val listener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> spreadRows(page, scroll, base) }
+            scroll.addOnLayoutChangeListener(listener)
+            spreadRows(page, scroll, base)
+        }
+    }
+
+    private fun spreadRows(page: LinearLayout, scroll: View, base: HashMap<View, Pair<Int, Int>>) {
+        val rows = ArrayList<View>()
+        for (i in 0 until page.childCount) {
+            val card = page.getChildAt(i) as? com.google.android.material.card.MaterialCardView ?: continue
+            if (card.visibility != View.VISIBLE) continue
+            val inner = card.getChildAt(0) as? LinearLayout ?: continue
+            for (j in 0 until inner.childCount) {
+                val row = inner.getChildAt(j)
+                // 区切りの線は除く
+                if (row.layoutParams?.height == SettingsUi.hairline(row.context)) continue
+                rows += row
+                base.getOrPut(row) { row.paddingTop to row.paddingBottom }
+            }
+        }
+        if (rows.isEmpty() || scroll.height == 0 || page.height == 0) return
+        // いま足している分を除いた、ふつうの高さ
+        val applied = rows.sumOf { row -> base[row]!!.let { (t, b) -> row.paddingTop + row.paddingBottom - t - b } }
+        // 画面より短いときも画面の高さに伸ばされているので、中身の高さは測り直す
+        page.measure(
+            View.MeasureSpec.makeMeasureSpec(page.width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+        )
+        val natural = page.measuredHeight - applied
+        val per = ((scroll.height - natural) / rows.size).coerceAtLeast(0)
+        // 足す分が変わらなければ何もしない（ここで直すと配置し直しになり、またここに来るので）
+        if (rows.all { row -> base[row]!!.let { (t, b) -> row.paddingTop + row.paddingBottom - t - b == per } }) return
+        for (row in rows) base[row]?.let { (t, b) -> row.setPadding(row.paddingLeft, t + per / 2, row.paddingRight, b + per - per / 2) }
     }
 
     /** 変換：ライブ変換・補正・変換の構成 */

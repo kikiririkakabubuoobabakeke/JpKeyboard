@@ -78,7 +78,7 @@ internal object SettingsUi {
             // いちばん上が区分の見出しなら、その上の空きも小さくする（題名のすぐ下に来るので）
             (getChildAt(0) as? TextView)?.let { it.setPadding(it.paddingLeft, dp(ctx, 6f), it.paddingRight, it.paddingBottom) }
             // いちばん上がまとまりなら、上の空きをなくす
-            (getChildAt(0)?.layoutParams as? LinearLayout.LayoutParams)?.let { if (getChildAt(0) !is TextView) it.topMargin = dp(ctx, 4f) }
+            (getChildAt(0)?.layoutParams as? LinearLayout.LayoutParams)?.let { if (getChildAt(0) is MaterialCardView) it.topMargin = dp(ctx, 4f) }
         }
         return ScrollView(ctx).apply {
             isFillViewport = true
@@ -109,7 +109,7 @@ internal object SettingsUi {
     fun card(ctx: Context, strokeColor: Int? = null, bgColor: Int? = null, init: LinearLayout.() -> Unit): MaterialCardView {
         val inner = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(ctx, 2f), 0, dp(ctx, 2f))
+            setPadding(0, dp(ctx, 4f), 0, dp(ctx, 4f))
             init()
         }
         return MaterialCardView(ctx).apply {
@@ -122,8 +122,8 @@ internal object SettingsUi {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply {
-                topMargin = dp(ctx, 6f)
-                bottomMargin = dp(ctx, 6f)
+                topMargin = dp(ctx, 8f)
+                bottomMargin = dp(ctx, 8f)
             }
             addView(inner, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
@@ -215,8 +215,7 @@ internal object SettingsUi {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             val h = dp(ctx, 16f)
-            // 行は詰めぎみにして、まとまりを小さく見せる
-            val v = dp(ctx, 10f)
+            val v = dp(ctx, 14f)
             setPadding(h, v, h, v)
             if (iconRes != null) addView(iconBadge(ctx, iconRes, sizeDp = iconSizeDp))
             addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))

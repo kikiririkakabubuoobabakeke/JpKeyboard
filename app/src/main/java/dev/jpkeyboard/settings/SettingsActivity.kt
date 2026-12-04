@@ -147,26 +147,11 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
         // 最初の画面では、題名の文字の代わりにアプリのアイコン（キーキャップの線画）を出す
         val toolbar = findViewById<MaterialToolbar>(R.id.toolbar)
         // 最初の画面では、題名の文字の代わりにアプリのロゴを出す
-        // 最初の画面では、題名の代わりにロゴを、ほかの画面の題名と同じく真ん中に出す
-        logoView.visibility = if (sub) View.GONE else View.VISIBLE
+        // 最初の画面では見出しの帯を出さない（ロゴは画面の中に置き、まとまりと一緒に送れるようにする）
+        toolbar.visibility = if (sub) View.VISIBLE else View.GONE
     }
 
     private fun toolbar() = findViewById<MaterialToolbar>(R.id.toolbar)
-
-    /** 最初の画面の見出しのロゴ。もとの絵（高さ 36dp）より少し大きく 44dp にして、見出しの帯の真ん中に置く */
-    private val logoView by lazy {
-        val d = resources.displayMetrics.density
-        android.widget.ImageView(this).apply {
-            setImageDrawable(getDrawable(R.drawable.ic_title_logo)!!.mutate().apply {
-                setTint(KeyboardTheme.load(this@SettingsActivity, Prefs(this@SettingsActivity)).text)
-            })
-            adjustViewBounds = true
-            contentDescription = getString(R.string.app_name)
-            toolbar().addView(this, androidx.appcompat.widget.Toolbar.LayoutParams(
-                android.view.ViewGroup.LayoutParams.WRAP_CONTENT, (44 * d).toInt(), android.view.Gravity.CENTER,
-            ).apply { topMargin = (12 * d).toInt(); bottomMargin = (12 * d).toInt() })
-        }
-    }
 
     /** 戻るのボタンの絵。まとまりと同じ面のまるい形に、文字の色の「＜」を重ねる */
     private val backButton by lazy {
