@@ -203,6 +203,16 @@ class SettingsFragment : Fragment() {
         }
         // 行はほかの画面より詰める（余った空きは下に残す）
         compactRows(this)
+        // まとまりどうしも詰める（見出しを含めて 44dp）。最初の見出しは、帯のすぐ下から
+        for (i in 0 until childCount) {
+            (getChildAt(i).layoutParams as? LinearLayout.LayoutParams)?.takeIf { getChildAt(i) is com.google.android.material.card.MaterialCardView }?.apply {
+                topMargin = SettingsUi.dp(ctx, 6f)
+                bottomMargin = SettingsUi.dp(ctx, 6f)
+            }
+        }
+        (0 until childCount).map { getChildAt(it) }.firstOrNull { it is TextView }?.let {
+            it.setPadding(it.paddingLeft, SettingsUi.dp(ctx, 4f), it.paddingRight, it.paddingBottom)
+        }
     }
 
     /** 最初の画面の行の上下の余白を詰める（ほかの画面の行はそのまま） */

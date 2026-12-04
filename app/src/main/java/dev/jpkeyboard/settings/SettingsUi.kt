@@ -81,11 +81,9 @@ internal object SettingsUi {
             init()
             // いちばん上が区分の見出しなら、その上の空きも小さくする（題名のすぐ下に来るので）
             (getChildAt(0) as? TextView)?.let { it.setPadding(it.paddingLeft, dp(ctx, 6f), it.paddingRight, it.paddingBottom) }
-            // いちばん上がまとまりなら、最初の画面（まとまりの上に小さな見出しがある）と同じ高さから始まるよう、
-            // 見えない見出しを置いて空ける
+            // いちばん上がまとまりなら、最初の画面の最初のまとまりより行の半分ほど上から始める
             if (!home && getChildAt(0) is MaterialCardView) {
-                // 最初の画面の最初のまとまりより、行の半分ほど上から始める
-                addView(View(ctx), 0, LinearLayout.LayoutParams(1, dp(ctx, 20f)))
+                (getChildAt(0).layoutParams as LinearLayout.LayoutParams).topMargin = dp(ctx, 12f)
             }
         }
         return ScrollView(ctx).apply {
@@ -104,11 +102,14 @@ internal object SettingsUi {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
         setTextColor(colorOnSurfaceVariant(ctx))
         letterSpacing = 0.08f
-        setPadding(0, dp(ctx, 22f), 0, dp(ctx, 6f))
+        setPadding(0, dp(ctx, 12f), 0, dp(ctx, 4f))
     }
 
     /** まとまりの角の丸み */
     const val CARD_RADIUS_DP = 24f
+
+    /** 2段目からの画面の、まとまりどうしの間（dp） */
+    const val CARD_GAP_DP = 36f
 
     /**
      * 項目のまとまり（中に複数の行を並べる）。影や線は付けず、地より少し明るい面を角の大きく丸い形で敷く。
@@ -130,8 +131,10 @@ internal object SettingsUi {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply {
-                topMargin = dp(ctx, 8f)
-                bottomMargin = dp(ctx, 8f)
+                // まとまりどうしの間（上下で合わせて 36dp）。最初の画面の間（見出しを含めて 44dp、行の高さ 56dp）を、
+                // こちらの行の高さ（50dp ほど）に合わせて比で縮めた大きさ
+                topMargin = dp(ctx, CARD_GAP_DP / 2)
+                bottomMargin = dp(ctx, CARD_GAP_DP / 2)
             }
             addView(inner, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
