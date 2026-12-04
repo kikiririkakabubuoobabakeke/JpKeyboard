@@ -145,12 +145,29 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
         ).name else ""
         // 最初の画面では、題名の文字の代わりにアプリのアイコン（キーキャップの線画）を出す
         val toolbar = findViewById<MaterialToolbar>(R.id.toolbar)
-        // 最初の画面のロゴは、見出しの帯ではなく画面の中（まとまりのすぐ上）に出す
-        toolbar.logo = null
+        // 最初の画面では、題名の文字の代わりにアプリのロゴを出す
+        toolbar.logo = if (sub) null else titleLogo
         toolbar.contentDescription = if (sub) null else getString(R.string.app_name)
     }
 
     private fun toolbar() = findViewById<MaterialToolbar>(R.id.toolbar)
+
+    /**
+     * 最初の画面の見出しのロゴ。もとの絵（高さ 36dp）より少し大きく 44dp にして、上を空けて少し下げる
+     * （見出しの帯の高さは中身に合わせて伸びる）
+     */
+    private val titleLogo by lazy {
+        val d = resources.displayMetrics.density
+        val logo = getDrawable(R.drawable.ic_title_logo)!!.mutate().apply {
+            setTint(KeyboardTheme.load(this@SettingsActivity, Prefs(this@SettingsActivity)).text)
+        }
+        val h = (44 * d).toInt()
+        val w = (h * logo.intrinsicWidth.toFloat() / logo.intrinsicHeight).toInt()
+        android.graphics.drawable.LayerDrawable(arrayOf(logo)).apply {
+            setLayerSize(0, w, h)
+            setLayerInset(0, 0, (44 * d).toInt(), 0, (4 * d).toInt())
+        }
+    }
 
     /** 戻るのボタンの絵。まとまりと同じ面のまるい形に、文字の色の「＜」を重ねる */
     private val backButton by lazy {

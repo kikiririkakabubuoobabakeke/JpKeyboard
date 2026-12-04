@@ -148,20 +148,6 @@ class SettingsFragment : Fragment() {
     // =========================================================================
 
     private fun buildHomePage(ctx: Context): View = SettingsUi.pageScroll(ctx, centered = true) {
-        // アプリのロゴ。見出しの帯ではなく、まとまりのすぐ上に大きめに置く
-        addView(
-            android.widget.ImageView(ctx).apply {
-                setImageResource(R.drawable.ic_title_logo)
-                imageTintList = android.content.res.ColorStateList.valueOf(SettingsUi.colorOnSurface(ctx))
-                adjustViewBounds = true
-                scaleType = android.widget.ImageView.ScaleType.FIT_START
-                contentDescription = getString(R.string.app_name)
-            },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, SettingsUi.dp(ctx, 60f)).apply {
-                marginStart = SettingsUi.dp(ctx, 4f)
-                bottomMargin = SettingsUi.dp(ctx, 12f)
-            },
-        )
         // キーボードを有効にする・切り替える（両方済んだら隠す）
         val setup = SettingsUi.card(ctx) {
             val enableRow = SettingsUi.actionRow(ctx, title = "キーボードを有効にする", summary = "", showChevron = true) {
