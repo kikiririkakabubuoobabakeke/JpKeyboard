@@ -159,8 +159,8 @@ class SettingsFragment : Fragment() {
             },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, SettingsUi.dp(ctx, 44f)).apply {
                 gravity = android.view.Gravity.CENTER_HORIZONTAL
-                topMargin = SettingsUi.dp(ctx, 24f)
-                bottomMargin = SettingsUi.dp(ctx, 20f)
+                topMargin = SettingsUi.dp(ctx, 8f)
+                bottomMargin = SettingsUi.dp(ctx, 8f)
             },
         )
         // キーボードを有効にする・切り替える（両方済んだら隠す）。いちばん上に出す
@@ -206,7 +206,7 @@ class SettingsFragment : Fragment() {
                     items.forEachIndexed { idx, (targetPage, title, icon) ->
                         if (idx > 0) addView(SettingsUi.divider(ctx))
                         addView(
-                            SettingsUi.actionRow(ctx, title = title, iconRes = icon, showChevron = true, iconSizeDp = 42f) {
+                            SettingsUi.actionRow(ctx, title = title, iconRes = icon, showChevron = true, iconSizeDp = 40f) {
                                 openPage(targetPage, title)
                             }.also { it.titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, HOME_TITLE_SP) }.root,
                         )
@@ -214,62 +214,23 @@ class SettingsFragment : Fragment() {
                 },
             )
         }
-        // 画面の下まで空きを残さないよう、まとまりを画面の高さいっぱいに広げ、行の高さを等しく分ける
-        // （画面より長いときは、行はふつうの高さのまま送れる）。下の余白も、ほかの画面より小さくする
-        setPadding(paddingLeft, paddingTop, paddingRight, SettingsUi.dp(ctx, 12f))
-        fillHeight(this)
+        // 行はほかの画面より詰める（余った空きは下に残す）
+        compactRows(this)
     }
 
-    /**
-     * 最初の画面で、画面の下に空きが残るときは、その空きを少しだけ行に分けて行を高くし（1行 [HOME_ROW_GROW_DP] まで）、
-     * それでも余る分は上と下に半分ずつ空けて、全体を画面の真ん中に置く（上に寄って下だけが空くことのないように）。
-     * 画面より長いとき（キーボードの設定のまとまりが出ているときなど）は、ふつうの高さのまま、ロゴごと送れる
-     */
-    private fun fillHeight(page: LinearLayout) {
-        val base = HashMap<View, Pair<Int, Int>>()
-        page.post {
-            val scroll = page.parent as? View ?: return@post
-            val listener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> spreadRows(page, scroll, base) }
-            scroll.addOnLayoutChangeListener(listener)
-            spreadRows(page, scroll, base)
-        }
-    }
-
-    private fun spreadRows(page: LinearLayout, scroll: View, base: HashMap<View, Pair<Int, Int>>) {
-        val rows = ArrayList<View>()
+    /** 最初の画面の行の上下の余白を詰める（ほかの画面の行はそのまま） */
+    private fun compactRows(page: LinearLayout) {
+        val v = SettingsUi.dp(page.context, HOME_ROW_PADDING_DP)
         for (i in 0 until page.childCount) {
             val card = page.getChildAt(i) as? com.google.android.material.card.MaterialCardView ?: continue
-            if (card.visibility != View.VISIBLE) continue
             val inner = card.getChildAt(0) as? LinearLayout ?: continue
             for (j in 0 until inner.childCount) {
                 val row = inner.getChildAt(j)
                 // 区切りの線は除く
                 if (row.layoutParams?.height == SettingsUi.hairline(row.context)) continue
-                rows += row
-                base.getOrPut(row) { row.paddingTop to row.paddingBottom }
+                row.setPadding(row.paddingLeft, v, row.paddingRight, v)
             }
         }
-        if (rows.isEmpty() || scroll.height == 0 || page.height == 0) return
-        // いちばん上（ロゴ）の上の空き。足した分は、真ん中に置くための空き
-        val top = page.getChildAt(0)
-        val topParams = top.layoutParams as? ViewGroup.MarginLayoutParams ?: return
-        val topBase = base.getOrPut(top) { topParams.topMargin to 0 }.first
-        // いま足している分を除いた、ふつうの高さ。画面より短いときも画面の高さに伸ばされているので、最後のまとまりの下端から求める
-        val applied = rows.sumOf { row -> base[row]!!.let { (t, b) -> row.paddingTop + row.paddingBottom - t - b } } +
-            (topParams.topMargin - topBase)
-        val last = (page.childCount - 1 downTo 0).map { page.getChildAt(it) }.firstOrNull { it.visibility == View.VISIBLE } ?: return
-        val lastMargin = (last.layoutParams as? ViewGroup.MarginLayoutParams)?.bottomMargin ?: 0
-        val natural = last.bottom + lastMargin + page.paddingBottom - applied
-        val extra = (scroll.height - natural).coerceAtLeast(0)
-        val per = minOf(extra / rows.size, SettingsUi.dp(page.context, HOME_ROW_GROW_DP))
-        val center = (extra - per * rows.size) / 2
-        // 足す分が変わらなければ何もしない（ここで直すと配置し直しになり、またここに来るので）
-        val same = topParams.topMargin == topBase + center &&
-            rows.all { row -> base[row]!!.let { (t, b) -> row.paddingTop + row.paddingBottom - t - b == per } }
-        if (same) return
-        for (row in rows) base[row]?.let { (t, b) -> row.setPadding(row.paddingLeft, t + per / 2, row.paddingRight, b + per - per / 2) }
-        topParams.topMargin = topBase + center
-        top.layoutParams = topParams
     }
 
     /** 変換：ライブ変換・補正・変換の構成 */
@@ -1121,8 +1082,8 @@ class SettingsFragment : Fragment() {
         const val PAGE_CLIPBOARD = "clipboard"
         /** 最初の画面の項目名の大きさ（ほかの画面は 16sp） */
         private const val HOME_TITLE_SP = 17f
-        /** 最初の画面で、空きがあるときに1行を高くする分の上限（dp） */
-        private const val HOME_ROW_GROW_DP = 12f
+        /** 最初の画面の行の上下の余白（dp。ほかの画面は 14dp） */
+        private const val HOME_ROW_PADDING_DP = 8f
         const val PAGE_FLICK = "flick"
         const val PAGE_FONTS = "fonts"
         const val PAGE_SIZES = "sizes"
