@@ -82,6 +82,9 @@ internal object SettingsUi {
         }
         return ScrollView(ctx).apply {
             isFillViewport = true
+            // 開いたときに、下のほうの押せる行が選ばれて、そこまで送られてしまわないようにする
+            isFocusableInTouchMode = true
+            descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             addView(content, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
@@ -106,7 +109,7 @@ internal object SettingsUi {
     fun card(ctx: Context, strokeColor: Int? = null, bgColor: Int? = null, init: LinearLayout.() -> Unit): MaterialCardView {
         val inner = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(ctx, 4f), 0, dp(ctx, 4f))
+            setPadding(0, dp(ctx, 2f), 0, dp(ctx, 2f))
             init()
         }
         return MaterialCardView(ctx).apply {
@@ -119,8 +122,8 @@ internal object SettingsUi {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply {
-                topMargin = dp(ctx, 8f)
-                bottomMargin = dp(ctx, 8f)
+                topMargin = dp(ctx, 6f)
+                bottomMargin = dp(ctx, 6f)
             }
             addView(inner, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
@@ -212,7 +215,8 @@ internal object SettingsUi {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             val h = dp(ctx, 16f)
-            val v = dp(ctx, 14f)
+            // 行は詰めぎみにして、まとまりを小さく見せる
+            val v = dp(ctx, 10f)
             setPadding(h, v, h, v)
             if (iconRes != null) addView(iconBadge(ctx, iconRes, sizeDp = iconSizeDp))
             addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))

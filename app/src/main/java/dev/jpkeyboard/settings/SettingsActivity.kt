@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.View
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
 import androidx.preference.Preference
@@ -146,26 +147,24 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
         // 最初の画面では、題名の文字の代わりにアプリのアイコン（キーキャップの線画）を出す
         val toolbar = findViewById<MaterialToolbar>(R.id.toolbar)
         // 最初の画面では、題名の文字の代わりにアプリのロゴを出す
-        toolbar.logo = if (sub) null else titleLogo
-        toolbar.contentDescription = if (sub) null else getString(R.string.app_name)
+        // 最初の画面では、題名の代わりにロゴを、ほかの画面の題名と同じく真ん中に出す
+        logoView.visibility = if (sub) View.GONE else View.VISIBLE
     }
 
     private fun toolbar() = findViewById<MaterialToolbar>(R.id.toolbar)
 
-    /**
-     * 最初の画面の見出しのロゴ。もとの絵（高さ 36dp）より少し大きく 44dp にして、上を空けて少し下げる
-     * （見出しの帯の高さは中身に合わせて伸びる）
-     */
-    private val titleLogo by lazy {
+    /** 最初の画面の見出しのロゴ。もとの絵（高さ 36dp）より少し大きく 44dp にして、見出しの帯の真ん中に置く */
+    private val logoView by lazy {
         val d = resources.displayMetrics.density
-        val logo = getDrawable(R.drawable.ic_title_logo)!!.mutate().apply {
-            setTint(KeyboardTheme.load(this@SettingsActivity, Prefs(this@SettingsActivity)).text)
-        }
-        val h = (44 * d).toInt()
-        val w = (h * logo.intrinsicWidth.toFloat() / logo.intrinsicHeight).toInt()
-        android.graphics.drawable.LayerDrawable(arrayOf(logo)).apply {
-            setLayerSize(0, w, h)
-            setLayerInset(0, 0, (44 * d).toInt(), 0, (4 * d).toInt())
+        android.widget.ImageView(this).apply {
+            setImageDrawable(getDrawable(R.drawable.ic_title_logo)!!.mutate().apply {
+                setTint(KeyboardTheme.load(this@SettingsActivity, Prefs(this@SettingsActivity)).text)
+            })
+            adjustViewBounds = true
+            contentDescription = getString(R.string.app_name)
+            toolbar().addView(this, androidx.appcompat.widget.Toolbar.LayoutParams(
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT, (44 * d).toInt(), android.view.Gravity.CENTER,
+            ).apply { topMargin = (12 * d).toInt(); bottomMargin = (12 * d).toInt() })
         }
     }
 

@@ -147,8 +147,9 @@ class SettingsFragment : Fragment() {
     // 各画面。説明文は出さず、項目名と（必要なら）いまの値・状態だけを出す
     // =========================================================================
 
-    private fun buildHomePage(ctx: Context): View = SettingsUi.pageScroll(ctx, centered = true) {
-        // キーボードを有効にする・切り替える（両方済んだら隠す）
+    private fun buildHomePage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
+        // キーボードを有効にする・切り替える（両方済んだら隠す）。出ても出なくてもほかのまとまりの位置が変わらないよう、
+        // いちばん下に置く
         val setup = SettingsUi.card(ctx) {
             val enableRow = SettingsUi.actionRow(ctx, title = "キーボードを有効にする", summary = "", showChevron = true) {
                 startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
@@ -163,7 +164,6 @@ class SettingsFragment : Fragment() {
             addView(selectRow.root)
         }
         setupCard = setup
-        addView(setup)
 
         // 似たものどうしでまとめる：打つ・変換する / キーボードの形と見た目 / ほかのアプリとそのほか
         val groups = listOf(
@@ -187,7 +187,7 @@ class SettingsFragment : Fragment() {
                     items.forEachIndexed { idx, (targetPage, title, icon) ->
                         if (idx > 0) addView(SettingsUi.divider(ctx))
                         addView(
-                            SettingsUi.actionRow(ctx, title = title, iconRes = icon, showChevron = true, iconSizeDp = 44f) {
+                            SettingsUi.actionRow(ctx, title = title, iconRes = icon, showChevron = true, iconSizeDp = 40f) {
                                 openPage(targetPage, title)
                             }.root,
                         )
@@ -195,6 +195,7 @@ class SettingsFragment : Fragment() {
                 },
             )
         }
+        addView(setup)
     }
 
     /** 変換：ライブ変換・補正・変換の構成 */
