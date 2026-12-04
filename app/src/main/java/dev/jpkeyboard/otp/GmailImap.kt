@@ -56,15 +56,15 @@ object GmailImap {
         connect(account).close()
         CheckResult.Ok
     } catch (e: AuthenticationFailedException) {
-        CheckResult.LoginFailed("ログインできませんでした。メールアドレスとアプリパスワードを確かめてください")
+        CheckResult.LoginFailed("ログインできませんでした")
     } catch (e: Exception) {
         Log.w(TAG, "check failed: ${causes(e)}")
         CheckResult.Unreachable(
             when (rootCause(e)) {
                 // 途中で切られた・つながらない：学校や会社の Wi-Fi などで、IMAP の通信が止められていることが多い
                 is java.net.SocketException, is java.net.SocketTimeoutException, is java.net.UnknownHostException, is javax.net.ssl.SSLException ->
-                    "このネットワークでは Gmail につながらないので、確かめずに保存しました。つながるネットワークで読み取ります"
-                else -> "接続できなかったので、確かめずに保存しました（${rootCause(e).javaClass.simpleName}）"
+                    "つながらないので確かめずに保存しました"
+                else -> "つながらないので確かめずに保存しました"
             },
         )
     }

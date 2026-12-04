@@ -877,7 +877,7 @@ class SettingsFragment : Fragment() {
                         is GmailImap.CheckResult.LoginFailed -> Toast.makeText(ctx, result.message, Toast.LENGTH_LONG).show()
                         else -> {
                             prefs.setGmailAccount(account)
-                            val message = (result as? GmailImap.CheckResult.Unreachable)?.message ?: "Gmail に接続できました"
+                            val message = (result as? GmailImap.CheckResult.Unreachable)?.message ?: "保存しました"
                             Toast.makeText(ctx, message, Toast.LENGTH_LONG).show()
                             dialog.dismiss()
                             updateOneTimeCodeAccess()
