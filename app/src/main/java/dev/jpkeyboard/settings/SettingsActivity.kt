@@ -141,9 +141,8 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
         // まるい戻るボタンは、まとまりの左の端（画面の端から 16dp）にそろえる
         val pad = if (sub) (8 * resources.displayMetrics.density).toInt() else 0
         toolbar().setPadding(pad, 0, pad, 0)
-        supportActionBar?.title = if (sub) supportFragmentManager.getBackStackEntryAt(
-            supportFragmentManager.backStackEntryCount - 1,
-        ).name else ""
+        // 2段目からの画面には題名を出さない（戻るボタンだけ）
+        supportActionBar?.title = ""
         // 見出しの帯はどの画面でも同じ高さで出しておく（出し入れすると、画面を移る途中で中身が上下に跳ねるので）。
         // 最初の画面では、題名の代わりにロゴを、ほかの画面の題名と同じ位置に出す
         logoView.visibility = if (sub) View.GONE else View.VISIBLE
