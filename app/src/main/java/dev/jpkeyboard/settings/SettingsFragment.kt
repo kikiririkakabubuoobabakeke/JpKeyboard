@@ -867,18 +867,21 @@ class SettingsFragment : Fragment() {
             button.isEnabled = false
             dialog.setTitle("接続を確かめています…")
             Thread({
-                val error = GmailImap.check(account)
+                val result = GmailImap.check(account)
                 mainHandler.post {
                     if (!isAdded) return@post
                     button.isEnabled = true
                     dialog.setTitle("Gmail から読み取る")
-                    if (error == null) {
-                        prefs.setGmailAccount(account)
-                        Toast.makeText(ctx, "Gmail に接続できました", Toast.LENGTH_SHORT).show()
-                        dialog.dismiss()
-                        updateOneTimeCodeAccess()
-                    } else {
-                        Toast.makeText(ctx, error, Toast.LENGTH_LONG).show()
+                    when (result) {
+                        // ログインが違うときだけ保存しない。つながらないだけなら、確かめるのは後にして保存する
+                        is GmailImap.CheckResult.LoginFailed -> Toast.makeText(ctx, result.message, Toast.LENGTH_LONG).show()
+                        else -> {
+                            prefs.setGmailAccount(account)
+                            val message = (result as? GmailImap.CheckResult.Unreachable)?.message ?: "Gmail に接続できました"
+                            Toast.makeText(ctx, message, Toast.LENGTH_LONG).show()
+                            dialog.dismiss()
+                            updateOneTimeCodeAccess()
+                        }
                     }
                 }
             }, "JpKbd.ImapCheck").start()

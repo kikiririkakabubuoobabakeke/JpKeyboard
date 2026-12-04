@@ -42,20 +42,31 @@ object GmailImap {
     @Volatile private var generation = 0
     private var workerGeneration = -1
 
-    /** 接続を確かめる。だめなら利用者に見せる理由 */
-    fun check(account: Account): String? = try {
+    /** 接続を確かめた結果 */
+    sealed class CheckResult {
+        data object Ok : CheckResult()
+        /** アドレスかパスワードが違う（保存しない） */
+        data class LoginFailed(val message: String) : CheckResult()
+        /** ネットワークなどでつながらなかった（ログインは確かめられていないが、保存して、つながるときに読む） */
+        data class Unreachable(val message: String) : CheckResult()
+    }
+
+    /** 接続を確かめる */
+    fun check(account: Account): CheckResult = try {
         connect(account).close()
-        null
+        CheckResult.Ok
     } catch (e: AuthenticationFailedException) {
-        "ログインできませんでした。メールアドレスとアプリパスワードを確かめてください"
+        CheckResult.LoginFailed("ログインできませんでした。メールアドレスとアプリパスワードを確かめてください")
     } catch (e: Exception) {
         Log.w(TAG, "check failed: ${causes(e)}")
-        when (rootCause(e)) {
-            // 途中で切られた・つながらない：学校や会社の Wi-Fi などで、IMAP の通信が止められていることが多い
-            is java.net.SocketException, is java.net.SocketTimeoutException, is java.net.UnknownHostException, is javax.net.ssl.SSLException ->
-                "このネットワークでは Gmail につながりませんでした。モバイルデータか別の Wi-Fi で試してください"
-            else -> "接続できませんでした（${rootCause(e).javaClass.simpleName}）"
-        }
+        CheckResult.Unreachable(
+            when (rootCause(e)) {
+                // 途中で切られた・つながらない：学校や会社の Wi-Fi などで、IMAP の通信が止められていることが多い
+                is java.net.SocketException, is java.net.SocketTimeoutException, is java.net.UnknownHostException, is javax.net.ssl.SSLException ->
+                    "このネットワークでは Gmail につながらないので、確かめずに保存しました。つながるネットワークで読み取ります"
+                else -> "接続できなかったので、確かめずに保存しました（${rootCause(e).javaClass.simpleName}）"
+            },
+        )
     }
 
     /** 例外のいちばん奥の原因（MessagingException は原因を nextException に入れる） */
