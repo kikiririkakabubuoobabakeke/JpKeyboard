@@ -665,7 +665,17 @@ class KeyboardView(
         val under = keyAt(x, y)?.takeIf { it.action is KeyAction.Text } ?: return false
         if (under == t.key) return false
         if (!t.retargeting) {
-            val dir = if (kotlin.math.abs(dx) >= kotlin.math.abs(dy)) {
+            // 動かした向き。記号のある向きから [DIAGONAL_TOLERANCE_DEG] 度以内なら、その向きとみなす
+            // （上下の記号を斜めぎみにフリックして横にずれても、隣のキーに打ち直さない）
+            fun along(d: FlickDirection) = when (d) {
+                FlickDirection.UP -> -dy
+                FlickDirection.DOWN -> dy
+                FlickDirection.LEFT -> -dx
+                FlickDirection.RIGHT -> dx
+            }
+            val assigned = FlickDirection.entries.filter { flickSymbol(t.key, it) != null }.maxByOrNull { along(it) }
+                ?.takeIf { along(it) >= distance * DIAGONAL_COS }
+            val dir = assigned ?: if (kotlin.math.abs(dx) >= kotlin.math.abs(dy)) {
                 if (dx < 0) FlickDirection.LEFT else FlickDirection.RIGHT
             } else {
                 if (dy < 0) FlickDirection.UP else FlickDirection.DOWN
@@ -767,6 +777,9 @@ class KeyboardView(
         private const val REPEAT_INTERVAL_MS = 50L
         private const val SPACE_LONG_PRESS_MS = 500L
         /** この倍率以上動かしたら、触れてからの時間に関係なくフリックにする */
+        /** 記号の向きとみなす、記号のある向きからのずれ（度）。上下の記号を斜めにフリックしたときに、隣のキーに打ち直さない範囲 */
+        private const val DIAGONAL_TOLERANCE_DEG = 55.0
+        private val DIAGONAL_COS = kotlin.math.cos(Math.toRadians(DIAGONAL_TOLERANCE_DEG)).toFloat()
         private const val LONG_FLICK_RATIO = 1.5f
         /** これより小さい指の動きでは打ち直しにしない（キーの境目を押したときの揺れ） */
         private const val RETARGET_SLOP_DP = 10f
