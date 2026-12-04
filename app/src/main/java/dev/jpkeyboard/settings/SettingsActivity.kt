@@ -145,7 +145,8 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
         ).name else ""
         // 最初の画面では、題名の文字の代わりにアプリのアイコン（キーキャップの線画）を出す
         val toolbar = findViewById<MaterialToolbar>(R.id.toolbar)
-        toolbar.logo = if (sub) null else titleLogo
+        // 最初の画面のロゴは、見出しの帯ではなく画面の中（まとまりのすぐ上）に出す
+        toolbar.logo = null
         toolbar.contentDescription = if (sub) null else getString(R.string.app_name)
     }
 
@@ -164,16 +165,6 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
         val arrow = getDrawable(R.drawable.ic_chevron_left)!!.mutate().apply { setTint(t.text) }
         val inset = (12 * resources.displayMetrics.density).toInt()
         android.graphics.drawable.LayerDrawable(arrayOf(circle, arrow)).apply { setLayerInset(1, inset, inset, inset, inset) }
-    }
-
-    /** 最初の画面の見出しの絵。見出しの文字と同じ色で塗る */
-    private val titleLogo by lazy {
-        val logo = getDrawable(R.drawable.ic_title_logo)!!.mutate().apply {
-            setTint(KeyboardTheme.load(this@SettingsActivity, Prefs(this@SettingsActivity)).text)
-        }
-        // 見出しの帯の真ん中に置かれると、ほかの画面の題名の文字（字の形の真ん中は帯の真ん中より少し下）より上に見えるので、
-        // 上に余白を足して 3dp 下げ、題名の文字と同じ高さにそろえる
-        android.graphics.drawable.InsetDrawable(logo, 0, (6 * resources.displayMetrics.density).toInt(), 0, 0)
     }
 
     override fun onPreferenceStartFragment(caller: PreferenceFragmentCompat, pref: Preference): Boolean {

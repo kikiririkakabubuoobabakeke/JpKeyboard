@@ -65,11 +65,11 @@ internal object SettingsUi {
     }
 
     /** 画面全体のスクロールコンテナ */
-    fun pageScroll(ctx: Context, bottom: Boolean = false, init: LinearLayout.() -> Unit): ScrollView {
+    fun pageScroll(ctx: Context, centered: Boolean = false, init: LinearLayout.() -> Unit): ScrollView {
         val content = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            // bottom なら、中身が画面より短いときに下に寄せる（最初の画面。親指の届くところに置く）
-            if (bottom) gravity = Gravity.BOTTOM
+            // centered なら、中身が画面より短いときに上下の真ん中に置く（最初の画面）
+            if (centered) gravity = Gravity.CENTER_VERTICAL
             val hPad = dp(ctx, 16f)
             // 見出しの帯とのあいだに線は引かないので、上は詰めて、見出しと中身をひとまとまりに見せる
             setPadding(hPad, 0, hPad, dp(ctx, 32f))
