@@ -65,7 +65,11 @@ internal object SettingsUi {
     }
 
     /** 画面全体のスクロールコンテナ */
-    fun pageScroll(ctx: Context, centered: Boolean = false, init: LinearLayout.() -> Unit): ScrollView {
+    /**
+     * 画面全体のスクロールコンテナ。home は最初の画面（まとまりの上に小さな見出しを自分で置く）。
+     * ほかの画面は、最初のまとまりが最初の画面の最初のまとまりと同じ高さから始まるよう、上を空ける
+     */
+    fun pageScroll(ctx: Context, centered: Boolean = false, home: Boolean = false, init: LinearLayout.() -> Unit): ScrollView {
         val content = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             // centered なら、中身が画面より短いときに上下の真ん中に置く（最初の画面）
@@ -77,8 +81,12 @@ internal object SettingsUi {
             init()
             // いちばん上が区分の見出しなら、その上の空きも小さくする（題名のすぐ下に来るので）
             (getChildAt(0) as? TextView)?.let { it.setPadding(it.paddingLeft, dp(ctx, 6f), it.paddingRight, it.paddingBottom) }
-            // いちばん上がまとまりなら、上の空きをなくす
-            (getChildAt(0)?.layoutParams as? LinearLayout.LayoutParams)?.let { if (getChildAt(0) is MaterialCardView) it.topMargin = dp(ctx, 4f) }
+            // いちばん上がまとまりなら、最初の画面（まとまりの上に小さな見出しがある）と同じ高さから始まるよう、
+            // 見えない見出しを置いて空ける
+            if (!home && getChildAt(0) is MaterialCardView) {
+                // 最初の画面の見出しと同じ大きさ（上の空きも同じ 22dp）
+                addView(sectionHeader(ctx, " ").apply { visibility = View.INVISIBLE }, 0)
+            }
         }
         return ScrollView(ctx).apply {
             isFillViewport = true

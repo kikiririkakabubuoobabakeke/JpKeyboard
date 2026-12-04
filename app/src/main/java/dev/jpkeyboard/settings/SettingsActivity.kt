@@ -138,8 +138,8 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
         val sub = supportFragmentManager.backStackEntryCount > 0
         supportActionBar?.setDisplayHomeAsUpEnabled(sub)
         if (sub) toolbar().navigationIcon = backButton
-        // まるい戻るボタンは、まとまりの左の端（画面の端から 16dp）にそろえる
-        val pad = if (sub) (8 * resources.displayMetrics.density).toInt() else 0
+        // まるい戻るボタンは、まとまりの左の端（画面の端から 16dp）にそろえる（ボタンの枠は丸より 4dp 広い）
+        val pad = if (sub) (12 * resources.displayMetrics.density).toInt() else 0
         toolbar().setPadding(pad, 0, pad, 0)
         // 2段目からの画面には題名を出さない（戻るボタンだけ）
         supportActionBar?.title = ""
