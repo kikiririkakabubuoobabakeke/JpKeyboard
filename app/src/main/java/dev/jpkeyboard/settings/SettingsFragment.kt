@@ -147,7 +147,7 @@ class SettingsFragment : Fragment() {
     // 各画面。説明文は出さず、項目名と（必要なら）いまの値・状態だけを出す
     // =========================================================================
 
-    private fun buildHomePage(ctx: Context): View = SettingsUi.pageScroll(ctx, centered = true) {
+    private fun buildHomePage(ctx: Context): View = SettingsUi.pageScroll(ctx, bottom = true) {
         // キーボードを有効にする・切り替える（両方済んだら隠す）
         val setup = SettingsUi.card(ctx) {
             val enableRow = SettingsUi.actionRow(ctx, title = "キーボードを有効にする", summary = "", showChevron = true) {
@@ -187,7 +187,7 @@ class SettingsFragment : Fragment() {
                     items.forEachIndexed { idx, (targetPage, title, icon) ->
                         if (idx > 0) addView(SettingsUi.divider(ctx))
                         addView(
-                            SettingsUi.actionRow(ctx, title = title, iconRes = icon, showChevron = true, iconSizeDp = 44f) {
+                            SettingsUi.actionRow(ctx, title = title, iconRes = icon, showChevron = true, iconSizeDp = 52f) {
                                 openPage(targetPage, title)
                             }.root,
                         )
