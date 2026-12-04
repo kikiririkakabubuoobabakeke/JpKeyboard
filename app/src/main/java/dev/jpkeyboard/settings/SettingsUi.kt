@@ -84,8 +84,8 @@ internal object SettingsUi {
             // いちばん上がまとまりなら、最初の画面（まとまりの上に小さな見出しがある）と同じ高さから始まるよう、
             // 見えない見出しを置いて空ける
             if (!home && getChildAt(0) is MaterialCardView) {
-                // 最初の画面の見出しと同じ大きさ（上の空きも同じ 22dp）
-                addView(sectionHeader(ctx, " ").apply { visibility = View.INVISIBLE }, 0)
+                // 最初の画面の最初のまとまりより、行の半分ほど上から始める
+                addView(View(ctx), 0, LinearLayout.LayoutParams(1, dp(ctx, 20f)))
             }
         }
         return ScrollView(ctx).apply {
