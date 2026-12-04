@@ -863,8 +863,10 @@ class SettingsFragment : Fragment() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
             setText(prefs.gmailAddress ?: "")
         }
+        // 保存してあるときは、入力済みと分かるよう伏せ字を薄く出す（空のままなら、保存してあるパスワードをそのまま使う）
+        val saved = prefs.gmailAccount
         val password = EditText(ctx).apply {
-            hint = "16文字のアプリパスワード"
+            hint = if (saved != null) "••••••••••••••••" else "16文字のアプリパスワード"
             setSingleLine()
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
@@ -878,7 +880,7 @@ class SettingsFragment : Fragment() {
         val builder = AppDialogBuilder(ctx)
             .setTitle("Gmail から読み取る")
             .setView(content)
-            .setPositiveButton("確かめて保存", null)
+            .setPositiveButton("保存", null)
             .setNegativeButton("キャンセル", null)
         if (prefs.gmailAddress != null) {
             builder.setNeutralButton("削除") { _, _ ->
@@ -889,9 +891,10 @@ class SettingsFragment : Fragment() {
         }
         val dialog = builder.show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { button ->
+            val typed = password.text.toString().replace(" ", "")
             val account = GmailImap.Account(
                 address.text.toString().trim(),
-                password.text.toString().replace(" ", ""),
+                typed.ifEmpty { saved?.password.orEmpty() },
             )
             if (account.address.isEmpty() || account.password.isEmpty()) {
                 Toast.makeText(ctx, "メールアドレスとアプリパスワードを入れてください", Toast.LENGTH_SHORT).show()
