@@ -369,6 +369,11 @@ class KeyboardView(
         p.textSize = size
     }
 
+    /** 最後に句読点（、。,.?!）を打った時刻。ほかを打ったら 0 */
+    private var punctuatedAt = 0L
+
+    private fun isPunctuation(s: String) = s in PUNCTUATION
+
     /** モード（かな＝全角記号、英字＝半角記号）に合わせて表示・入力するフリック記号 */
     private fun flickSymbol(key: Key, dir: FlickDirection): String? {
         val raw = (key.action as? KeyAction.Text)?.let { flickMap.get(it.c, dir) } ?: return null
@@ -528,6 +533,9 @@ class KeyboardView(
                         shiftedSymbol != null -> listener(KeyAction.Symbol(shiftedSymbol))
                         else -> listener(t.key.action)
                     }
+                    // 句読点（、。,.?!）を打ったら、しばらくは次の句読点を短いフリックで打てるようにする。ほかを打ったらやめる
+                    val typed = symbol ?: shiftedSymbol ?: (t.key.action as? KeyAction.Text)?.c?.toString()
+                    punctuatedAt = if (typed != null && isPunctuation(typed)) e.eventTime else 0L
                 } else if (t?.key?.action is KeyAction.Arrow) {
                     stopRepeat()
                 }
@@ -574,10 +582,14 @@ class KeyboardView(
             }
         }
         if (best == null) return null
+        // 句読点を打った直後（[PUNCTUATION_GRACE_MS] 以内）に句読点へのフリックなら、短く動かしただけでも句読点にする
+        val quick = punctuatedAt != 0L && now - punctuatedAt < PUNCTUATION_GRACE_MS &&
+            flickSymbol(t.key, best)?.let(::isPunctuation) == true
+        val threshold = if (quick) flickThresholdPx * PUNCTUATION_FLICK_RATIO else flickThresholdPx
         // その方向からのずれが 60 度以内なら、動かした距離そのもので測る。それより外れていれば、その方向の成分だけで測る
         val total = kotlin.math.hypot(dx, dy)
         val distance = if (bestAlong >= total * 0.5f) total else bestAlong
-        val longEnough = distance >= flickThresholdPx && now - t.downAt >= flickMinDurationMs
+        val longEnough = distance >= threshold && (quick || now - t.downAt >= flickMinDurationMs)
         val clearlyLong = distance >= flickThresholdPx * LONG_FLICK_RATIO
         return if (longEnough || clearlyLong) best else null
     }
@@ -777,6 +789,11 @@ class KeyboardView(
         private const val REPEAT_INTERVAL_MS = 50L
         private const val SPACE_LONG_PRESS_MS = 500L
         /** この倍率以上動かしたら、触れてからの時間に関係なくフリックにする */
+        /** 句読点を打ってから、次の句読点を短いフリックで打てる時間 */
+        private const val PUNCTUATION_GRACE_MS = 3000L
+        /** そのあいだの、句読点へのフリックの距離（ふだんの距離に掛ける割合） */
+        private const val PUNCTUATION_FLICK_RATIO = 0.4f
+        private val PUNCTUATION = setOf("、", "。", ",", ".", "，", "．", "?", "？", "!", "！")
         /** 記号の向きとみなす、記号のある向きからのずれ（度）。上下の記号を斜めにフリックしたときに、隣のキーに打ち直さない範囲 */
         private const val DIAGONAL_TOLERANCE_DEG = 55.0
         private val DIAGONAL_COS = kotlin.math.cos(Math.toRadians(DIAGONAL_TOLERANCE_DEG)).toFloat()
