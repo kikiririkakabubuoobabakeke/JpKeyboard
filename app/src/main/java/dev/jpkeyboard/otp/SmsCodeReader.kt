@@ -17,7 +17,7 @@ object SmsCodeReader {
         context.checkSelfPermission(Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
 
     /**
-     * SMS が届いたら（受信箱が変わったら）すぐ読み直す。キーボードを出している間だけ見る。戻り値の observer を [unwatch] に渡して止める
+     * SMS が届いたら（受信箱が変わったら）すぐ読み直す。キーボードを出してから 3 分見る。戻り値の observer を [unwatch] に渡して止める
      */
     fun watch(context: Context): android.database.ContentObserver? {
         if (!hasPermission(context)) return null
@@ -40,7 +40,8 @@ object SmsCodeReader {
     /** 最近の SMS を新しい順に見て、最初に見つかったコードを渡す */
     fun scan(context: Context) {
         if (!hasPermission(context)) return
-        val since = System.currentTimeMillis() - OneTimeCodeStore.MAX_AGE_MS
+        // キーボードを出したときの 30 秒前から
+        val since = OneTimeCodeStore.windowStart.takeIf { it != Long.MAX_VALUE } ?: return
         runCatching {
             context.contentResolver.query(
                 INBOX, arrayOf("_id", "body", "date"), "date > ?", arrayOf(since.toString()), "date DESC",

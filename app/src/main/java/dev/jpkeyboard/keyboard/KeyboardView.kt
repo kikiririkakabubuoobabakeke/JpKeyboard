@@ -322,7 +322,7 @@ class KeyboardView(
         // Shift を押しているときは、タップで入る記号（US 配列の Shift の記号）を強調する
         val shiftMark = if (symbolShift) {
             (key.action as? KeyAction.Text)?.c?.takeIf { !it.isLetter() }
-                ?.let { FlickMap.shiftSymbol(it) }?.let { FlickMap.resolveSymbol(it, mode == Mode.KANA) }
+                ?.let { FlickMap.shiftSymbol(it) }?.let { FlickMap.resolveSymbol(it, kanaSymbols) }
         } else {
             null
         }
@@ -374,11 +374,17 @@ class KeyboardView(
 
     private fun isPunctuation(s: String) = s in PUNCTUATION
 
-    /** モード（かな＝全角記号、英字＝半角記号）に合わせて表示・入力するフリック記号 */
+    /**
+     * モード（かな＝全角記号、英字＝半角記号）に合わせて表示・入力するフリック記号。
+     * Shift を押しているあいだは、かな入力でも英字入力と同じ記号（半角）にする
+     */
     private fun flickSymbol(key: Key, dir: FlickDirection): String? {
         val raw = (key.action as? KeyAction.Text)?.let { flickMap.get(it.c, dir) } ?: return null
-        return FlickMap.resolveSymbol(raw, mode == Mode.KANA)
+        return FlickMap.resolveSymbol(raw, kanaSymbols)
     }
+
+    /** 記号をかな入力の形（全角・日本語の記号）にするか。Shift を押しているあいだは英字入力と同じにする */
+    private val kanaSymbols: Boolean get() = mode == Mode.KANA && !symbolShift
 
     /** 文字キーを押している間だけ、キーの上に吹き出しを出す */
     private fun updatePreview() {
@@ -407,7 +413,7 @@ class KeyboardView(
     private fun labelOf(a: KeyAction): String = when (a) {
         is KeyAction.Text -> when {
             symbolShift && !a.c.isLetter() ->
-                FlickMap.resolveSymbol(FlickMap.shiftSymbol(a.c) ?: a.c.toString(), mode == Mode.KANA)
+                FlickMap.resolveSymbol(FlickMap.shiftSymbol(a.c) ?: a.c.toString(), kanaSymbols)
             mode == Mode.KANA && a.c == '-' -> "ー"
             mode == Mode.KANA && a.c == ',' -> "、"
             mode == Mode.KANA && a.c == '.' -> "。"
@@ -516,7 +522,7 @@ class KeyboardView(
                     val symbol = if (t.retargeting) null else flickDirection(t, e.getX(i), e.getY(i), e.eventTime)?.let { flickSymbol(t.key, it) }
                     val shiftedSymbol = if (symbol == null && symbolShift) {
                         (t.key.action as? KeyAction.Text)?.takeIf { !it.c.isLetter() }
-                            ?.let { FlickMap.shiftSymbol(it.c) }?.let { FlickMap.resolveSymbol(it, mode == Mode.KANA) }
+                            ?.let { FlickMap.shiftSymbol(it.c) }?.let { FlickMap.resolveSymbol(it, kanaSymbols) }
                     } else null
                     lastTapAlternatives = if (!t.retargeting && symbol == null && shiftedSymbol == null) {
                         neighborAlternatives(t.key, t.x0, t.y0)

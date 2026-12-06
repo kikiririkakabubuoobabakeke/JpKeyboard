@@ -28,7 +28,7 @@ object GmailImap {
 
     private const val HOST = "imap.gmail.com"
     /** キーボードを最後に出してから、この間は新着を見続ける */
-    private const val WATCH_MS = 3 * 60 * 1000L
+    private const val WATCH_MS = OneTimeCodeStore.WATCH_MS
     private const val POLL_MS = 5_000L
     /** 新着を見るときにさかのぼる通数 */
     private const val RECENT = 10
@@ -172,7 +172,8 @@ object GmailImap {
         if (from > to || to < 1) return
         val messages = inbox.getMessages(maxOf(from, 1), to)
         inbox.fetch(messages, FetchProfile().apply { add(FetchProfile.Item.ENVELOPE); add(UIDFolder.FetchProfileItem.UID) })
-        val since = System.currentTimeMillis() - OneTimeCodeStore.LIFETIME_MS
+        // キーボードを出したときの 30 秒前から
+        val since = OneTimeCodeStore.windowStart.takeIf { it != Long.MAX_VALUE } ?: return
         // 新しいものから。最初に見つかったコードを出す
         for (m in messages.reversed()) {
             val received = m.receivedDate?.time ?: continue

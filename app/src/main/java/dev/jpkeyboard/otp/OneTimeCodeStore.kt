@@ -14,18 +14,26 @@ object OneTimeCodeStore {
     const val LIFETIME_MS = 5 * 60 * 1000L
 
     /**
-     * 届いた時刻（送られた時刻）からこの時間より古い知らせのコードは拾わない。
-     * 残り続けている通知が更新されたときや、前に届いた SMS を読み直したときに、古いコードを拾わないため
+     * キーボードを出したとき、この時間前までに届いていた知らせを見る（それより前のものは拾わない）。
+     * 残り続けている通知の更新や、前に届いた SMS の読み直しで、古いコードを拾わないため
      */
-    const val MAX_AGE_MS = 3 * 60 * 1000L
+    const val LOOKBACK_MS = 30 * 1000L
 
-    /**
-     * LFM3 に読ませるのは、届いてからこの時間以内の知らせだけ（それより古いものはルールで取り出すだけ）。
-     * 打とうとしているコードは、たいていいま届いたものなので、古い知らせで LFM3 を動かさない
-     */
-    const val LFM_MAX_AGE_MS = 30 * 1000L
+    /** キーボードを出してから、この時間は SMS・メール・通知の新着を見続ける（閉じても） */
+    const val WATCH_MS = 3 * 60 * 1000L
 
-    data class Code(val code: String, val source: String, val receivedAt: Long, val key: String)
+    data class Code(val code: String, val source: String, val receivedAt: Long, val key: String, val sentAt: Long)
+
+    /** 見る範囲の始め（端末の時計の時刻）。キーボードを出したときの [LOOKBACK_MS] 前 */
+    @Volatile var windowStart = Long.MAX_VALUE
+        private set
+    /** 新着を見る終わり（端末の時計の時刻）。キーボードを出したときの [WATCH_MS] 後 */
+    @Volatile var watchUntil = 0L
+        private set
+
+    /** 見ていないあいだに届いた知らせ。キーボードを出したときに、見る範囲に入るものだけ読み直す */
+    private class Pending(val text: String, val source: String, val key: String, val sentAt: Long)
+    private val pending = ArrayList<Pending>()
 
     private val main = Handler(Looper.getMainLooper())
     private var latest: Code? = null
@@ -46,33 +54,61 @@ object OneTimeCodeStore {
      * LFM3 の答え（英字まじりのコードも拾える）が返ってきたら、同じ知らせのコードを置き換える
      */
     fun report(text: String, source: String, key: String, sentAt: Long = System.currentTimeMillis()) {
-        // 古い知らせは拾わない（届いた時刻は知らせ・SMS・メールそれぞれの時刻。端末の時計の時刻）
-        val age = System.currentTimeMillis() - sentAt
-        if (age > MAX_AGE_MS) return
         if (!OneTimeCode.hasKeyword(text)) return
-        OneTimeCode.extract(text)?.let { offer(it, source, key, age = age) }
-        if (age > LFM_MAX_AGE_MS) return
+        val now = System.currentTimeMillis()
+        // 見ていないあいだ（キーボードを出してから 3 分より後）に届いたものは、次にキーボードを出したときまで取っておく
+        if (now > watchUntil) {
+            synchronized(pending) {
+                pending.removeAll { now - it.sentAt > LOOKBACK_MS }
+                pending += Pending(text, source, key, sentAt)
+                while (pending.size > 10) pending.removeAt(0)
+            }
+            return
+        }
+        // 見る範囲より前に届いたものは拾わない（届いた時刻は知らせ・SMS・メールそれぞれの時刻。端末の時計の時刻）
+        if (sentAt < windowStart) return
+        val age = now - sentAt
+        OneTimeCode.extract(text)?.let { offer(it, source, key, age = age, sentAt = sentAt) }
         main.post {
             val ask = refiner ?: return@post
             // キーボードを出すたびに同じ SMS を読み直すので、同じ知らせは 1 度だけ聞く
             if (!asked.add(key)) return@post
             while (asked.size > 100) asked.remove(asked.first())
-            ask(text) { code -> if (code != null) offer(code, source, key, replace = true, age = age) }
+            ask(text) { code -> if (code != null) offer(code, source, key, replace = true, age = age, sentAt = sentAt) }
         }
+    }
+
+    /**
+     * キーボードを出した。見ていなかったなら、見る範囲を [LOOKBACK_MS] 前からにして、そこから [WATCH_MS] 後まで見る
+     * （見ている途中に出し直したときは、範囲の始めはそのまま、終わりだけ延ばす）。範囲より前のコードは捨てる
+     */
+    fun open() {
+        val now = System.currentTimeMillis()
+        if (now > watchUntil) windowStart = now - LOOKBACK_MS
+        watchUntil = now + WATCH_MS
+        val start = windowStart
+        main.post {
+            if ((latest?.sentAt ?: Long.MAX_VALUE) < start) {
+                latest = null
+                listeners.forEach { it() }
+            }
+        }
+        val replay = synchronized(pending) { pending.filter { it.sentAt >= start }.also { pending.clear() } }
+        replay.forEach { report(it.text, it.source, it.key, it.sentAt) }
     }
 
     /**
      * 新しいコードを置く。key は同じ知らせを 2 度出さないためのもの（通知のキーや SMS の id）。
      * replace なら、同じ知らせから先に出したコードを置き換える（届いた時刻は変えない）
      */
-    fun offer(code: String, source: String, key: String, replace: Boolean = false, age: Long = 0) = main.post {
+    fun offer(code: String, source: String, key: String, replace: Boolean = false, age: Long = 0, sentAt: Long = System.currentTimeMillis()) = main.post {
         // 通知と SMS の両方から同じコードが来ることがあるので、コードの値でも見分ける
         if (key in dismissed || code in dismissed || latest?.code == code) return@post
         val prev = latest
         latest = if (replace && prev?.key == key) {
             prev.copy(code = code)
         } else {
-            Code(code, source, SystemClock.elapsedRealtime() - age.coerceAtLeast(0), key)
+            Code(code, source, SystemClock.elapsedRealtime() - age.coerceAtLeast(0), key, sentAt)
         }
         listeners.forEach { it() }
     }

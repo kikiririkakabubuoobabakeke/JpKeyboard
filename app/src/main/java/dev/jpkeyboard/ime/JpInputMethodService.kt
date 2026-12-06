@@ -430,10 +430,13 @@ class JpInputMethodService : InputMethodService() {
         val kb = keyboard ?: return
         // 設定画面で変えた値を反映する。変換の構成も、変わっていれば読み込み直す
         applyPrefs()
+        // 認証コード：キーボードを出す 30 秒前までに届いたものを見て、そこから 3 分は新着を見続ける
+        if (prefs.oneTimeCode) OneTimeCodeStore.open()
+        taggerHandler.removeCallbacks(smsUnwatch)
         // 通知が見えないときのために、最近の SMS も見る（見つかれば OneTimeCodeStore から知らせが来る）
         if (prefs.oneTimeCode && SmsCodeReader.hasPermission(this)) {
             Thread({ SmsCodeReader.scan(applicationContext) }, "JpKbd.Sms").start()
-            // キーボードを出している間に届いた SMS も、すぐ読む
+            // キーボードを出してから 3 分のあいだに届いた SMS も、すぐ読む
             if (smsObserver == null) smsObserver = SmsCodeReader.watch(this)
         }
         // 前に出したコードは、出し直したときにも自動で入れる欄なら入れる
@@ -553,6 +556,10 @@ class JpInputMethodService : InputMethodService() {
 
     /** キーボードを出している間だけ、SMS の受信箱を見る */
     private var smsObserver: android.database.ContentObserver? = null
+    private val smsUnwatch = Runnable {
+        SmsCodeReader.unwatch(this, smsObserver)
+        smsObserver = null
+    }
 
     override fun onFinishInputView(finishingInput: Boolean) {
         // キーボードを閉じる（閉じられる）ときは、入力中の文字を見えているとおりに確定しておく
@@ -560,8 +567,10 @@ class JpInputMethodService : InputMethodService() {
         // 絵文字の検索欄に打っていたら、欄を一覧に戻す
         if (searchEditing) stopOwnEditing(reopen = false)
         cancelSymbolSearch()
-        SmsCodeReader.unwatch(this, smsObserver)
-        smsObserver = null
+        // SMS は、キーボードを出してから 3 分たつまで見続ける（閉じても）
+        taggerHandler.removeCallbacks(smsUnwatch)
+        val left = OneTimeCodeStore.watchUntil - System.currentTimeMillis()
+        if (left > 0) taggerHandler.postDelayed(smsUnwatch, left) else smsUnwatch.run()
         super.onFinishInputView(finishingInput)
         taggerHandler.removeCallbacks(taggerIdleStop)
         if (!prefs.agentResident) taggerHandler.postDelayed(taggerIdleStop, TAGGER_IDLE_STOP_MS)
