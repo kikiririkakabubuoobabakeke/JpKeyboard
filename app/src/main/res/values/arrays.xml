@@ -25,12 +25,10 @@
     <string-array name="engine_verifier_labels">
         <item>small</item>
         <item>xsmall</item>
-        <item>確かめ直さない</item>
     </string-array>
     <string-array name="engine_verifier_values">
         <item>SMALL</item>
         <item>XSMALL</item>
-        <item>NONE</item>
     </string-array>
     <string-array name="engine_rewriter_labels">
         <item>small</item>

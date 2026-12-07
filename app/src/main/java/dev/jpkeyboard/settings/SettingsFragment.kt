@@ -301,11 +301,6 @@ class SettingsFragment : Fragment() {
                     val rewriterRow = SettingsUi.actionRow(
                         ctx, title = "書き直し", summary = labelOf(rewriterLabels, rewriterValues, prefs.engineRewriterName), showChevron = true,
                     )
-                    fun syncRewriter() {
-                        val enabled = prefs.engineVerifierName != Prefs.NONE
-                        rewriterRow.root.isEnabled = enabled
-                        rewriterRow.root.alpha = if (enabled) 1f else 0.45f
-                    }
                     drafterRow.root.setOnClickListener {
                         showSingleChoiceDialog(ctx, "下書き", drafterLabels, drafterValues, prefs.engineDrafterName) { chosen, label ->
                             prefs.engineDrafterName = chosen
@@ -316,11 +311,9 @@ class SettingsFragment : Fragment() {
                         showSingleChoiceDialog(ctx, "確かめ直し", verifierLabels, verifierValues, prefs.engineVerifierName) { chosen, label ->
                             prefs.engineVerifierName = chosen
                             verifierRow.summaryView.text = label
-                            syncRewriter()
                         }
                     }
                     rewriterRow.root.setOnClickListener {
-                        if (prefs.engineVerifierName == Prefs.NONE) return@setOnClickListener
                         showSingleChoiceDialog(ctx, "書き直し", rewriterLabels, rewriterValues, prefs.engineRewriterName) { chosen, label ->
                             prefs.engineRewriterName = chosen
                             rewriterRow.summaryView.text = label
@@ -331,7 +324,6 @@ class SettingsFragment : Fragment() {
                     addView(verifierRow.root)
                     addView(SettingsUi.divider(ctx))
                     addView(rewriterRow.root)
-                    syncRewriter()
                 },
             )
         }

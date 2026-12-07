@@ -159,7 +159,7 @@ class ExcludedAppsFragment : Fragment() {
         }
     }
 
-    private class RowHolder(view: View, val icon: ImageView, val title: TextView, val pkg: TextView, val sw: MaterialSwitch, val line: View) :
+    private class RowHolder(view: View, val icon: ImageView, val title: TextView, val sw: MaterialSwitch, val line: View) :
         RecyclerView.ViewHolder(view)
 
     private inner class Adapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
@@ -178,18 +178,10 @@ class ExcludedAppsFragment : Fragment() {
                 val s = SettingsUi.dp(ctx, 38f)
                 layoutParams = LinearLayout.LayoutParams(s, s).apply { marginEnd = SettingsUi.dp(ctx, 14f) }
             }
+            // ほかの設定の行と同じ文字の大きさにする（パッケージ名は出さない）
             val title = TextView(ctx).apply {
-                textSize = 15f
+                textSize = 16f
                 setTextColor(SettingsUi.colorOnSurface(ctx))
-            }
-            val pkg = TextView(ctx).apply {
-                textSize = 12f
-                setTextColor(SettingsUi.colorOnSurfaceVariant(ctx))
-            }
-            val textCol = LinearLayout(ctx).apply {
-                orientation = LinearLayout.VERTICAL
-                addView(title)
-                addView(pkg)
             }
             val sw = MaterialSwitch(ctx).apply {
                 isClickable = false
@@ -199,16 +191,22 @@ class ExcludedAppsFragment : Fragment() {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 val h = SettingsUi.dp(ctx, 16f)
-                val v = SettingsUi.dp(ctx, 12f)
-                setPadding(h, v, h, v)
+                setPadding(h, 0, h, 0)
                 isClickable = true
                 isFocusable = true
                 background = SettingsUi.rippleDrawable(ctx)
                 addView(icon)
-                addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 addView(sw)
                 SettingsUi.shrinkSwitch(sw)
-                sw.addOnLayoutChangeListener { v, l, _, r, _, _, _, _, _ -> v.pivotX = (r - l).toFloat() }
+                SettingsUi.fitSwitchRow(ctx, this, hasSummary = false)
+                // スイッチの溝は枠の真ん中に描かれないので、溝の真ん中を行（アイコンと名前）の真ん中に合わせる
+                sw.addOnLayoutChangeListener { v, l, t, r, b, _, _, _, _ ->
+                    v.pivotX = (r - l).toFloat()
+                    val track = sw.trackDrawable?.bounds
+                    val trackCenter = if (track != null && !track.isEmpty) track.exactCenterY() else (b - t) / 2f
+                    v.translationY = (b - t) / 2f - (v.pivotY + (trackCenter - v.pivotY) * v.scaleY)
+                }
             }
             val line = SettingsUi.divider(ctx)
             val box = LinearLayout(ctx).apply {
@@ -217,7 +215,7 @@ class ExcludedAppsFragment : Fragment() {
                 addView(row)
                 layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             }
-            return RowHolder(box, icon, title, pkg, sw, line)
+            return RowHolder(box, icon, title, sw, line)
         }
 
         override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
@@ -227,7 +225,6 @@ class ExcludedAppsFragment : Fragment() {
                     val h = holder as RowHolder
                     val app = item.app
                     h.title.text = app.label
-                    h.pkg.text = app.pkg
                     h.sw.isChecked = isExcluded(app)
                     // 見出しのすぐ下の行には区切り線を引かない
                     val first = position == 0 || items[position - 1] !is Item.Row

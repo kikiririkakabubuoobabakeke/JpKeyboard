@@ -257,15 +257,15 @@ class Prefs(context: Context) {
                 .getOrDefault(EngineConfig.Preset.XSMALL_SMALL)
             preset.config?.let { return it }
             val drafter = runCatching { Drafter.valueOf(sp.getString(ENGINE_DRAFTER, null)!!) }.getOrDefault(Drafter.XSMALL)
+            // 「確かめ直さない」は選べなくしたので、前の版で選んでいたら small で確かめ直す
             val verifier = when (sp.getString(ENGINE_VERIFIER, null)) {
-                NONE -> null
                 ZenzModel.XSMALL.name -> ZenzModel.XSMALL
                 else -> ZenzModel.SMALL
             }
             // 書き直しは small か xsmall を選ぶ。前の版の「確かめ直しと同じ」は、確かめ直しのモデルにする
             val rewriter = when (sp.getString(ENGINE_REWRITER, null)) {
                 ZenzModel.SMALL.name -> ZenzModel.SMALL
-                SELF -> verifier ?: ZenzModel.XSMALL
+                SELF -> verifier
                 else -> ZenzModel.XSMALL
             }
             return EngineConfig(drafter, verifier, rewriter)
@@ -281,7 +281,6 @@ class Prefs(context: Context) {
         sp.edit()
             .putString(ENGINE_CONFIG, EngineConfig.Preset.CUSTOM.name)
             .putString(ENGINE_DRAFTER, single.name)
-            .putString(ENGINE_VERIFIER, NONE)
             .apply()
     }
 
@@ -307,7 +306,8 @@ class Prefs(context: Context) {
         set(v) = sp.edit().putString(ENGINE_DRAFTER, v).apply()
 
     var engineVerifierName: String
-        get() = sp.getString(ENGINE_VERIFIER, ZenzModel.SMALL.name) ?: ZenzModel.SMALL.name
+        // 前の版の「確かめ直さない」は選べなくなったので small として扱う
+        get() = sp.getString(ENGINE_VERIFIER, ZenzModel.SMALL.name)?.takeIf { it != NONE } ?: ZenzModel.SMALL.name
         set(v) = sp.edit().putString(ENGINE_VERIFIER, v).apply()
 
     var engineRewriterName: String
