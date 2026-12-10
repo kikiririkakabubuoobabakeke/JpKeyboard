@@ -19,12 +19,9 @@ data class FieldInfo(
 ) {
     /**
      * 覚えない欄（パスワード欄とシークレットモードなど）。打った語・文脈・履歴を残さない。
-     * 変換と予測はできる（パスワード欄だけは [isPassword] で止める）
+     * 変換と予測はどの欄でもする（メールや名前の欄がパスワードの欄として渡されることがあるため）
      */
     val isSecret: Boolean get() = kind == FieldKind.PASSWORD || noLearning
-
-    /** パスワードの欄。変換も予測もせず、打ったとおりに入れる */
-    val isPassword: Boolean get() = kind == FieldKind.PASSWORD
 
     /**
      * 英数から始める欄。URL 欄（ブラウザのアドレスバー）は日本語で検索することも多いので、日本語で始める。
