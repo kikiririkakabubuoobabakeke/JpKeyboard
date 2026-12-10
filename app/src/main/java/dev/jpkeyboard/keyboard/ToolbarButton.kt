@@ -18,9 +18,11 @@ enum class ToolbarButton(val label: String, val icon: Int) {
     /** これまでにコピーしたものの一覧を開き、選んだものを打ち込む */
     CLIPBOARD_HISTORY("クリップボードの履歴", R.drawable.ic_clipboard_history),
     SETTINGS("設定", R.drawable.ic_settings),
+    /** 全選択して上書き・貼り付けてしまったときに、その前の中身に戻す。もう一度押すとやり直す */
+    UNDO("元に戻す", R.drawable.ic_undo),
     ;
 
     companion object {
-        val DEFAULT = listOf(SELECT_ALL, CUT, COPY, TYPE_CLIPBOARD, CLIPBOARD_HISTORY)
+        val DEFAULT = listOf(SELECT_ALL, CUT, COPY, TYPE_CLIPBOARD, CLIPBOARD_HISTORY, UNDO)
     }
 }

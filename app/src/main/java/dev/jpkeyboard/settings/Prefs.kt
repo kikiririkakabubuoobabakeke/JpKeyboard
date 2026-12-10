@@ -196,7 +196,15 @@ class Prefs(context: Context) {
         get() {
             // 並び順つき（「,」区切り）。なければ、前の版の並び順なしの保存（集合）を読む
             sp.getString(TOOLBAR_BUTTONS_ORDER, null)?.let { saved ->
-                return saved.split(',').mapNotNull { n -> ToolbarButton.entries.firstOrNull { it.name == n } }
+                val list = saved.split(',').mapNotNull { n -> ToolbarButton.entries.firstOrNull { it.name == n } }
+                // 「元に戻す」は後から足した既定のボタン。並びを保存していても、一度だけ右端に足す
+                if (!sp.getBoolean(TOOLBAR_UNDO_ADDED, false)) {
+                    val added = if (ToolbarButton.UNDO in list) list else list + ToolbarButton.UNDO
+                    sp.edit().putString(TOOLBAR_BUTTONS_ORDER, added.joinToString(",") { it.name })
+                        .putBoolean(TOOLBAR_UNDO_ADDED, true).apply()
+                    return added
+                }
+                return list
             }
             val set = sp.getStringSet(TOOLBAR_BUTTONS, null) ?: return ToolbarButton.DEFAULT
             // 前の初期値のまま保存されていれば、新しい初期値を使う
@@ -657,6 +665,7 @@ class Prefs(context: Context) {
         const val SPACE_CURSOR = "space_cursor"
         const val TOOLBAR_BUTTONS = "toolbar_buttons"
         const val TOOLBAR_BUTTONS_ORDER = "toolbar_buttons_order"
+        const val TOOLBAR_UNDO_ADDED = "toolbar_undo_added"
         const val FLICK_THRESHOLD = "flick_threshold_dp"
         const val FLICK_MIN_DURATION = "flick_min_duration_ms"
         const val FLICK_MAP = "flick_map"

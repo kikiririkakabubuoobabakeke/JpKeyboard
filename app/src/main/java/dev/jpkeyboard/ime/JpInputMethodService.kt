@@ -215,6 +215,13 @@ class JpInputMethodService : InputMethodService() {
      */
     private val latinRun = LatinRun()
 
+    /** 全選択して上書き・貼り付けてしまったときに、上書きする前の中身へ戻す（ツールバーの「元に戻す」） */
+    private val fieldUndo = FieldUndo()
+    /** 自分で戻した直後の選択の知らせで、戻した中身を覚え直さない */
+    private var undoQuietUntil = 0L
+    /** 選択していたか（選択が始まったときに中身を覚える） */
+    private var hadSelection = false
+
     /** 文字種ボタンで切り替えて見せている文字種。null なら変換のまま。Enter で確定する */
     private enum class FormPreview { KATAKANA, HALF_WIDTH, FULL_WIDTH }
     private var formPreview: FormPreview? = null
@@ -410,6 +417,9 @@ class JpInputMethodService : InputMethodService() {
         // 同じ入力欄の作り直し（通知が来たときにアプリが入力欄を作り直すなど）でも、入力中の文字は捨てずに確定する
         if (restarting) keepComposing("restart")
         clearComposer()
+        // 別の入力欄に移ったら、前の欄の中身は戻さない
+        if (!restarting) fieldUndo.clear()
+        hadSelection = false
         // LINE などで「トークを切り替えると入力欄が作り直されるか」を実機で確かめるためのログ。
         // adb logcat -s JpKbd.Context で見られる。シークレット欄でも中身は出さない。
         Log.d(
@@ -605,6 +615,10 @@ class JpInputMethodService : InputMethodService() {
             return
         }
         if (agentPanel?.visibility == View.VISIBLE) refreshAgentTarget()
+        // 選択が始まったら、上書きされる前の中身を覚えておく（全選択して打つ・貼り付けたあとで戻せるように）
+        val selecting = newSelStart != newSelEnd
+        if (selecting && !hadSelection && composer.isEmpty) rememberForUndo()
+        hadSelection = selecting
         if (composer.isEmpty) {
             updateAutoCaps()
             updateEnglishSuggestions()
@@ -1176,8 +1190,13 @@ class JpInputMethodService : InputMethodService() {
             ToolbarButton.AGENT -> setAgentPanel(agentPanel?.visibility != View.VISIBLE)
             ToolbarButton.CURSOR_LEFT -> if (composer.isEmpty) sendEditKey(KeyEvent.KEYCODE_DPAD_LEFT) else moveRange(-1)
             ToolbarButton.CURSOR_RIGHT -> if (composer.isEmpty) sendEditKey(KeyEvent.KEYCODE_DPAD_RIGHT) else moveRange(1)
-            ToolbarButton.SELECT_ALL -> ic.performContextMenuAction(android.R.id.selectAll)
-            ToolbarButton.CUT -> ic.performContextMenuAction(android.R.id.cut)
+            ToolbarButton.SELECT_ALL -> { rememberForUndo(); ic.performContextMenuAction(android.R.id.selectAll) }
+            ToolbarButton.CUT -> { rememberForUndo(); ic.performContextMenuAction(android.R.id.cut) }
+            ToolbarButton.UNDO -> {
+                if (!composer.isEmpty) commitText(flushText())
+                undoQuietUntil = SystemClock.uptimeMillis() + 500
+                if (fieldUndo.toggle(ic)) hadSelection = true
+            }
             ToolbarButton.COPY -> ic.performContextMenuAction(android.R.id.copy)
             ToolbarButton.CLIPBOARD_HISTORY -> setClipboardPanel(clipboardPanel?.visibility != View.VISIBLE)
             ToolbarButton.TYPE_CLIPBOARD -> {
@@ -1185,12 +1204,21 @@ class JpInputMethodService : InputMethodService() {
                 // 打った文字ではないので変換の文脈には足さない
                 val clip = getSystemService(ClipboardManager::class.java).primaryClip
                 val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
-                if (!text.isNullOrEmpty()) ic.commitText(text, 1)
+                if (!text.isNullOrEmpty()) {
+                    rememberForUndo()
+                    ic.commitText(text, 1)
+                }
             }
             ToolbarButton.SETTINGS -> startActivity(
                 Intent(this, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
         }
+    }
+
+    /** 入力欄のいまの中身を、戻す先として覚える。パスワードの欄と、自分で戻した直後は覚えない */
+    private fun rememberForUndo() {
+        if (field?.isSecret == true || ownEditing || SystemClock.uptimeMillis() < undoQuietUntil) return
+        currentInputConnection?.let { fieldUndo.remember(it) }
     }
 
     /** 設定で選んだボタン */
@@ -1260,6 +1288,7 @@ class JpInputMethodService : InputMethodService() {
      * 変換の文脈には足さない
      */
     private fun commitClipboardHistory(text: String) {
+        rememberForUndo()
         editTarget()?.commitText(text, 1)
         setClipboardPanel(false)
     }
