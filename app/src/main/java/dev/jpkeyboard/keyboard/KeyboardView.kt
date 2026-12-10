@@ -55,6 +55,12 @@ class KeyboardView(
      */
     private val symbolShift: Boolean get() = shifted && !capsLock && !autoShifted
 
+    /**
+     * かな入力で Shift から英字を打ち始め、確定（Enter）するまでの間。記号も英字入力と同じ半角にする
+     */
+    var halfWidthRun: Boolean = false
+        set(value) { if (field != value) { field = value; invalidate() } }
+
     /** 入力中（変換中）なら、空白キーの表示を「変換」にする */
     var converting: Boolean = false
         set(value) { if (field != value) { field = value; invalidate() } }
@@ -384,7 +390,7 @@ class KeyboardView(
     }
 
     /** 記号をかな入力の形（全角・日本語の記号）にするか。Shift を押しているあいだは英字入力と同じにする */
-    private val kanaSymbols: Boolean get() = mode == Mode.KANA && !symbolShift
+    private val kanaSymbols: Boolean get() = mode == Mode.KANA && !symbolShift && !halfWidthRun
 
     /** 文字キーを押している間だけ、キーの上に吹き出しを出す */
     private fun updatePreview() {
@@ -414,9 +420,9 @@ class KeyboardView(
         is KeyAction.Text -> when {
             symbolShift && !a.c.isLetter() ->
                 FlickMap.resolveSymbol(FlickMap.shiftSymbol(a.c) ?: a.c.toString(), kanaSymbols)
-            mode == Mode.KANA && a.c == '-' -> "ー"
-            mode == Mode.KANA && a.c == ',' -> "、"
-            mode == Mode.KANA && a.c == '.' -> "。"
+            kanaSymbols && a.c == '-' -> "ー"
+            kanaSymbols && a.c == ',' -> "、"
+            kanaSymbols && a.c == '.' -> "。"
             (shifted || capsLock) && a.c.isLetter() -> a.c.uppercaseChar().toString()
             else -> a.c.toString()
         }

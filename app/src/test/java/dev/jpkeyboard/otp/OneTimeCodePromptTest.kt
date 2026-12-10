@@ -41,4 +41,12 @@ class OneTimeCodePromptTest {
         assertEquals(400, cut.length)
         assertTrue(cut.contains("482913"))
     }
+
+    @Test fun rejectsPartOfLongerNumber() {
+        assertNull(OneTimeCodePrompt.parse("{\"code\":\"2345\"}", "認証コード 12345678"))
+    }
+
+    @Test fun rejectsDigitsTheRulesSkipped() {
+        assertNull(OneTimeCodePrompt.parse("{\"code\":\"55667788\"}", "確認コードのご案内 ご注文番号 55667788"))
+    }
 }

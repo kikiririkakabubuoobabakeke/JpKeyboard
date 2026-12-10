@@ -43,7 +43,10 @@ object OneTimeCodePrompt {
         Regex("^[A-Za-z]-(\\d{4,8})$").matchEntire(code)?.let { code = it.groupValues[1] }
         if (code.length !in 4..12 || !code.all { it.isLetterOrDigit() && it.code < 0x80 || it == '-' }) return null
         if (code.none { it.isDigit() }) return null
-        if (!OneTimeCode.normalize(source).contains(code)) return null
+        // 文の中にひとつのかたまりとしてあり、キーワードの近くにあるものだけ（長い番号の一部や、離れた番号を通さない）
+        if (!OneTimeCode.isStandaloneNearKeyword(source, code)) return null
+        // 数字だけの答えは、ルールで取り出したものと同じときだけ使う（ルールが除いた電話番号・日付などを LFM3 が拾わないように）
+        if (code.all { it.isDigit() } && OneTimeCode.extract(source) != code) return null
         return code
     }
 }

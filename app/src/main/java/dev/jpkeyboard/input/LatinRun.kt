@@ -8,7 +8,14 @@ package dev.jpkeyboard.input
 class LatinRun {
     /** 英字のまま入れている最中か */
     var active = false
-        private set
+        private set(value) {
+            if (field == value) return
+            field = value
+            onChange?.invoke(value)
+        }
+
+    /** 英字の続きが始まった・終わったときに呼ぶ（キーボードの記号を半角にするため） */
+    var onChange: ((Boolean) -> Unit)? = null
 
     /** 打ち始めの大文字の位置（入力中の文字の先頭から数えた文字数） */
     private var start = 0

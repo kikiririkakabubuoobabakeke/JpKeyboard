@@ -38,4 +38,27 @@ class OneTimeCodeTest {
         assertNull(OneTimeCode.extract("明日 1230 に駅で待ち合わせね"))
         assertNull(OneTimeCode.extract("Security update: version 2.4.1023 is available"))
     }
+
+    @Test fun ignoresNumbersThatAreNotCodes() {
+        // URL の中の数字
+        assertNull(OneTimeCode.extract("Verify your account: https://example.com/verify?id=482913&t=1"))
+        // クーポン・バーコード・QR コード
+        assertNull(OneTimeCode.extract("クーポンコード 5531 を使うと10%オフ"))
+        assertNull(OneTimeCode.extract("Use promo code 2024 at checkout"))
+        assertNull(OneTimeCode.extract("QRコードを読み取ってください 店舗番号 4412"))
+        // 「ログイン」「セキュリティ」だけのお知らせ
+        assertNull(OneTimeCode.extract("ログインボーナス！今日は 1500 ポイント"))
+        assertNull(OneTimeCode.extract("新しい端末からログインがありました。IP 10.6.116.21"))
+        // 日付・時刻・注文番号
+        assertNull(OneTimeCode.extract("認証のお知らせ 2026/12/10 10:21 に送信"))
+        assertNull(OneTimeCode.extract("確認コードのご案内 ご注文番号 55667788"))
+        // キーワードから離れた数字
+        assertNull(OneTimeCode.extract("認証コードは別途お送りします。" + "なお、".repeat(20) + "お客様の会員ランクは 3344 ポイントです"))
+        // 英字の語の一部
+        assertNull(OneTimeCode.extract("Unicode 1234 shopping pins 5678"))
+    }
+
+    @Test fun pinAsWord() {
+        assertEquals("4721", OneTimeCode.extract("Your PIN is 4721"))
+    }
 }

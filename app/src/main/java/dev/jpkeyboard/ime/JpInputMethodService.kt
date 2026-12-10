@@ -295,7 +295,12 @@ class JpInputMethodService : InputMethodService() {
             onPinned = ::commitPinned,
             onForget = ::forgetEnglishCandidate,
         )
-        val kb = KeyboardView(this, ::onKey).apply { canMoveCursor = ::canMoveCursor }
+        val kb = KeyboardView(this, ::onKey).apply {
+            canMoveCursor = ::canMoveCursor
+            halfWidthRun = latinRun.active
+        }
+        // Shift で英字を打ち始めたら、確定するまで記号も半角にする
+        latinRun.onChange = { active -> keyboard?.halfWidthRun = active }
         val panel = CandidatePanel(this, onCandidate = ::selectCandidate).apply { visibility = View.GONE }
         val symbols = SymbolPanel(
             this,
@@ -953,7 +958,7 @@ class JpInputMethodService : InputMethodService() {
                     updateEnglishSuggestions()
                 } else if (c.isDigit()) {
                     prepareTyping(armed)
-                    composer.typeLiteral(if (prefs.fullWidthDigits) CharForms.toFullWidthDigits(c.toString()) else c.toString())
+                    composer.typeLiteral(if (prefs.fullWidthDigits && !latinRun.active) CharForms.toFullWidthDigits(c.toString()) else c.toString())
                     refreshComposing()
                 } else {
                     // 続きを打ったら、範囲は解いて末尾に足す（空白キーで範囲を動かした直後なら、その位置に入れる）。
