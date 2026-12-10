@@ -1800,11 +1800,11 @@ class JpInputMethodService : InputMethodService() {
         val words = englishWords
         val f = field
         val ic = editTarget()
-        // 候補を出さないよう求める欄では出さない。ただし Chrome などのアドレスバー（URL の欄）は、自分の候補を出すために
-        // いつもこの指定をしているので、そこでは出す（辞書だけの予測で、打った語を覚えたりはしない）
-        val noSuggestions = f?.noSuggestions == true && f.kind != FieldKind.URL
+        // 候補を出さないよう求める欄（TYPE_TEXT_FLAG_NO_SUGGESTIONS）でも出す。検索欄（Google の AI モードなど）や
+        // アドレスバーは自分の候補を出すためにいつもこの指定をしていて、従うと予測がまったく出なくなるため。
+        // シークレットモードでも出す（打った語は覚えない）。パスワードの欄だけは出さない
         latinPinned = emptyList()
-        if (ic == null || f == null || f.isSecret || noSuggestions ||
+        if (ic == null || f == null || f.isPassword ||
             keyboard?.mode != KeyboardView.Mode.ALPHA || !composer.isEmpty
         ) {
             bar.setSuggestions(emptyList())
@@ -2004,7 +2004,7 @@ class JpInputMethodService : InputMethodService() {
     /** 打っている英語の語と、その続きの英単語の予測。予測を出さない設定・欄なら空 */
     private fun latinPredictions(): List<String> {
         val f = field
-        if (!prefs.englishPrediction || f == null || f.isSecret) return emptyList()
+        if (!prefs.englishPrediction || f == null || f.isPassword) return emptyList()
         val word = latinWord()
         if (word.isEmpty() || word.any { !it.isLetter() && it != '\'' }) return emptyList()
         if (englishWords == null) return emptyList()
@@ -2301,7 +2301,7 @@ class JpInputMethodService : InputMethodService() {
      */
     private fun updatePinned() {
         val bar = candidateBar ?: return
-        if (composer.isEmpty || activeRange() != null || field?.isSecret == true || userWords.isEmpty()) {
+        if (composer.isEmpty || activeRange() != null || field?.isPassword == true || userWords.isEmpty()) {
             bar.setPinned(emptyList())
             return
         }
@@ -2349,8 +2349,9 @@ class JpInputMethodService : InputMethodService() {
             return
         }
         val reading = targetReading()
-        // パスワード欄など、または推論の準備ができていないときは、読みそのままと文字種ボタンで入力を続ける
-        if (field?.isSecret == true || !engine.isReady) {
+        // パスワード欄、または推論の準備ができていないときは、読みそのままと文字種ボタンで入力を続ける。
+        // シークレットモードの欄（覚えない欄）でも変換はする
+        if (field?.isPassword == true || !engine.isReady) {
             clearLive()
             engine.cancel()
             showCandidates(listOf(reading), reranked = false)
@@ -2446,7 +2447,7 @@ class JpInputMethodService : InputMethodService() {
     private fun requestCandidates() {
         // 新しく変換を頼むので、待たせていた結果はもう使わない
         dropHeldFinalN()
-        if (composer.isEmpty || field?.isSecret == true || !engine.isReady || latinOnly()) return
+        if (composer.isEmpty || field?.isPassword == true || !engine.isReady || latinOnly()) return
         if (composer.hasPending && activeRange() == null && (!prefs.liveConversion || composer.kana.isEmpty())) return
         scheduleTagger()
         val requestedAt = SystemClock.elapsedRealtime()
