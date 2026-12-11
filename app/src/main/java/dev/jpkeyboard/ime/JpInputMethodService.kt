@@ -1282,6 +1282,7 @@ class JpInputMethodService : InputMethodService() {
         } else {
             panel.visibility = View.GONE
         }
+        updateBackDisposition()
     }
 
     /**
@@ -1341,10 +1342,10 @@ class JpInputMethodService : InputMethodService() {
 
     /**
      * 戻る（ボタン・ジェスチャー）。キーボードを閉じずに1つ前に戻る：絵文字の検索欄に打っているあいだは絵文字の一覧に、
-     * 絵文字の一覧を出しているときはキーボードに
+     * 絵文字の一覧・クリップボードを出しているときはキーボードに（クリップボードで選んでいる途中なら、選ぶのをやめる）
      */
     private val backReturns: Boolean
-        get() = searchEditing || symbolPanel?.visibility == View.VISIBLE
+        get() = searchEditing || symbolPanel?.visibility == View.VISIBLE || clipboardPanel?.visibility == View.VISIBLE
 
     /**
      * 3ボタンのナビゲーションバーの戻るの絵を合わせる。戻るでキーボードを閉じないあいだ（絵文字の一覧・検索）は
@@ -1364,7 +1365,11 @@ class JpInputMethodService : InputMethodService() {
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
         if (keyCode == KeyEvent.KEYCODE_BACK && isInputViewShown && backReturns) {
-            if (searchEditing) stopOwnEditing() else setSymbolPanel(false)
+            when {
+                searchEditing -> stopOwnEditing()
+                clipboardPanel?.visibility == View.VISIBLE -> if (clipboardPanel?.cancelSelection() != true) setClipboardPanel(false)
+                else -> setSymbolPanel(false)
+            }
             return true
         }
         return super.onKeyUp(keyCode, event)

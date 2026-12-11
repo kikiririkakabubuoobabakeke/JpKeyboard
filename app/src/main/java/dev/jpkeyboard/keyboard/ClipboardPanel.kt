@@ -68,7 +68,10 @@ class ClipboardPanel(
         setImageResource(dev.jpkeyboard.R.drawable.ic_delete)
         imageTintList = ColorStateList.valueOf(theme.text)
         contentDescription = "まとめて削除"
-        scaleType = ImageView.ScaleType.CENTER_INSIDE
+        // 見出しの字（13sp）と同じくらいの大きさにする
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        val p = (9 * d).toInt()
+        setPadding(p, p, p, p)
         background = theme.ripple()
         setOnClickListener { setSelecting(true) }
     }
@@ -100,7 +103,7 @@ class ClipboardPanel(
             addView(title, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
             addView(cancelButton, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
             addView(deleteButton, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
-            addView(trash, LayoutParams((48 * d).toInt(), LayoutParams.MATCH_PARENT).apply { marginEnd = (4 * d).toInt() })
+            addView(trash, LayoutParams((36 * d).toInt(), LayoutParams.MATCH_PARENT).apply { marginEnd = (8 * d).toInt() })
         }
         addView(header, LayoutParams(LayoutParams.MATCH_PARENT, (36 * d).toInt()))
         addView(divider(), LayoutParams(LayoutParams.MATCH_PARENT, line()))
@@ -127,6 +130,13 @@ class ClipboardPanel(
         adapter.notifyDataSetChanged()
         empty.visibility = if (adapter.items.isEmpty()) View.VISIBLE else View.GONE
         updateHeader()
+    }
+
+    /** 選んでいる途中なら、選ぶのをやめる（戻るで使う）。やめたら true */
+    fun cancelSelection(): Boolean {
+        if (!selecting) return false
+        setSelecting(false)
+        return true
     }
 
     /** 選んで消す状態にする・やめる */
