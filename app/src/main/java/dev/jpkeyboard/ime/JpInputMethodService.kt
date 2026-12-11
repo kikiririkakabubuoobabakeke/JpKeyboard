@@ -323,7 +323,8 @@ class JpInputMethodService : InputMethodService() {
         val clips = ClipboardPanel(
             this,
             onPick = ::commitClipboardHistory,
-            onRemove = { prefs.removeClipboardHistory(it) },
+            onRemove = { items -> items.forEach { prefs.removeClipboardHistory(it) } },
+            confirm = { title, ok -> showKeyboardConfirm(title, onOk = ok) },
             onBackspace = { onKey(KeyAction.Backspace) },
             onClose = { setClipboardPanel(false) },
             history = { prefs.clipboardHistory },
@@ -1843,8 +1844,19 @@ class JpInputMethodService : InputMethodService() {
     private fun forgetEnglishCandidate(word: String): Boolean {
         val english = keyboard?.mode == KeyboardView.Mode.ALPHA || word in latinCandidates
         if (!english || prefs.englishLearned.keys.none { it.equals(word, ignoreCase = true) }) return false
+        return showKeyboardConfirm("「$word」を消しますか？") {
+            if (!prefs.forgetEnglish(word)) return@showKeyboardConfirm
+            if (latinRun.active && !composer.isEmpty) refreshComposing() else updateEnglishSuggestions()
+        }
+    }
+
+    /**
+     * キーボードの上（候補バーとキーボードを合わせた場所の真ん中）に「消す・キャンセル」の確認を出す。
+     * 出す前に高さを測って位置を決め、動かさずにその場所に出す（上に出てから下りてこないように）
+     * @return 出せたか
+     */
+    private fun showKeyboardConfirm(title: String, positive: String = "消す", onOk: () -> Unit): Boolean {
         val anchor = inputRoot ?: return false
-        // キーボードの上にダイアログを出す（キーボードの窓に付ける）
         // ダイアログの明るさはキーボードの地の色に合わせる（端末の暗い表示には合わせない）
         val bg = KeyboardTheme.current(this).background
         val dark = 0.299 * android.graphics.Color.red(bg) + 0.587 * android.graphics.Color.green(bg) + 0.114 * android.graphics.Color.blue(bg) < 128
@@ -1855,33 +1867,14 @@ class JpInputMethodService : InputMethodService() {
         // 設定画面のダイアログと同じテーマ・字（AppDialogBuilder が字を付ける）
         val dialogContext = android.view.ContextThemeWrapper(createConfigurationContext(config), dev.jpkeyboard.R.style.Theme_JpKeyboard)
         val dialog = dev.jpkeyboard.settings.AppDialogBuilder(dialogContext)
-            .setTitle("「$word」を消しますか？")
-            .setPositiveButton("消す") { _, _ ->
-                if (!prefs.forgetEnglish(word)) return@setPositiveButton
-                if (latinRun.active && !composer.isEmpty) refreshComposing() else updateEnglishSuggestions()
-            }
+            .setTitle(title)
+            .setPositiveButton(positive) { _, _ -> onOk() }
             .setNegativeButton("キャンセル", null)
             .create()
-        dialog.window?.let { w ->
-            w.attributes = w.attributes.apply {
-                token = anchor.windowToken
-                type = android.view.WindowManager.LayoutParams.TYPE_APPLICATION_ATTACHED_DIALOG
-                // 置く場所はキーボードの真ん中。高さが決まるまでは見せない
-                gravity = android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL
-                alpha = 0f
-            }
-            w.addFlags(
-                android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM or
-                    android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            )
-        }
-        runCatching { dialog.show() }.onFailure { return false }
         // 設定画面の外なので、色はキーボードの色から直接付ける（地・文字・ボタン）
         val theme = KeyboardTheme.current(this)
         // 設定画面のダイアログと同じく、左右 24dp 空けて置く（上下はキーボードの真ん中に合わせるので空けない）
         val h = dp(24)
-        // 地は設定画面のダイアログと同じく、地より少し明るい面を角の大きく丸い形で敷く
         val face = android.graphics.drawable.GradientDrawable().apply {
             setColor(
                 if (dark) KeyboardTheme.mix(theme.background, theme.text, 0.08f)
@@ -1889,28 +1882,49 @@ class JpInputMethodService : InputMethodService() {
             )
             cornerRadius = dp(28).toFloat()
         }
-        dialog.window?.setBackgroundDrawable(android.graphics.drawable.InsetDrawable(face, h, 0, h, 0))
         // 手元で押せるよう、候補バーとキーボードを合わせた場所の真ん中に置く
         val target = keyboard?.takeIf { it.isShown } ?: anchor
-        dialog.window?.decorView?.let { decor ->
-            decor.post {
-                val w = dialog.window ?: return@post
-                val loc = IntArray(2)
-                target.getLocationOnScreen(loc)
-                val barTop = candidateBar?.takeIf { it.isShown }?.let { b -> IntArray(2).also { b.getLocationOnScreen(it) }[1] } ?: loc[1]
-                val top = minOf(barTop, loc[1])
-                val center = (top + loc[1] + target.height) / 2
-                w.attributes = w.attributes.apply {
-                    y = (center - decor.height / 2).coerceAtLeast(0)
-                    alpha = 1f
-                }
-            }
+        fun centerY(dialogHeight: Int): Int {
+            val loc = IntArray(2)
+            target.getLocationOnScreen(loc)
+            val barTop = candidateBar?.takeIf { it.isShown }?.let { b -> IntArray(2).also { b.getLocationOnScreen(it) }[1] } ?: loc[1]
+            val top = minOf(barTop, loc[1])
+            val center = (top + loc[1] + target.height) / 2
+            return (center - dialogHeight / 2).coerceAtLeast(0)
+        }
+        val window = dialog.window ?: return false
+        window.setBackgroundDrawable(android.graphics.drawable.InsetDrawable(face, h, 0, h, 0))
+        window.addFlags(
+            android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM or
+                android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+        )
+        // 出す前に、画面の幅で中身の高さを測って位置を決める。出たあとに動かす動きもなくす
+        val screenW = resources.displayMetrics.widthPixels
+        val decor = window.decorView
+        decor.measure(
+            View.MeasureSpec.makeMeasureSpec(screenW, View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+        )
+        window.attributes = window.attributes.apply {
+            token = anchor.windowToken
+            type = android.view.WindowManager.LayoutParams.TYPE_APPLICATION_ATTACHED_DIALOG
+            gravity = android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL
+            y = centerY(decor.measuredHeight)
+            windowAnimations = 0
+        }
+        runCatching { dialog.show() }.onFailure { return false }
+        // 測った高さと実際の高さが違ったときだけ、少し直す
+        decor.post {
+            val w = dialog.window ?: return@post
+            val y = centerY(decor.height)
+            if (kotlin.math.abs(w.attributes.y - y) > dp(4)) w.attributes = w.attributes.apply { this.y = y }
         }
         fun paint(v: View) {
             if (v is android.widget.TextView) v.setTextColor(theme.text)
             if (v is android.view.ViewGroup) for (i in 0 until v.childCount) paint(v.getChildAt(i))
         }
-        dialog.window?.decorView?.let(::paint)
+        paint(decor)
         return true
     }
 

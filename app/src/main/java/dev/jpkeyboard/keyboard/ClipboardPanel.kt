@@ -2,28 +2,32 @@ package dev.jpkeyboard.keyboard
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.res.ColorStateList
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 
 /**
- * クリップボードの履歴。ツールバーの「クリップボードの履歴」で開き、キーボードの場所に重ねて出す。
- * 上に見出し、真ん中にこれまでコピーしたもの（新しい順）、下に「あいう」（キーボードに戻る）と削除。
- * 押すとその文字を打ち込み、長押しで履歴から消す。
+ * クリップボード。ツールバーの「クリップボード」で開き、キーボードの場所に重ねて出す。
+ * 上に見出しとゴミ箱、真ん中にこれまでコピーしたもの（新しい順）、下に「あいう」（キーボードに戻る）と削除。
+ * 押すとその文字を打ち込み、長押しで確かめてから消す。ゴミ箱を押すと選ぶ状態になり、選んだものをまとめて消せる。
  */
 @SuppressLint("ViewConstructor")
 class ClipboardPanel(
     context: Context,
     private val onPick: (String) -> Unit,
-    private val onRemove: (String) -> Unit,
+    /** 消す（確かめたあとに呼ぶ） */
+    private val onRemove: (List<String>) -> Unit,
+    /** 「消す・キャンセル」の確認を出し、消すなら ok を呼ぶ */
+    private val confirm: (title: String, ok: () -> Unit) -> Unit,
     private val onBackspace: () -> Unit,
     private val onClose: () -> Unit,
     /** 履歴（新しい順） */
@@ -46,20 +50,59 @@ class ClipboardPanel(
         visibility = View.GONE
     }
 
+    /** 選んで消している途中か。選んだものの集合 */
+    private var selecting = false
+    private val selected = LinkedHashSet<String>()
+
+    private val title = TextView(context).apply {
+        typeface = KeyboardFonts.regular(context)
+        text = TITLE
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        setTextColor(theme.hint)
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding((16 * d).toInt(), 0, (16 * d).toInt(), 0)
+    }
+
+    /** ゴミ箱：選ぶ状態にする */
+    private val trash = ImageView(context).apply {
+        setImageResource(dev.jpkeyboard.R.drawable.ic_delete)
+        imageTintList = ColorStateList.valueOf(theme.text)
+        contentDescription = "まとめて削除"
+        scaleType = ImageView.ScaleType.CENTER_INSIDE
+        background = theme.ripple()
+        setOnClickListener { setSelecting(true) }
+    }
+
+    private fun textButton(label: String, onClick: () -> Unit) = TextView(context).apply {
+        typeface = KeyboardFonts.regular(context)
+        text = label
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        setTextColor(theme.text)
+        gravity = Gravity.CENTER
+        val p = (14 * d).toInt()
+        setPadding(p, 0, p, 0)
+        background = theme.ripple()
+        setOnClickListener { onClick() }
+    }
+
+    private val cancelButton = textButton("キャンセル") { setSelecting(false) }
+    private val deleteButton = textButton("削除") { deleteSelected() }
+
     /** 下の段（キーボードのいちばん下の段に合わせる。開くときに [KeyboardPanels.BottomBar.match]） */
     val bottomBar = KeyboardPanels.BottomBar(context, theme, { onClose() }, { onBackspace() })
 
     init {
         orientation = VERTICAL
         background = theme.paper(context)
-        addView(TextView(context).apply {
-            typeface = KeyboardFonts.regular(context)
-            text = "クリップボードの履歴"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setTextColor(theme.hint)
+        val header = LinearLayout(context).apply {
+            orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding((16 * d).toInt(), 0, (16 * d).toInt(), 0)
-        }, LayoutParams(LayoutParams.MATCH_PARENT, (36 * d).toInt()))
+            addView(title, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+            addView(cancelButton, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
+            addView(deleteButton, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
+            addView(trash, LayoutParams((48 * d).toInt(), LayoutParams.MATCH_PARENT).apply { marginEnd = (4 * d).toInt() })
+        }
+        addView(header, LayoutParams(LayoutParams.MATCH_PARENT, (36 * d).toInt()))
         addView(divider(), LayoutParams(LayoutParams.MATCH_PARENT, line()))
         val body = FrameLayout(context).apply {
             addView(list, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -72,13 +115,50 @@ class ClipboardPanel(
     /** 開くたびに呼ぶ。いまの履歴を読み直す */
     @SuppressLint("NotifyDataSetChanged")
     fun open() {
-        adapter.items = history()
-        adapter.notifyDataSetChanged()
+        setSelecting(false)
         list.scrollToPosition(0)
+    }
+
+    /** 履歴を読み直して並べ直す */
+    @SuppressLint("NotifyDataSetChanged")
+    private fun reload() {
+        adapter.items = history()
+        selected.retainAll(adapter.items.toSet())
+        adapter.notifyDataSetChanged()
         empty.visibility = if (adapter.items.isEmpty()) View.VISIBLE else View.GONE
+        updateHeader()
+    }
+
+    /** 選んで消す状態にする・やめる */
+    private fun setSelecting(on: Boolean) {
+        selecting = on
+        selected.clear()
+        reload()
+    }
+
+    private fun updateHeader() {
+        title.text = if (selecting) "${selected.size}件選択" else TITLE
+        trash.visibility = if (!selecting && adapter.items.isNotEmpty()) View.VISIBLE else View.GONE
+        cancelButton.visibility = if (selecting) View.VISIBLE else View.GONE
+        deleteButton.visibility = if (selecting) View.VISIBLE else View.GONE
+        deleteButton.isEnabled = selected.isNotEmpty()
+        deleteButton.alpha = if (selected.isNotEmpty()) 1f else 0.4f
+    }
+
+    private fun deleteSelected() {
+        if (selected.isEmpty()) return
+        val items = selected.toList()
+        confirm("${items.size}件を消しますか？") {
+            onRemove(items)
+            setSelecting(false)
+        }
     }
 
     private fun line() = theme.lineWidth(context).toInt().coerceAtLeast(1)
+
+    private companion object {
+        const val TITLE = "クリップボード"
+    }
 
     private fun divider() = View(context).apply { setBackgroundColor(theme.divider) }
 
@@ -118,12 +198,28 @@ class ClipboardPanel(
             val s = items[position]
             val row = holder.itemView as LinearLayout
             // 改行は見た目だけ空白にして、1〜2行に収める（打ち込むのは元の文字）
-            (row.getChildAt(0) as TextView).text = s.replace('\n', ' ')
-            row.setOnClickListener { onPick(s) }
+            val shown = s.replace('\n', ' ')
+            val text = row.getChildAt(0) as TextView
+            val on = selecting && s in selected
+            // 選んでいる行は先頭に ✓ を付けて、地を少し濃くする
+            text.text = if (selecting) (if (on) "✓  " else "○  ") + shown else shown
+            row.setBackgroundColor(if (on) KeyboardTheme.mix(theme.background, theme.text, 0.10f) else 0)
+            if (!on) row.background = theme.ripple()
+            row.setOnClickListener {
+                if (selecting) {
+                    if (!selected.add(s)) selected.remove(s)
+                    notifyItemChanged(holder.bindingAdapterPosition)
+                    updateHeader()
+                } else {
+                    onPick(s)
+                }
+            }
             row.setOnLongClickListener {
-                onRemove(s)
-                Toast.makeText(context, "履歴から消しました", Toast.LENGTH_SHORT).show()
-                open()
+                if (selecting) return@setOnLongClickListener false
+                confirm("「${shown.take(20)}${if (shown.length > 20) "…" else ""}」を消しますか？") {
+                    onRemove(listOf(s))
+                    reload()
+                }
                 true
             }
         }

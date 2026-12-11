@@ -16,7 +16,7 @@ enum class ToolbarButton(val label: String, val icon: Int) {
     /** 貼り付け。クリップボードの中身を文字として打ち込む（貼り付け禁止の欄でも入る） */
     TYPE_CLIPBOARD("貼り付け", R.drawable.ic_paste),
     /** これまでにコピーしたものの一覧を開き、選んだものを打ち込む */
-    CLIPBOARD_HISTORY("クリップボードの履歴", R.drawable.ic_clipboard_history),
+    CLIPBOARD_HISTORY("クリップボード", R.drawable.ic_clipboard_history),
     SETTINGS("設定", R.drawable.ic_settings),
     /** 全選択して上書き・貼り付けてしまったときに、その前の中身に戻す。もう一度押すとやり直す */
     UNDO("元に戻す", R.drawable.ic_undo),
