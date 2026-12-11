@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>青空文庫コーパスの確認</title>
+<style>
+:root { --bg:#fff; --fg:#1d1d1f; --mut:#6e6e73; --line:#e5e5ea; --cur:#0a64d6; --sel:#e8f0fe;
+  --ok:#e6f4ea; --okb:#1e8e3e; --wrong:#fde8e8; --wrongb:#c5221f; --hold:#fff4e0; --holdb:#b06000; --review:#e8f0fe; --reviewb:#1a5fc8; --pool:#efe8fd; --poolb:#6a3fc1;
+  --diff:#ffd54f; }
+@media (prefers-color-scheme: dark) { :root { --bg:#1c1c1e; --fg:#f2f2f7; --mut:#98989d; --line:#38383a; --sel:#1f3352;
+  --ok:#17301f; --wrong:#3a1716; --hold:#3a2a10; --review:#172a45; --pool:#2a2140; --reviewb:#7aa7f0; --diff:#7a5c00; } }
+* { box-sizing: border-box; }
+body { margin:0; font: 14px/1.5 -apple-system, "Hiragino Sans", sans-serif; background:var(--bg); color:var(--fg); }
+header { position: sticky; top:0; z-index:5; background:var(--bg); border-bottom:1px solid var(--line); padding:8px 12px; }
+.bar { display:flex; flex-wrap:wrap; gap:6px 10px; align-items:center; }
+.bar + .bar { margin-top:6px; }
+select, input, button { font: inherit; color: inherit; }
+button { background:transparent; border:1px solid var(--line); border-radius:6px; padding:2px 9px; cursor:pointer; }
+button:hover { border-color: var(--mut); }
+button.ok { color:var(--okb); } button.wrong { color:var(--wrongb); } button.hold { color:var(--holdb); } button.review { color:var(--reviewb); } button.pool { color:var(--poolb); }
+.acts { display:inline-flex; gap:2px; vertical-align:middle; margin-left:4px; }
+.acts button { font-size:11px; line-height:1.3; padding:0 4px; border-radius:4px; white-space:nowrap; }
+.acts button.on { color:#fff; border-color:transparent; }
+.acts button.ok.on { background:var(--okb); } .acts button.wrong.on { background:var(--wrongb); } .acts button.hold.on { background:var(--holdb); }
+.acts button.review.on { background:var(--reviewb); } .acts button.pool.on { background:var(--poolb); }
+#empty { padding:40px; text-align:center; color:var(--mut); }
+input[type=number] { width:5em; }
+.mut { color:var(--mut); }
+kbd { font: 11px ui-monospace, monospace; border:1px solid var(--line); border-radius:3px; padding:0 3px; color:var(--mut); }
+table { border-collapse: collapse; width:100%; }
+td { border-bottom:1px solid var(--line); padding:5px 6px; vertical-align: top; }
+td.chk { width:1%; white-space:nowrap; } td.n { width:64px; color:var(--mut); font-size:12px; text-align:right; }
+tr.cur td:first-child { box-shadow: inset 3px 0 0 var(--cur); }
+tr.sel { background: var(--sel); }
+tr.s-ok { background: var(--ok); } tr.s-wrong { background: var(--wrong); } tr.s-hold { background: var(--hold); } tr.s-review { background: var(--review); } tr.s-pool { background: var(--pool); }
+tr.sel[class*=" s-"] { outline: 2px solid var(--cur); outline-offset:-2px; }
+.left { color:var(--mut); font-size:12px; }
+.text, .reading { outline:none; border-radius:4px; padding:0 2px; white-space: pre-wrap; word-break: break-all; }
+.text { font-size:15px; }
+.reading { color:var(--fg); }
+.text:focus, .reading:focus { background: var(--bg); box-shadow: 0 0 0 2px var(--cur); }
+.edited::after { content:"（書き換え）"; color:var(--mut); font-size:11px; }
+mark { background: var(--diff); color: inherit; border-radius:2px; }
+.alts { margin-top:2px; display:flex; flex-direction:column; gap:2px; }
+.alt { font-size:13px; cursor:pointer; color:var(--mut); }
+.alt:hover { color: var(--fg); }
+.alt .both { font-size:11px; padding:0 4px; margin-right:4px; border-radius:4px; color:var(--okb); }
+.alt b { font-weight:normal; font-size:11px; border:1px solid var(--line); border-radius:3px; padding:0 3px; margin-right:4px; }
+.note { font-size:12px; color:var(--mut); }
+.badge { font-size:12px; border-radius:4px; padding:1px 6px; display:inline-block; }
+#toast { position:fixed; bottom:16px; left:50%; transform:translateX(-50%); background:#333; color:#fff; padding:6px 14px; border-radius:8px; opacity:0; transition:opacity .2s; pointer-events:none; }
+#toast.on { opacity:.95; }
+#help { display:none; font-size:12px; color:var(--mut); }
+#help.on { display:block; }
+footer { padding:16px; text-align:center; }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <select id="src"></select>
+    <span id="progress" class="mut"></span>
+    <span style="flex:1"></span>
+    <button id="prev">← 前</button>
+    <span><input id="pageNo" type="number" min="1"> / <span id="pages">-</span> ページ</span>
+    <button id="next">次 →</button>
+    <button id="nextUndec">次の未決定ページ</button>
+    <select id="size"><option>100</option><option>250</option><option selected>500</option></select>
+  </div>
+  <div class="bar">
+    <span id="selInfo" class="mut">選択 0</span>
+    <span class="mut">選んだ組を：</span>
+    <button class="ok" id="bOk">問題なし <kbd>o</kbd></button>
+    <button class="wrong" id="bWrong">間違え <kbd>m</kbd></button>
+    <button class="hold" id="bHold">保留 <kbd>h</kbd></button>
+    <button class="review" id="bReview">見直す <kbd>r</kbd></button>
+    <button class="pool" id="bPool">ほかのプール… <kbd>p</kbd></button>
+    <button id="bClear">取り消す <kbd>u</kbd></button>
+    <span class="mut">|</span>
+    <button class="ok" id="bPageOk">このページの未決定を全部「問題なし」 <kbd>O</kbd></button>
+    <span class="mut">|</span>
+    <button id="bAll">全部選ぶ <kbd>a</kbd></button>
+    <button id="bNone">選ぶのをやめる <kbd>Esc</kbd></button>
+    <label class="mut"><input type="checkbox" id="showDec"> 決めた組も表示</label>
+    <span style="flex:1"></span>
+    <button id="bHelp">キー操作 ?</button>
+  </div>
+  <div id="help">
+    <kbd>j</kbd>/<kbd>k</kbd> 下・上へ　<kbd>x</kbd> か <kbd>Space</kbd> 選ぶ　<kbd>J</kbd>/<kbd>K</kbd> 選びながら移る　Shift＋クリックで範囲選択
+    <kbd>o</kbd> 問題なし <kbd>m</kbd> 間違え <kbd>h</kbd> 保留 <kbd>r</kbd> 見直す <kbd>p</kbd> ほかのプール <kbd>u</kbd> 取り消し（選んだ組、なければ今の行）。各行のチェックの横のボタンはその行だけに効く（押してあるボタンをもう一度押すと取り消し）
+    <kbd>O</kbd> ページの未決定を全部問題なし　<kbd>e</kbd>/<kbd>Enter</kbd> 読みを書き換える　<kbd>t</kbd> 本文を書き換える（Enter で保存・Esc で戻す）
+    <kbd>1</kbd>〜<kbd>9</kbd> 候補の読みを採る（候補の「両方OK」は今の読みと候補の読みを2組とも「問題なし」に入れる）　<kbd>[</kbd>/<kbd>]</kbd> 前・次のページ　<kbd>n</kbd> 次の未決定ページ。決めた組は画面から消える（「決めた組も表示」で出る）。
+    読みを書き換えたり候補の読みを採ったりしても、決めたことにはならない（どのプールにも入らず画面に残る）。
+  </div>
+</header>
+<table><tbody id="rows"></tbody></table>
+<div id="empty" hidden>このページの組は全部決めました。<button id="emptyNext">次の未決定ページへ <kbd>n</kbd></button></div>
+<footer><button id="prev2">← 前のページ</button> <button id="next2">次のページ →</button></footer>
+<div id="toast"></div>
+<script>
+const $ = s => document.querySelector(s);
+const ALT_NAMES = { llm_reading: "DeepSeek", flag_reading: "申告の段", haiku_reading: "Haiku", sonnet_reading: "Sonnet" };
+const POOLS = [["ok", "問題なし"], ["wrong", "間違え"], ["hold", "保留"], ["review", "見直す"]];
+const POOL_CLASS = s => POOLS.some(p => p[0] === s) ? s : "pool";
+const POOL_NAME = s => (POOLS.find(p => p[0] === s) || [s, s === "edited" ? "書き換えただけ（未決定）" : s])[1];
+let st = { src: null, page: 0, size: 500, total: 0, pages: 1, rows: [], cur: 0, sel: new Set(), anchor: null };
+let sources = [];
+
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("on"), 1600); }
+async function api(path, body) {
+  const r = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
+  const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); return j;
+}
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+// a の字のうち b に無いもの（差分）を true にした配列
+function diffMask(a, b) {
+  const A = [...a], B = [...b], n = A.length, m = B.length, mask = new Array(n).fill(true);
+  let p = 0; while (p < n && p < m && A[p] === B[p]) { mask[p] = false; p++; }
+  let s = 0; while (s < n - p && s < m - p && A[n - 1 - s] === B[m - 1 - s]) { mask[n - 1 - s] = false; s++; }
+  const a2 = A.slice(p, n - s), b2 = B.slice(p, m - s);
+  if (a2.length * b2.length > 40000) return mask;
+  const W = b2.length + 1, L = new Uint16Array((a2.length + 1) * W);
+  for (let i = a2.length - 1; i >= 0; i--) for (let j = b2.length - 1; j >= 0; j--)
+    L[i * W + j] = a2[i] === b2[j] ? L[(i + 1) * W + j + 1] + 1 : Math.max(L[(i + 1) * W + j], L[i * W + j + 1]);
+  let i = 0, j = 0;
+  while (i < a2.length && j < b2.length) {
+    if (a2[i] === b2[j]) { mask[p + i] = false; i++; j++; }
+    else if (L[(i + 1) * W + j] >= L[i * W + j + 1]) i++; else j++;
+  }
+  return mask;
+}
+function marked(a, b) {
+  if (b == null || a === b) return esc(a);
+  const A = [...a], mask = diffMask(a, b); let out = "", on = false;
+  A.forEach((c, i) => { if (mask[i] !== on) { out += mask[i] ? "<mark>" : "</mark>"; on = mask[i]; } out += esc(c); });
+  return out + (on ? "</mark>" : "");
+}
+
+// "edited"：読み・本文を書き換えただけで、まだどのプールにも決めていない組
+const decided = r => !!r.decision && r.decision.status !== "edited";
+const curText = r => r.decision ? r.decision.text : r.text;
+const curReading = r => r.decision ? r.decision.reading : r.reading;
+function alts(r) {
+  const out = [];
+  for (const k of Object.keys(r)) if (k.endsWith("_reading") && typeof r[k] === "string") out.push({ name: ALT_NAMES[k] || k.replace(/_reading$/, ""), reading: r[k] });
+  if (curReading(r) !== r.reading) out.push({ name: "元の読み", reading: r.reading });
+  const seen = new Set([curReading(r)]); return out.filter(a => !seen.has(a.reading) && seen.add(a.reading));
+}
+function notes(r) {
+  const n = [];
+  if (r.unsure && r.unsure.length) n.push("迷った語：" + r.unsure.map(u => `${u.word}（${(u.alts || []).join("・")}）`).join("、"));
+  if (r.votes) { const bad = Object.keys(r.votes).filter(k => !r.votes[k]); if (bad.length) n.push("食い違った解析器：" + bad.join("・")); }
+  if (r.flags && r.flags.length) n.push("しるし：" + r.flags.join("・"));
+  if (r.kanji_raw) for (const [k, v] of Object.entries(r.kanji_raw)) n.push(`${ALT_NAMES[k] || k} の読みに残っていた漢字は元の読みのかなで埋めた（元：${v}）`);
+  if (r.decision && r.decision.text !== r.text) n.push("元の本文：" + r.text);
+  if (r.src && st.src.startsWith("pool:")) n.push("決めた一覧：" + r.src);
+  return n;
+}
+
+function rowHTML(r, i) {
+  const al = alts(r), cr = curReading(r), first = al[0] ? al[0].reading : null;
+  const d = r.decision, cls = decided(r) ? " s-" + POOL_CLASS(d.status) : "";
+  return `<tr data-i="${i}" class="${cls}${st.sel.has(i) ? " sel" : ""}${i === st.cur ? " cur" : ""}">
+    <td class="chk"><input type="checkbox" ${st.sel.has(i) ? "checked" : ""}><span class="acts">${POOLS.map(([k, n]) => `<button class="${k}${d && d.status === k ? " on" : ""}" data-act="${k}">${k === "ok" ? "OK" : n}</button>`).join("")}${decided(r) && POOL_CLASS(d.status) === "pool" ? `<button class="pool on" data-act="${esc(d.status)}">${esc(d.status)}</button>` : `<button class="pool" data-act="?">ほか</button>`}</span></td>
+    <td class="n">${r.n + 1}<br><span title="${esc(r.id)}">${esc(r.id.split(":")[0])}</span></td>
+    <td>${r.left ? `<div class="left">…${esc(r.left.slice(-24))}</div>` : ""}
+      <div class="text" data-f="text" spellcheck="false">${esc(curText(r))}</div>
+      <div class="reading${d && d.reading !== r.reading ? " edited" : ""}" data-f="reading" spellcheck="false">${marked(cr, first)}</div>
+      ${al.length ? `<div class="alts">${al.map((a, k) => `<div class="alt" data-k="${k}" title="クリックかキー ${k + 1} でこの読みにする"><button class="both" data-both="${k}" title="上の読みとこの読みを、両方とも正しい読みとして「問題なし」に入れる（2組になる）">両方OK</button><b>${k + 1} ${esc(a.name)}</b>${marked(a.reading, cr)}</div>`).join("")}</div>` : ""}
+      ${notes(r).map(t => `<div class="note">${esc(t)}</div>`).join("")}</td></tr>`;
+}
+// 画面に出さない組：ふつうの一覧では決めた組（「決めた組も表示」のとき以外）、プールの一覧ではそのプールから出た組
+function hidden(r) {
+  if (st.src.startsWith("pool:")) return !r.decision || r.decision.status !== st.src.slice(5);
+  return decided(r) && !$("#showDec").checked;
+}
+function render() {
+  $("#rows").innerHTML = st.rows.map((r, i) => hidden(r) ? "" : rowHTML(r, i)).join("");
+  const v = visibleIdx(); setCur(v.includes(st.cur) ? st.cur : (v[0] ?? 0), false);
+  info();
+}
+function rerow(i) {
+  const tr = document.querySelector(`tr[data-i="${i}"]`); if (!tr) return;
+  const t = document.createElement("tbody"); t.innerHTML = rowHTML(st.rows[i], i); tr.replaceWith(t.firstElementChild);
+}
+function info() {
+  const dec = st.rows.filter(decided).length;
+  $("#empty").hidden = st.rows.length === 0 || visibleIdx().length > 0;
+  $("#selInfo").textContent = `選択 ${st.sel.size}　このページ 決めた ${dec} / ${st.rows.length}`;
+  $("#pageNo").value = st.page + 1; $("#pages").textContent = st.pages;
+  const s = sources.find(x => x.name === st.src);
+  if (s) { const n = Object.entries(s.decided).reduce((a, [k, v]) => k === "edited" ? a : a + v, 0);
+    $("#progress").textContent = `${s.count == null ? "数えています…" : s.count.toLocaleString() + "組"}${n ? `　決めた ${n.toLocaleString()}（${Object.entries(s.decided).map(([k, v]) => POOL_NAME(k) + " " + v.toLocaleString()).join("・")}）` : ""}`; }
+}
+
+async function loadSources(keep) {
+  sources = await api("/api/sources");
+  const sel = $("#src"), groups = {};
+  sources.forEach(s => (groups[s.group] ||= []).push(s));
+  sel.innerHTML = Object.entries(groups).map(([g, ss]) => `<optgroup label="${esc(g)}">${ss.map(s =>
+    `<option value="${esc(s.name)}">${esc(s.label)}${s.count != null ? "（" + s.count.toLocaleString() + "）" : ""}</option>`).join("")}</optgroup>`).join("");
+  if (keep && sources.some(s => s.name === keep)) sel.value = keep;
+  if (sources.some(s => s.count == null)) setTimeout(() => loadSources(st.src), 3000);
+  info();
+}
+async function loadPage(page) {
+  const saved = JSON.parse(localStorage.getItem("aozora-review") || "{}");
+  if (page == null) page = (saved[st.src] || 0);
+  const j = await api(`/api/page?src=${encodeURIComponent(st.src)}&page=${Math.max(0, page)}&size=${st.size}`);
+  Object.assign(st, { page: j.page, total: j.total, pages: j.pages, rows: j.rows, cur: 0, sel: new Set(), anchor: null });
+  saved[st.src] = st.page; localStorage.setItem("aozora-review", JSON.stringify(saved));
+  location.hash = `${encodeURIComponent(st.src)}/${st.page + 1}`;
+  render(); window.scrollTo(0, 0);
+}
+
+function targets() { return st.sel.size ? [...st.sel].sort((a, b) => a - b) : (st.rows[st.cur] ? [st.cur] : []); }
+async function decide(idx, status, edits) {
+  if (!idx.length) return;
+  const items = idx.map(i => { const r = st.rows[i], e = (edits && edits[i]) || {};
+    return { id: r.id, src: r.src && st.src.startsWith("pool:") ? r.src : st.src, status,
+      text: e.text ?? curText(r), reading: e.reading ?? curReading(r), orig_text: r.text, orig_reading: r.reading }; });
+  await api("/api/decide", { items });
+  idx.forEach((i, k) => { const r = st.rows[i];
+    r.decision = status === "clear" ? undefined : { status, text: items[k].text, reading: items[k].reading }; });
+  // 今の行が消えるなら、消えない次の行へ
+  const vis = visibleIdx(), gone = i => idx.includes(i) && hidden(st.rows[i]); let next = st.cur;
+  if (gone(st.cur)) { const k = vis.indexOf(st.cur);
+    next = vis.slice(k + 1).find(i => !gone(i)) ?? vis.slice(0, k).reverse().find(i => !gone(i)) ?? st.cur; }
+  idx.forEach(i => { if (hidden(st.rows[i])) document.querySelector(`tr[data-i="${i}"]`)?.remove(); else rerow(i); });
+  st.sel.clear(); document.querySelectorAll("tr.sel").forEach(tr => { tr.classList.remove("sel"); tr.querySelector("input").checked = false; });
+  setCur(next); info(); toast(status === "edited" ? "書き換えを保存しました（未決定のまま）" : `${idx.length}組 → ${status === "clear" ? "取り消し" : POOL_NAME(status)}`);
+  loadSources(st.src);
+}
+async function decideTo(status, idx) {
+  idx = idx || targets(); if (!idx.length) return;
+  if (status === "?") { status = prompt("送るプールの名前（例：ruby, ninmei）"); if (!status || !status.trim()) return; status = status.trim(); }
+  const single = idx.length === 1 && idx[0] === st.cur;
+  await decide(idx, status);
+  if (single && !hidden(st.rows[idx[0]])) move(1);  // 消えないときは次の行へ（消えたときは次の行がもう今の行）
+}
+// 行の右のボタン：その行だけ。押してあるプールをもう一度押すと取り消し
+function rowAct(i, act) {
+  const d = st.rows[i].decision; setCur(i, false);
+  decideTo(d && d.status === act ? "clear" : act, [i]);
+}
+async function pageOk() {
+  const idx = st.rows.map((r, i) => decided(r) ? -1 : i).filter(i => i >= 0);
+  if (!idx.length) return toast("未決定の組はありません");
+  if (!confirm(`このページの未決定 ${idx.length}組を「問題なし」にします`)) return;
+  await decide(idx, "ok");
+}
+async function saveEdit(i, field, value) {
+  const r = st.rows[i]; value = value.replace(/\n/g, "");
+  if (value === (field === "text" ? curText(r) : curReading(r))) { rerow(i); return; }
+  await decide([i], r.decision ? r.decision.status : "edited", { [i]: { [field]: value } });
+}
+
+function setCur(i, scroll = true) {
+  i = Math.max(0, Math.min(st.rows.length - 1, i));
+  document.querySelector("tr.cur")?.classList.remove("cur");
+  st.cur = i; const tr = document.querySelector(`tr[data-i="${i}"]`);
+  if (tr) { tr.classList.add("cur"); if (scroll) tr.scrollIntoView({ block: "nearest" }); }
+}
+function visibleIdx() { return [...document.querySelectorAll("#rows tr")].map(tr => +tr.dataset.i); }
+function move(d) { const v = visibleIdx(); if (!v.length) return; let k = v.indexOf(st.cur); k = k < 0 ? 0 : Math.max(0, Math.min(v.length - 1, k + d)); setCur(v[k]); }
+function toggle(i, on) {
+  on = on ?? !st.sel.has(i); on ? st.sel.add(i) : st.sel.delete(i);
+  const tr = document.querySelector(`tr[data-i="${i}"]`);
+  if (tr) { tr.classList.toggle("sel", on); tr.querySelector("input").checked = on; }
+  info();
+}
+function editField(i, f) {
+  const tr = document.querySelector(`tr[data-i="${i}"]`); if (!tr) return;
+  const el = tr.querySelector(`[data-f="${f}"]`); const r = st.rows[i];
+  el.textContent = f === "text" ? curText(r) : curReading(r);
+  el.contentEditable = "plaintext-only"; el.focus();
+  const rg = document.createRange(); rg.selectNodeContents(el); rg.collapse(false); const s = getSelection(); s.removeAllRanges(); s.addRange(rg);
+}
+function pickAlt(i, k) { const a = alts(st.rows[i])[k]; if (a) saveEdit(i, "reading", a.reading); }
+// 両方OK：今の読みと候補の読みを、どちらも正しい読みとして「問題なし」に入れる。
+// 候補の読みは「元のid+読み」の別の組として残り、export.py が同じ文の2つ目の読みとして書き出す
+async function bothOk(i, k) {
+  const r = st.rows[i], a = alts(r)[k]; if (!a) return;
+  const src = r.src && st.src.startsWith("pool:") ? r.src : st.src;
+  await api("/api/decide", { items: [{ id: r.id + "+" + a.reading, src, status: "ok", text: curText(r), reading: a.reading,
+    orig_text: r.text, orig_reading: a.reading }] });
+  await decide([i], "ok");
+  toast("2組 → 問題なし（今の読みと「" + a.name + "」の読み）");
+}
+
+$("#rows").addEventListener("click", e => {
+  const tr = e.target.closest("tr"); if (!tr) return; const i = +tr.dataset.i;
+  const act = e.target.closest("button[data-act]"); if (act) { rowAct(i, act.dataset.act); return; }
+  if (e.target.matches("input[type=checkbox]")) {
+    if (e.shiftKey && st.anchor != null) { const v = visibleIdx(), a = v.indexOf(st.anchor), b = v.indexOf(i);
+      v.slice(Math.min(a, b), Math.max(a, b) + 1).forEach(j => toggle(j, true)); }
+    else toggle(i, e.target.checked);
+    st.anchor = i; setCur(i, false); return;
+  }
+  const both = e.target.closest("button[data-both]"); if (both) { setCur(i, false); bothOk(i, +both.dataset.both); return; }
+  const alt = e.target.closest(".alt"); if (alt) { pickAlt(i, +alt.dataset.k); return; }
+  if (e.target.closest("[data-f]")) { if (!e.target.closest("[data-f]").isContentEditable) editField(i, e.target.closest("[data-f]").dataset.f); setCur(i, false); return; }
+  if (e.shiftKey && st.anchor != null) { const v = visibleIdx(), a = v.indexOf(st.anchor), b = v.indexOf(i);
+    v.slice(Math.min(a, b), Math.max(a, b) + 1).forEach(j => toggle(j, true)); }
+  setCur(i, false);
+});
+$("#rows").addEventListener("keydown", e => {
+  const el = e.target.closest("[data-f]"); if (!el) return;
+  if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); el.blur(); }
+  if (e.key === "Escape") { el.dataset.cancel = "1"; el.blur(); }
+  e.stopPropagation();
+});
+$("#rows").addEventListener("focusout", e => {
+  const el = e.target.closest("[data-f]"); if (!el || !el.isContentEditable) return;
+  const i = +el.closest("tr").dataset.i; el.contentEditable = "false";
+  if (el.dataset.cancel) { delete el.dataset.cancel; rerow(i); return; }
+  saveEdit(i, el.dataset.f, el.textContent).catch(err => { toast("保存できませんでした：" + err.message); rerow(i); });
+});
+
+document.addEventListener("keydown", e => {
+  if (e.target.matches("input, select, [contenteditable=true], [contenteditable=plaintext-only]") || e.metaKey || e.ctrlKey || e.altKey) return;
+  const k = e.key, run = f => { e.preventDefault(); f(); };
+  if (k === "j" || k === "ArrowDown") run(() => move(1));
+  else if (k === "k" || k === "ArrowUp") run(() => move(-1));
+  else if (k === "J") run(() => { toggle(st.cur, true); move(1); toggle(st.cur, true); });
+  else if (k === "K") run(() => { toggle(st.cur, true); move(-1); toggle(st.cur, true); });
+  else if (k === "x" || k === " ") run(() => { toggle(st.cur); st.anchor = st.cur; });
+  else if (k === "o") run(() => decideTo("ok"));
+  else if (k === "m") run(() => decideTo("wrong"));
+  else if (k === "h") run(() => decideTo("hold"));
+  else if (k === "r") run(() => decideTo("review"));
+  else if (k === "p") run(() => decideTo("?"));
+  else if (k === "u") run(() => decideTo("clear"));
+  else if (k === "O") run(pageOk);
+  else if (k === "a") run(() => visibleIdx().forEach(i => toggle(i, true)));
+  else if (k === "Escape") run(() => [...st.sel].forEach(i => toggle(i, false)));
+  else if (k === "e" || k === "Enter") run(() => editField(st.cur, "reading"));
+  else if (k === "t") run(() => editField(st.cur, "text"));
+  else if (/^[1-9]$/.test(k)) run(() => pickAlt(st.cur, +k - 1));
+  else if (k === "]") run(() => go(st.page + 1));
+  else if (k === "[") run(() => go(st.page - 1));
+  else if (k === "n") run(nextUndec);
+  else if (k === "?") run(() => $("#help").classList.toggle("on"));
+});
+
+function go(p) { if (p >= 0 && p < st.pages) loadPage(p); }
+async function nextUndec() {
+  const from = st.rows.some(r => !decided(r)) ? st.page + 1 : st.page;
+  const j = await api(`/api/next?src=${encodeURIComponent(st.src)}&from=${from}&size=${st.size}`);
+  if (j.page == null) toast("この先に未決定のページはありません"); else loadPage(j.page);
+}
+$("#src").onchange = () => { st.src = $("#src").value; loadPage(); };
+$("#size").onchange = () => { st.size = +$("#size").value; loadPage(0); };
+$("#prev").onclick = $("#prev2").onclick = () => go(st.page - 1);
+$("#next").onclick = $("#next2").onclick = () => go(st.page + 1);
+$("#pageNo").onchange = () => go(+$("#pageNo").value - 1);
+$("#nextUndec").onclick = nextUndec;
+$("#bOk").onclick = () => decideTo("ok"); $("#bWrong").onclick = () => decideTo("wrong");
+$("#bHold").onclick = () => decideTo("hold"); $("#bReview").onclick = () => decideTo("review");
+$("#emptyNext").onclick = nextUndec;
+$("#bPool").onclick = () => decideTo("?"); $("#bClear").onclick = () => decideTo("clear"); $("#bPageOk").onclick = pageOk;
+$("#bAll").onclick = () => visibleIdx().forEach(i => toggle(i, true));
+$("#bNone").onclick = () => [...st.sel].forEach(i => toggle(i, false));
+$("#showDec").onchange = render;
+$("#bHelp").onclick = () => $("#help").classList.toggle("on");
+
+(async () => {
+  const [hs, hp] = decodeURIComponent(location.hash.slice(1)).split("/");
+  await loadSources();
+  st.src = sources.some(s => s.name === hs) ? hs : (sources.find(s => s.name === "aozora-A") || sources[0]).name;
+  $("#src").value = st.src;
+  await loadPage(hp ? +hp - 1 : null);
+})().catch(e => toast("読み込めませんでした：" + e.message));
+</script>
+</body>
+</html>
