@@ -198,13 +198,16 @@ class Prefs(context: Context) {
             sp.getString(TOOLBAR_BUTTONS_ORDER, null)?.let { saved ->
                 val list = saved.split(',').mapNotNull { n -> ToolbarButton.entries.firstOrNull { it.name == n } }
                 // 「元に戻す」は後から足した既定のボタン。並びを保存していても、一度だけ右端に足す
-                if (!sp.getBoolean(TOOLBAR_UNDO_ADDED, false)) {
-                    val added = if (ToolbarButton.UNDO in list) list else list + ToolbarButton.UNDO
-                    sp.edit().putString(TOOLBAR_BUTTONS_ORDER, added.joinToString(",") { it.name })
-                        .putBoolean(TOOLBAR_UNDO_ADDED, true).apply()
-                    return added
+                var fixed = list
+                if (!sp.getBoolean(TOOLBAR_UNDO_ADDED, false) && ToolbarButton.UNDO !in fixed) fixed = fixed + ToolbarButton.UNDO
+                // 「切り取り」は既定から外した。前の既定で入っていたものを、一度だけ外す
+                if (!sp.getBoolean(TOOLBAR_CUT_REMOVED, false)) fixed = fixed - ToolbarButton.CUT
+                if (!sp.getBoolean(TOOLBAR_UNDO_ADDED, false) || !sp.getBoolean(TOOLBAR_CUT_REMOVED, false)) {
+                    sp.edit().putString(TOOLBAR_BUTTONS_ORDER, fixed.joinToString(",") { it.name })
+                        .putBoolean(TOOLBAR_UNDO_ADDED, true)
+                        .putBoolean(TOOLBAR_CUT_REMOVED, true).apply()
                 }
-                return list
+                return fixed
             }
             val set = sp.getStringSet(TOOLBAR_BUTTONS, null) ?: return ToolbarButton.DEFAULT
             // 前の初期値のまま保存されていれば、新しい初期値を使う
@@ -228,11 +231,11 @@ class Prefs(context: Context) {
         set(v) = sp.edit().putInt(FLICK_MIN_DURATION, v).apply()
 
     /**
-     * 記号のある向きに指を動かしたとき、フリックではなく別のキーへの打ち直しに切り替わる距離（dp）。
-     * 決めていなければ、フリックと判定する距離の2.5倍（設定できるようにする前の動きと同じ）
+     * 記号の範囲外許容距離（dp）。記号のある向きに指を動かしても、これ以上動かしたらフリックではなく別のキーへの打ち直しにする。
+     * 決めていなければ [DEFAULT_RETARGET_DISTANCE_DP]
      */
     var retargetDistanceDp: Int
-        get() = sp.getInt(RETARGET_DISTANCE, 0).takeIf { it > 0 } ?: defaultRetargetDistanceDp(flickThresholdDp)
+        get() = sp.getInt(RETARGET_DISTANCE, 0).takeIf { it > 0 } ?: DEFAULT_RETARGET_DISTANCE_DP
         set(v) = sp.edit().putInt(RETARGET_DISTANCE, v).apply()
 
     /** フリックの割り当て（[FlickMap] の書式） */
@@ -577,14 +580,10 @@ class Prefs(context: Context) {
          * 次の打鍵までに終わり（中央値 55ms）、21〜40文字では 36%（156ms）だった
          */
         const val DEFAULT_LIVE_AUTO_COMMIT_CHARS = 20
-        /** 打ち直しに移る距離を決めていないときの、フリックの距離に対する倍率 */
-        private const val DEFAULT_RETARGET_RATIO = 2.5f
+        /** 記号の範囲外許容距離の初期値（dp） */
+        const val DEFAULT_RETARGET_DISTANCE_DP = 70
         const val MIN_RETARGET_DISTANCE_DP = 20
         const val MAX_RETARGET_DISTANCE_DP = 160
-
-        /** 打ち直しに移る距離の初期値（dp）。フリックの距離の2.5倍 */
-        fun defaultRetargetDistanceDp(flickThresholdDp: Int): Int =
-            Math.round(flickThresholdDp * DEFAULT_RETARGET_RATIO).coerceIn(MIN_RETARGET_DISTANCE_DP, MAX_RETARGET_DISTANCE_DP)
         private val OLD_TOOLBAR_DEFAULT = setOf("CURSOR_LEFT", "CURSOR_RIGHT", "TYPE_CLIPBOARD", "SETTINGS", "HIDE")
         private val OLD_TOOLBAR_DEFAULTS = setOf(
             OLD_TOOLBAR_DEFAULT,
@@ -666,6 +665,7 @@ class Prefs(context: Context) {
         const val TOOLBAR_BUTTONS = "toolbar_buttons"
         const val TOOLBAR_BUTTONS_ORDER = "toolbar_buttons_order"
         const val TOOLBAR_UNDO_ADDED = "toolbar_undo_added"
+        const val TOOLBAR_CUT_REMOVED = "toolbar_cut_removed"
         const val FLICK_THRESHOLD = "flick_threshold_dp"
         const val FLICK_MIN_DURATION = "flick_min_duration_ms"
         const val FLICK_MAP = "flick_map"

@@ -143,12 +143,12 @@
                 app:showSeekBarValue="true" />
             <SeekBarPreference
                 app:key="retarget_distance_dp"
-                app:title="打ち直しに移る距離（dp）"
-                app:summary="記号のある向きでも、これ以上指を動かすと、指の下のキーへの打ち直しになる。初期値はフリックの距離の2.5倍"
+                app:title="記号の範囲外許容距離"
+                app:summary="記号のある向きでも、これ以上指を動かすと、指の下のキーへの打ち直しになる"
                 app:min="20"
                 android:max="160"
-                app:defaultValue="60"
-                app:seekBarIncrement="4"
+                app:defaultValue="70"
+                app:seekBarIncrement="2"
                 app:showSeekBarValue="true" />
             <Preference
                 app:key="flick_map"

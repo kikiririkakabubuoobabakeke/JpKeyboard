@@ -441,7 +441,8 @@ internal object SettingsUi {
             setColor(Color.WHITE)
             if (cornerDp > 0f) cornerRadius = dp(ctx, cornerDp).toFloat()
         }
-        return RippleDrawable(ColorStateList.valueOf(colorOutlineVariant(ctx)), null, mask)
+        // 押したときに項目を暗くしない
+        return RippleDrawable(ColorStateList.valueOf(Color.TRANSPARENT), null, mask)
     }
 
     /** page の右下に「＋」ボタンを重ねる（一覧に足す操作）。56dp の四角を地の色で塗り、細い線で囲む */

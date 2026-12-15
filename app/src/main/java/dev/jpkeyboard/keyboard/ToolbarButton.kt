@@ -23,6 +23,6 @@ enum class ToolbarButton(val label: String, val icon: Int) {
     ;
 
     companion object {
-        val DEFAULT = listOf(SELECT_ALL, CUT, COPY, TYPE_CLIPBOARD, CLIPBOARD_HISTORY, UNDO)
+        val DEFAULT = listOf(SELECT_ALL, COPY, TYPE_CLIPBOARD, CLIPBOARD_HISTORY, UNDO)
     }
 }

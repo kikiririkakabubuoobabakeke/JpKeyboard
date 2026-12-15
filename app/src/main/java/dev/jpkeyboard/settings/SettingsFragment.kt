@@ -439,11 +439,11 @@ class SettingsFragment : Fragment() {
                 addView(
                     SettingsUi.sliderRow(
                         ctx,
-                        title = "打ち直しに移る距離",
+                        title = "記号の範囲外許容距離",
                         value = prefs.retargetDistanceDp,
                         min = Prefs.MIN_RETARGET_DISTANCE_DP,
                         max = Prefs.MAX_RETARGET_DISTANCE_DP,
-                        step = 4,
+                        step = 2,
                         unit = " dp",
                     ) {
                         prefs.retargetDistanceDp = it
