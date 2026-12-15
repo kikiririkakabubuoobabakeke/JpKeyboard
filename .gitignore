@@ -19,5 +19,10 @@ core/build-pc/
 app/release/
 
 
+# Windows 版のビルド
+build64/
+build32/
+dist/
+
 # 学習データ（青空文庫など。リポジトリに入れない）
 data/
