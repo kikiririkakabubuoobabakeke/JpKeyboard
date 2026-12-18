@@ -169,6 +169,7 @@ class ToolbarFragment : Fragment() {
                 addView(handles.root)
                 layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             }
+            AppFonts.apply(box)
             return Holder(box, handles, sw)
         }
 

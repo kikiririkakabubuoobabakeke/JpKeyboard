@@ -170,9 +170,11 @@ class ExcludedAppsFragment : Fragment() {
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
             val ctx = parent.context
             if (viewType == 0) {
-                return object : RecyclerView.ViewHolder(SettingsUi.sectionHeader(ctx, "").apply {
+                val header = SettingsUi.sectionHeader(ctx, "").apply {
                     layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                }) {}
+                }
+                AppFonts.apply(header)
+                return object : RecyclerView.ViewHolder(header) {}
             }
             val icon = ImageView(ctx).apply {
                 val s = SettingsUi.dp(ctx, 38f)
@@ -215,6 +217,7 @@ class ExcludedAppsFragment : Fragment() {
                 addView(row)
                 layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             }
+            AppFonts.apply(box)
             return RowHolder(box, icon, title, sw, line)
         }
 

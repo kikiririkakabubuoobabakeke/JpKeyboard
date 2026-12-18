@@ -11,18 +11,22 @@ import android.view.Gravity
 import android.view.View
 import android.widget.PopupWindow
 
+import kotlin.math.ceil
+
 /**
  * 押しているキーの上に浮き出る吹き出し。真ん中に入る文字、上下左右にフリックで入る記号を出し、
  * フリック中は選んでいる方向を強調して、真ん中をその記号に変える。
  *
  * キーボードの上端より上（候補バーやアプリの画面）にもはみ出せるよう、PopupWindow で出す。
- * 打鍵ごとの WMS ウィンドウ生成・破棄 IPC を避けるため、一度表示した PopupWindow は
- * [hide] では [View.INVISIBLE] にして保持し、ウィンドウ終了（[detach]）時のみ dismiss する。
+ * ウィンドウ自体をキーごとに動かすと WMS の移動アニメーションやフレームずれで吹き出しが流れて
+ * 見えるため、キーボード全体＋上側のはみ出し分を覆う透明なオーバーレイ PopupWindow を固定位置に
+ * 1 つだけ出し、吹き出しはその内部の Canvas 座標で直接描画する。これにより打鍵ごとの WMS IPC
+ * と移動アニメーションをなくし、押した瞬間にそのキーの上へ即座に表示する。
  */
 @SuppressLint("ViewConstructor")
 internal class KeyPreview(private val anchor: View) {
 
-    private val content = BalloonView(anchor.context).apply {
+    private val content = BalloonOverlayView(anchor.context).apply {
         visibility = View.INVISIBLE
     }
     private val popup = PopupWindow(content).apply {
@@ -36,10 +40,10 @@ internal class KeyPreview(private val anchor: View) {
     }
     private val loc = IntArray(2)
     private var shownWindowToken: IBinder? = null
-    private var lastX = Int.MIN_VALUE
-    private var lastY = Int.MIN_VALUE
-    private var lastW = -1
-    private var lastH = -1
+    private var overlayX = Int.MIN_VALUE
+    private var overlayY = Int.MIN_VALUE
+    private var overlayW = -1
+    private var overlayH = -1
 
     init {
         anchor.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
@@ -54,69 +58,87 @@ internal class KeyPreview(private val anchor: View) {
     fun show(keyRect: RectF, rowHeight: Int, main: String, flicks: Map<FlickDirection, String>, selected: FlickDirection?) {
         val token = anchor.windowToken ?: return
         if (!anchor.isAttachedToWindow) return
+        val anchorW = anchor.width
+        val anchorH = anchor.height
+        if (anchorW <= 0 || anchorH <= 0 || rowHeight <= 0) return
 
-        val d = anchor.resources.displayMetrics.density
+        val dm = anchor.resources.displayMetrics
+        val d = dm.density
         // 横（左右）に記号があるときだけ幅を、縦（上下）に記号があるときだけ高さを広げる
         val side = FlickDirection.LEFT in flicks || FlickDirection.RIGHT in flicks
         val vertical = FlickDirection.UP in flicks || FlickDirection.DOWN in flicks
         val w = if (side) maxOf(keyRect.width() * 1.8f, 72 * d).toInt()
         else maxOf(keyRect.width() * 1.1f, 44 * d).toInt()
         val h = (rowHeight * if (vertical) 2.1f else 1.5f).toInt()
-        content.set(main, flicks, selected, rowHeight)
 
         anchor.getLocationInWindow(loc)
         val x = (loc[0] + keyRect.centerX() - w / 2f).toInt()
         // 吹き出しの下端がキーの上側 1/4 あたりに重なる位置に出す
         val y = (loc[1] + keyRect.top + keyRect.height() * 0.25f - h).toInt()
 
-        // アンカーのウィンドウトークンが変わった場合のみ破棄して出し直す
-        if (popup.isShowing && shownWindowToken !== token) {
-            popup.dismiss()
-            shownWindowToken = null
-        }
+        // オーバーレイの固定範囲：キーボード全体＋上側の最大吹き出し高さ＋左右の余白（画面幅内に収める）
+        val sidePad = maxOf((48 * d).toInt(), anchorW / 8)
+        val topPad = ceil(rowHeight * 2.2f).toInt()
+        val nextX = (loc[0] - sidePad).coerceAtLeast(0)
+        val nextRight = (loc[0] + anchorW + sidePad).coerceAtMost(dm.widthPixels)
+        val nextW = (nextRight - nextX).coerceAtLeast(anchorW)
+        val nextY = loc[1] - topPad
+        val nextH = anchorH + topPad
 
+        val bx = (x - nextX).toFloat()
+        val by = (y - nextY).toFloat()
+
+        // ウィンドウトークンやキーボード全体の位置・大きさが変わったときだけ出し直す（popup.update による移動はしない）
+        val needsRecreate = !popup.isShowing ||
+            shownWindowToken !== token ||
+            nextX != overlayX ||
+            nextY != overlayY ||
+            nextW != overlayW ||
+            nextH != overlayH
+
+        content.showBalloon(bx, by, w.toFloat(), h.toFloat(), main, flicks, selected, rowHeight)
         if (content.visibility != View.VISIBLE) content.visibility = View.VISIBLE
 
-        if (popup.isShowing) {
-            if (x != lastX || y != lastY || w != lastW || h != lastH) {
-                popup.update(x, y, w, h)
-                lastX = x
-                lastY = y
-                lastW = w
-                lastH = h
-            }
-        } else {
-            popup.width = w
-            popup.height = h
-            popup.showAtLocation(anchor, Gravity.NO_GRAVITY, x, y)
+        if (needsRecreate) {
+            if (popup.isShowing) popup.dismiss()
+            popup.width = nextW
+            popup.height = nextH
+            popup.showAtLocation(anchor, Gravity.NO_GRAVITY, nextX, nextY)
             shownWindowToken = token
-            lastX = x
-            lastY = y
-            lastW = w
-            lastH = h
+            overlayX = nextX
+            overlayY = nextY
+            overlayW = nextW
+            overlayH = nextH
         }
     }
 
-    /** 吹き出しを隠す。PopupWindow 自体は閉じず不可視にして再利用する */
+    /** 吹き出しを即座に隠す。オーバーレイ PopupWindow 自体は保持して次の打鍵で再利用する */
     fun hide() {
+        content.clear()
         if (content.visibility != View.INVISIBLE) {
             content.visibility = View.INVISIBLE
         }
     }
 
-    /** ビューがウィンドウから切り離されるときに PopupWindow を完全に閉じる */
+    /** ビューがウィンドウから切り離される・非表示になるときに PopupWindow を完全に閉じる */
     fun detach() {
+        content.clear()
         content.visibility = View.INVISIBLE
         if (popup.isShowing) popup.dismiss()
         shownWindowToken = null
-        lastX = Int.MIN_VALUE
-        lastY = Int.MIN_VALUE
-        lastW = -1
-        lastH = -1
+        overlayX = Int.MIN_VALUE
+        overlayY = Int.MIN_VALUE
+        overlayW = -1
+        overlayH = -1
     }
 
-    private class BalloonView(context: Context) : View(context) {
+    private class BalloonOverlayView(context: Context) : View(context) {
         private val theme = KeyboardTheme.current(context)
+        private var showing = false
+        private var bx = 0f
+        private var by = 0f
+        private var bw = 0f
+        private var bh = 0f
         private var main = ""
         private val flickSlots = arrayOfNulls<String>(FlickDirection.entries.size)
         private var hasFlicks = false
@@ -144,7 +166,21 @@ internal class KeyPreview(private val anchor: View) {
         private val bounds = Rect()
         private val rect = RectF()
 
-        fun set(main: String, flicks: Map<FlickDirection, String>, selected: FlickDirection?, rowHeight: Int) {
+        fun showBalloon(
+            x: Float,
+            y: Float,
+            w: Float,
+            h: Float,
+            main: String,
+            flicks: Map<FlickDirection, String>,
+            selected: FlickDirection?,
+            rowHeight: Int,
+        ) {
+            this.showing = true
+            this.bx = x
+            this.by = y
+            this.bw = w
+            this.bh = h
             this.main = main
             var any = false
             for (dir in FlickDirection.entries) {
@@ -158,9 +194,19 @@ internal class KeyPreview(private val anchor: View) {
             invalidate()
         }
 
+        fun clear() {
+            if (!showing) return
+            showing = false
+            invalidate()
+        }
+
         override fun onDraw(canvas: Canvas) {
-            val w = width.toFloat()
-            val h = height.toFloat()
+            if (!showing || bw <= 0f || bh <= 0f) return
+            val w = bw
+            val h = bh
+            canvas.save()
+            canvas.translate(bx, by)
+
             rect.set(0f, 0f, w, h)
             canvas.drawRect(rect, bg)
             paper.draw(canvas, 0f, 0f, w, h)
@@ -193,6 +239,8 @@ internal class KeyPreview(private val anchor: View) {
                 }
                 text.textSize = oldTextSize
             }
+
+            canvas.restore()
         }
 
         private fun posX(dir: FlickDirection, w: Float): Float = when (dir) {

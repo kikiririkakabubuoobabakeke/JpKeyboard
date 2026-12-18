@@ -572,6 +572,16 @@ class KeyboardView(
         preview.show(slot.rect, rowHeightPx, main, previewFlicks, t.dir)
     }
 
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (visibility != VISIBLE) preview.hide()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility != VISIBLE) preview.detach()
+    }
+
     override fun onDetachedFromWindow() {
         preview.detach()
         releaseStaticCache()

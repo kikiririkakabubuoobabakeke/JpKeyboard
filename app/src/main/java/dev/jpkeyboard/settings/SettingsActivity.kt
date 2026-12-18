@@ -9,6 +9,8 @@ import android.os.Looper
 import android.view.View
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
+import androidx.fragment.app.Fragment
+import androidx.fragment.app.FragmentManager
 import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
 import com.google.android.material.appbar.MaterialToolbar
@@ -42,8 +44,21 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
         // 実機で CPU と GPU の速さを比べる（adb から --ez bench true を付けて開いたときだけ）
         runBenchmarkIfRequested(intent)
         setContentView(R.layout.activity_settings)
-        // 字はキーボードで選んでいる字と同じにする（あとから出る部品も含めて付け替える）
+        // 字はキーボードで選んでいる字と同じにする（画面遷移時は初回の計測前に同期適用してちらつきを防ぐ）
         AppFonts.watch(window)
+        supportFragmentManager.registerFragmentLifecycleCallbacks(
+            object : FragmentManager.FragmentLifecycleCallbacks() {
+                override fun onFragmentViewCreated(
+                    fm: FragmentManager,
+                    f: Fragment,
+                    v: View,
+                    savedInstanceState: Bundle?,
+                ) {
+                    AppFonts.apply(v)
+                }
+            },
+            true,
+        )
         // 地は紙のようなざらつきを重ねた薄い灰色（ノイズの絵はキーボードと共有）
         findViewById<android.view.View>(R.id.root).background =
             dev.jpkeyboard.keyboard.Paper.drawable(this, SettingsUi.colorSurface(this))
