@@ -1,7 +1,7 @@
 # 辞書と、zenz への辞書の渡し方
 
 LiConve が使っている辞書（azooKey の辞書）の中身・読み方と、変換の流れのどこで辞書を使い、zenz（言語モデル）にどう渡しているかの記録。
-値はこの文書を書いた時点（2026-11-30、`feature/live-conversion`）のコードと同じ。
+値はこの文書を更新した時点（2026-12-15、`main`）のコードと同じ。
 
 関係するファイル：
 
@@ -73,9 +73,9 @@ python tools/pack_dictionary.py azooKey_dictionary_storage/Dictionary models/azo
 - `jpconv_dict_first_clause_end_of`：表示している変換結果（zenz の出した文）を辞書の語の並びとして読み直して、その切れ目を使う。表示している語の途中で切らないため。読めなければ前者を使う。
 - `jpconv_dict_align_prefix`：変換結果のうち、読みの先頭 n 文字に当たる部分。ライブ変換で、最初の文節の候補の先頭を「表示している文のその部分」にするために使う。
 
-### 2.3 予測で使う語の終わり
+### 2.3 語の終わりの判定
 
-- `jpconv_dict_word_end`・`jpconv_dict_word_end_at`：予測変換で、どこまでを1つの予測として出すか（打ち終えた位置を含む語の終わり）。後者は zenz が次の文字を決めかねた位置も手がかりにする。
+- `jpconv_dict_word_end`・`jpconv_dict_word_end_at`：元は予測変換用に作った API で、現在は日本語予測変換を撤去したため、最初の文節切れ目が取れないときのフォールバック（`ConversionEngine.firstWordEnd`）でのみ `from = 0`・`cuts` 空で呼んでいる。
 
 ### 2.4 打ち間違いの訂正
 
@@ -99,7 +99,7 @@ zenz に辞書を渡す方法は3つある。**(a) 下書きとして渡す**、
    - ここで zenz に渡す下書き（`drafts`）：
      - モデルの下書きがあるとき：モデルの1位 → 辞書の上位3件（`DICTIONARY_CANDIDATES`）→ モデルの残り。
      - 辞書が下書きのとき：辞書の上位3件だけ。
-     - ライブ変換の最初の文節（辞書優先）のとき：辞書の上位12件（`DICTIONARY_FIRST_CANDIDATES`）＋モデルの上位4件（`DICTIONARY_FIRST_MODEL`）。
+     - （`dictionaryFirst` 経路：辞書の上位12件 `DICTIONARY_FIRST_CANDIDATES` ＋モデルの上位4件 `DICTIONARY_FIRST_MODEL`。コードは残っているが現行の `JpInputMethodService` からは未使用）
    - 渡せる数に限りがあるので、辞書の候補は上位だけを渡す。
 4. **辞書の点数の融合**（3.2）で並べ直す。
 5. 打ち間違いの訂正（3.4）。
@@ -119,7 +119,7 @@ zenz に辞書を渡す方法は3つある。**(a) 下書きとして渡す**、
 - `dict_weight = 0.05`（`DICTIONARY_WEIGHT`）。AJIMEE-Bench で 0.02〜0.2 のどれでも1位の正解が増え、0.05〜0.1 では悪くなった問題がなかった。
 - `user_word_bonus = 2`（`USER_WORD_BONUS`）。10語のテストで4語が1位になり、合わない場面での誤りは62問中5問。
 - small の確率が僅差のときに、辞書で見て自然な語の並びのほうが上に来る（azooKey の Zenzai で試されたスコア融合と同じ考え方）。
-- 「辞書の候補を使う」をオフにすると `dict_weight = 0`。登録した語の点だけは足す。
+- 「辞書候補」をオフにすると `dict_weight = 0`。登録した語の点だけは足す。
 
 ### 3.3 最初の文節の候補（ライブ変換）
 
@@ -136,14 +136,16 @@ zenz に辞書を渡す方法は3つある。**(a) 下書きとして渡す**、
 ### 3.5 打っている途中の確かめ直し
 
 - 読みが長いとき（12文字以上）、打鍵のすき間に、打っている位置から8文字（`CHUNK_DISTANCE`）より前の部分を、先頭から辞書の文節ごとに確かめ直す（`runChunk`）。
-- 各文節では、その読みを辞書だけで変換した上位3件を下書きにし、それより前に確かめ直した表記を左の文脈、後ろの読み12文字（`CHUNK_RIGHT_CONTEXT`）を右の文脈にして `jpconv_refine` に渡す。辞書の点数の融合も同じ重み。
-- 3文字（`MIN_CHUNK`）より短い文節は次とつなげる。端まで来たら先頭からもう一周（3周まで）。
+- 文全体の確かめ直しが使うモデルハンドル（`handles`）の KV キャッシュ再利用を壊さないよう、専用の別モデルハンドル（`chunkHandles`、同時系列数 `CHUNK_SEQ_MAX = 8`）を使う。
+- 各文節では、その読みを辞書だけで変換した上位3件を下書きにし、それより前に確かめ直した表記を左の文脈、後ろの読み12文字（`CHUNK_RIGHT_CONTEXT`）を右の文脈にして `jpconv_refine`（`alternatives = 0`）に渡す。辞書の点数の融合も同じ重み。
+- 3文字（`MIN_CHUNK`）より短い文節は次とつなげる。端まで来たら先頭からもう一周（最大 `MAX_CHUNK_ROUNDS = 3` 周）。
+- この経路が動くとき、文全体の確かめ直しは最低 150ms（`FULL_VERIFY_PAUSE_MS`）待ち、待ち時間に達したら `chunkHandles` を打ち切って文全体の確かめ直しへ切り替える。
 
 ## 4. zenz の条件（プロンプト）
 
 辞書はプロンプトには入れない。プロンプトに入るのは次のものだけ（`core/src/prompt.h`、zenz-v3.2 の書式）。
 
-- 左の文脈（確定した文字。打った文字だけで、ほかのアプリの内容は文脈を使わない設定のアプリでは入れない）
+- 左の文脈（確定した文字。文脈を読まない設定のアプリでは入れない）
 - 右の文脈（カーソルの後ろ）
 - 話題・文体・好み（LFM3 のタグ付けを使うとき）
 - 読み（カタカナにして渡す）
@@ -155,7 +157,7 @@ zenz に辞書を渡す方法は3つある。**(a) 下書きとして渡す**、
 | `DICTIONARY_LISTED` | 32 | ConversionEngine | 辞書だけの変換で取る件数 |
 | `DICTIONARY_LISTED_MARGIN` | 8 | ConversionEngine | 後ろに並べる辞書の候補の、1位からの点数の差の上限 |
 | `DICTIONARY_CANDIDATES` | 3 | ConversionEngine | 確かめ直しの下書きに入れる辞書の候補の数 |
-| `DICTIONARY_FIRST_CANDIDATES` | 12 | ConversionEngine | 最初の文節（辞書優先）で下書きにする辞書の候補の数 |
+| `DICTIONARY_FIRST_CANDIDATES` | 12 | ConversionEngine | 最初の文節（辞書優先・現在未使用）で下書きにする辞書の候補の数 |
 | `DICTIONARY_FIRST_MODEL` | 4 | ConversionEngine | 同、補助に足すモデルの候補の数 |
 | `DICTIONARY_WEIGHT` | 0.05 | ConversionEngine | 辞書の点数の融合の重み |
 | `USER_WORD_BONUS` | 2 | ConversionEngine | 登録した語を含む候補に足す点 |
@@ -163,6 +165,7 @@ zenz に辞書を渡す方法は3つある。**(a) 下書きとして渡す**、
 | `RANK_ADD_MARGIN` | 6 | ConversionEngine | 並べ直しで足す辞書の候補の、いちばんよい候補からの差の上限 |
 | `TYPO_MIN_MARGIN` / `TYPO_CONFIDENT_MARGIN` | 3 / 6 | ConversionEngine | 打ち間違いの訂正を試す・1位に出す根拠 |
 | `CHUNK_DISTANCE` / `MIN_CHUNK` / `CHUNK_RIGHT_CONTEXT` | 8 / 3 / 12 | ConversionEngine | 打っている途中の確かめ直し |
+| `CHUNK_SEQ_MAX` / `MAX_CHUNK_ROUNDS` / `FULL_VERIFY_PAUSE_MS` | 8 / 3 / 150 | ConversionEngine | 打っている途中の確かめ直し用ハンドル系列数・最大周回・全文待機時間（ms） |
 | `kUnalignedDictGap` | 30 | jpconv.cpp | 辞書の語の並びとして読めない候補の点数の差 |
 | `kNBest` | 5 | dict.cpp | 語ごとに覚えるつながり方の数 |
 | `kUserWordValue` | -7 | dict.cpp | 登録した語の出やすさ |

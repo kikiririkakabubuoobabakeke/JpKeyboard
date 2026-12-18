@@ -20,12 +20,12 @@
 | `logs/` | ダウンロードのログ |
 | `.venv/` | Sudachi（`sudachipy`・`sudachidict_full`）を入れた Python |
 
-## いまの状態（2026-11-20）
+## いまの状態（2026-11-24 時点）
 
 - 新字新仮名の10,477作品を500作品ずつ21組に分け、**batch-0001〜0010 の5,000作品を作った**（失敗0）。
   batch-0011〜0021（5,477作品）は `pending` のまま止めてある（「続きをやるとき」の 1.）
 - 作った文 1,844,218（規則で外されなかった文（ok）1,776,255。読みが正しいことを確かめた数ではない）、本文 約7,450万字。ルビを外した本文は `plain/` に5,000作品ぶん
-- 読みの作り方は convert.py の VERSION 16
+- 読みの作り方は `convert.py` の現行 **VERSION 20**（5,000作品は VERSION 19 で作成し、持ち越しルビ修正に該当した 550 作品のみ VERSION 20 で作り直し済み。下の「評価用の文を増やして測り直した結果」を参照）
 - 点検：10組それぞれ使える文60個（計600文）を VERSION 15 で確かめ、読みに誤りのある文は107（約18%）、
   本文の取り出しの誤りは2。前の版（VERSION 3〜14）での点検では123だった。残る誤りの多くは Sudachi の文脈による読み違い
   （「額」→ がく、「行った」→ おこなった、ルビのない人名など）。VERSION 16 の直しは、この点検のあとに入れたので数には入っていない
@@ -168,7 +168,7 @@ Sudachi の読みだけでは、評価用の460文（`data/aozora/gold/gold.json
   `rule-<しるし>`（規則で外した文。flags つき）、`local-kytea`・`local-openjtalk`・`local-kytea+openjtalk`（手元の解析器と食い違った文。votes つき）、
   `llm-disagree`（DeepSeek と食い違った文。llm_reading つき）、`flagged`（迷った語を申告された文。unsure・flag_reading つき）、
   `flag-reading-disagree`（申告の段の読みと食い違った文。flag_reading つき）
-- `review.py`（人の手で確かめる画面）：`$PY review.py` で http://127.0.0.1:8765/ を開く。export.py の書き出し（A・B・`rejected/` の種別ごと）を
+- `review.py`・`review.html`（人の手で確かめる画面）：`$PY review.py` で http://127.0.0.1:8765/ を開く。export.py の書き出し（A・B・`rejected/` の種別ごと）を
   1ページ100〜500組で並べ、行ごとのボタン（その行だけ）か、組を選んでまとめて「問題なし」「間違え」「保留」「見直す」・自分で名前を付けたプールに送る（決めた組は画面から消える。どのプールの組も捨てずに残る）、ページの未決定を全部「問題なし」にする、
   本文・読みをその場で書き換える（クリックか `e`・`t`。書き換えても決めたことにはならず、画面に残る）、DeepSeek・申告の段の読みを差分つきで並べて採る（`1`〜`9`）ができる（候補の「両方OK」は、今の読みと候補の読みを2組とも「問題なし」に入れ、`#2` の付いた id で書き出す。申告の段の迷った語の別の読みも候補に並ぶ。候補の読みに残った漢字は、元の読みの同じところのかなで埋めてから比べる。申告の段の約4,500文）。
   キー操作は画面の「キー操作 ?」。決めたことは `data/aozora/review/decisions.jsonl` に足していき（後の行が勝つ。`review_store.py`）、
@@ -177,7 +177,7 @@ Sudachi の読みだけでは、評価用の460文（`data/aozora/gold/gold.json
   「問題なし」は `dataset/aozora-human.jsonl`（A と同じ形・書き換えた値）、ほかのプールは `dataset/human/<プール>.jsonl` に書かれ、A・B・rejected からは除かれる
 - 解析器：Sudachi（full 辞書）、KyTea（Homebrew）、OpenJTalk（`pyopenjtalk-plus`）、IPAdic・UniDic（`fugashi`）。
   Python の分は `data/aozora/.venv` に入っている
-- `gold.py`・`llm_api.py`（言語モデルで読みを付ける・評価用の文を作る）、`llm.py`（opencode 経由。遅いので今は使わない）
+- その他の補助ファイル：`common.py`（共通のパス・文字種・正規化ヘルパー）、`gold.py`・`llm_api.py`（言語モデルで読みを付ける・評価用の文を作る）、`llm.py`（opencode 経由。遅いので今は使わない）、サブエージェント向け作業手順メモ（`AGENT_TASK.md`・`GOLD_TASK.md`・`JUDGE_TASK.md`・`VERIFY_TASK.md`）
 
 ## 続きをやるとき
 
