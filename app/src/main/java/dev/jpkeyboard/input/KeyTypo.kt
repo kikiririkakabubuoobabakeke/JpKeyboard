@@ -44,27 +44,74 @@ data class KeyTypos(
          */
         const val MAX_KEY_COST = 5f
 
+        /** 2文字同時修正のペア生成に使う単一候補の上限（組み合わせ爆発を防ぐ） */
+        private const val MAX_PAIR_SINGLES = 20
+        /** wholeFixes で Composer を再評価する候補の上限 */
+        private const val MAX_EVALUATIONS = 64
+
+        private class Edit(
+            val pos1: Int,
+            val ch1: Char,
+            val pos2: Int,
+            val ch2: Char,
+            val cost: Float,
+        )
+
         /**
          * 位置ごとの候補を作る。
          * romaji/alts は1単位ぶん（「ko」と、k・o それぞれの隣のキー）。1文字だけ置き換えてローマ字表で引き、
          * かなの文字数が同じで1文字だけ変わるなら、その文字を候補にする
          */
         fun unitOptions(kana: String, romaji: String, alts: List<List<KeyAlt>>): List<Triple<Int, Char, Float>> {
-            if (alts.size != romaji.length || romaji.any { it !in 'a'..'z' }) return emptyList()
-            val out = ArrayList<Triple<Int, Char, Float>>()
-            for (j in romaji.indices) {
-                for (alt in alts[j]) {
-                    if (alt.c == romaji[j]) continue
-                    val replaced = romaji.substring(0, j) + alt.c + romaji.substring(j + 1)
-                    val kana2 = RomajiTable.map[replaced] ?: continue
-                    if (kana2.length != kana.length || kana2 == kana) continue
-                    val diff = kana.indices.filter { kana[it] != kana2[it] }
-                    if (diff.size != 1) continue
-                    out += Triple(diff[0], kana2[diff[0]], alt.cost)
-                }
+            val len = romaji.length
+            if (alts.size != len) return emptyList()
+            var hasAlt = false
+            for (j in 0 until len) {
+                val c = romaji[j]
+                if (c !in 'a'..'z') return emptyList()
+                if (alts[j].isNotEmpty()) hasAlt = true
             }
-            // 同じ位置・同じ文字は、起きやすいほうだけ
-            return out.groupBy { it.first to it.second }.map { (_, v) -> v.minBy { it.third } }
+            if (!hasAlt) return emptyList()
+            val chars = romaji.toCharArray()
+            val kanaLen = kana.length
+            var out: ArrayList<Triple<Int, Char, Float>>? = null
+            for (j in 0 until len) {
+                val list = alts[j]
+                if (list.isEmpty()) continue
+                val orig = chars[j]
+                for (a in list.indices) {
+                    val alt = list[a]
+                    if (alt.c == orig) continue
+                    chars[j] = alt.c
+                    val kana2 = RomajiTable.map[String(chars)]
+                    if (kana2 != null && kana2.length == kanaLen && kana2 != kana) {
+                        var diffPos = -1
+                        var diffCount = 0
+                        for (k in 0 until kanaLen) {
+                            if (kana[k] != kana2[k]) {
+                                diffPos = k
+                                if (++diffCount > 1) break
+                            }
+                        }
+                        if (diffCount == 1) {
+                            val ch = kana2[diffPos]
+                            val results = out ?: ArrayList<Triple<Int, Char, Float>>(4).also { out = it }
+                            var merged = false
+                            for (r in results.indices) {
+                                val cur = results[r]
+                                if (cur.first == diffPos && cur.second == ch) {
+                                    if (alt.cost < cur.third) results[r] = Triple(diffPos, ch, alt.cost)
+                                    merged = true
+                                    break
+                                }
+                            }
+                            if (!merged) results += Triple(diffPos, ch, alt.cost)
+                        }
+                    }
+                }
+                chars[j] = orig
+            }
+            return out ?: emptyList()
         }
 
         /**
@@ -73,30 +120,64 @@ data class KeyTypos(
          */
         fun wholeFixes(letters: List<Pair<Char, List<KeyAlt>>>, editable: Set<Int>): List<Pair<String, Float>> {
             if (editable.isEmpty()) return emptyList()
+            val sortedEditable = if (editable.size <= 1) editable.toList() else editable.sorted()
             val singles = ArrayList<Pair<Int, KeyAlt>>()
-            for (i in editable.sorted()) {
-                for (alt in letters.getOrNull(i)?.second.orEmpty()) {
+            for (i in sortedEditable) {
+                val entry = letters.getOrNull(i) ?: continue
+                val orig = entry.first
+                val alts = entry.second
+                for (k in alts.indices) {
+                    val alt = alts[k]
                     // 指がキーの境目寄りに落ちた打鍵だけを、隣のキーの押し間違いとして扱う
-                    if (alt.c != letters[i].first && alt.cost <= MAX_KEY_COST) singles += i to alt
+                    if (alt.c != orig && alt.cost <= MAX_KEY_COST) singles += i to alt
                 }
             }
-            val edits = ArrayList<Pair<Map<Int, Char>, Float>>()
-            for (s in singles) edits += mapOf(s.first to s.second.c) to s.second.cost
-            if (MAX_EDITS >= 2 && singles.size <= 48) {
-                for (a in singles.indices) for (b in a + 1 until singles.size) {
-                    val x = singles[a]
-                    val y = singles[b]
-                    if (x.first == y.first) continue
-                    edits += mapOf(x.first to x.second.c, y.first to y.second.c) to (x.second.cost + y.second.cost)
+            if (singles.isEmpty()) return emptyList()
+            val edits = ArrayList<Edit>(singles.size)
+            for (k in singles.indices) {
+                val s = singles[k]
+                edits += Edit(s.first, s.second.c, -1, '\u0000', s.second.cost)
+            }
+            if (MAX_EDITS >= 2 && singles.size >= 2) {
+                val pool = if (singles.size > MAX_PAIR_SINGLES) {
+                    singles.sortedBy { it.second.cost }.take(MAX_PAIR_SINGLES)
+                } else {
+                    singles
+                }
+                for (a in pool.indices) {
+                    val x = pool[a]
+                    for (b in a + 1 until pool.size) {
+                        val y = pool[b]
+                        if (x.first == y.first) continue
+                        edits += Edit(x.first, x.second.c, y.first, y.second.c, x.second.cost + y.second.cost)
+                    }
                 }
             }
-            val out = LinkedHashMap<String, Float>()
-            for ((edit, cost) in edits.sortedBy { it.second }) {
-                val c = Composer()
-                letters.forEachIndexed { i, (ch, _) -> c.type(edit[i] ?: ch) }
-                val reading = c.reading
-                if (reading.any { it in 'a'..'z' }) continue
-                if (reading !in out) out[reading] = cost
+            edits.sortBy { it.cost }
+            val out = LinkedHashMap<String, Float>(MAX_FIXES * 2)
+            val composer = Composer()
+            val limit = minOf(edits.size, MAX_EVALUATIONS)
+            for (eIdx in 0 until limit) {
+                val edit = edits[eIdx]
+                composer.clear()
+                for (i in letters.indices) {
+                    val ch = when (i) {
+                        edit.pos1 -> edit.ch1
+                        edit.pos2 -> edit.ch2
+                        else -> letters[i].first
+                    }
+                    composer.type(ch)
+                }
+                val reading = composer.reading
+                var hasAsciiLower = false
+                for (k in 0 until reading.length) {
+                    if (reading[k] in 'a'..'z') {
+                        hasAsciiLower = true
+                        break
+                    }
+                }
+                if (hasAsciiLower) continue
+                if (reading !in out) out[reading] = edit.cost
                 if (out.size >= MAX_FIXES) break
             }
             return out.toList()

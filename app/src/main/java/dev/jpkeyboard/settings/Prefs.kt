@@ -1,19 +1,36 @@
 package dev.jpkeyboard.settings
 
 import android.content.Context
+import android.content.SharedPreferences
 import dev.jpkeyboard.agent.ExternalAppSettings
 import dev.jpkeyboard.engine.Drafter
 import dev.jpkeyboard.engine.EngineConfig
 import dev.jpkeyboard.engine.ZenzModel
 import dev.jpkeyboard.keyboard.FlickMap
 import dev.jpkeyboard.keyboard.ToolbarButton
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 設定値。設定画面（res/xml/preferences.xml）と同じキー・同じ初期値を使う。
  * 初期値のうち仕様で「作りながら決める」になっているものは仮の値。
  */
-class Prefs(context: Context) {
-    private val sp = context.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+class Prefs internal constructor(
+    private val sp: SharedPreferences,
+    storeDir: File,
+) {
+    constructor(context: Context) : this(
+        context.getSharedPreferences(NAME, Context.MODE_PRIVATE),
+        resolveStoreDir(context),
+    )
+
+    private val store: LargeDataStore = storeFor(storeDir)
 
     // ---- 見た目と大きさ ----
 
@@ -132,10 +149,19 @@ class Prefs(context: Context) {
     /** 認証コードを読む Gmail のアカウント。パスワードは Keystore の鍵で暗号化して持つ */
     val gmailAccount: dev.jpkeyboard.otp.GmailImap.Account?
         get() {
-            val address = sp.getString(GMAIL_ADDRESS, null)?.takeIf { it.isNotBlank() } ?: return null
-            val sealed = sp.getString(GMAIL_PASSWORD, null) ?: return null
+            val address = sp.getString(GMAIL_ADDRESS, null)?.takeIf { it.isNotBlank() } ?: run {
+                gmailCache = null
+                return null
+            }
+            val sealed = sp.getString(GMAIL_PASSWORD, null) ?: run {
+                gmailCache = null
+                return null
+            }
+            gmailCache?.takeIf { it.address == address && it.sealed == sealed }?.let { return it.account }
             val password = dev.jpkeyboard.otp.SecretBox.open(sealed) ?: return null
-            return dev.jpkeyboard.otp.GmailImap.Account(address, password)
+            return dev.jpkeyboard.otp.GmailImap.Account(address, password).also {
+                gmailCache = GmailCache(address, sealed, it)
+            }
         }
 
     val gmailAddress: String? get() = sp.getString(GMAIL_ADDRESS, null)
@@ -149,15 +175,14 @@ class Prefs(context: Context) {
     val gmailActive: Boolean get() = oneTimeCode && gmailEnabled && gmailAddress != null
 
     fun setGmailAccount(account: dev.jpkeyboard.otp.GmailImap.Account?) {
-        sp.edit().apply {
-            if (account == null) {
-                remove(GMAIL_ADDRESS)
-                remove(GMAIL_PASSWORD)
-            } else {
-                putString(GMAIL_ADDRESS, account.address)
-                putString(GMAIL_PASSWORD, dev.jpkeyboard.otp.SecretBox.seal(account.password))
-            }
-        }.apply()
+        if (account == null) {
+            gmailCache = null
+            sp.edit().remove(GMAIL_ADDRESS).remove(GMAIL_PASSWORD).apply()
+        } else {
+            val sealed = dev.jpkeyboard.otp.SecretBox.seal(account.password)
+            gmailCache = GmailCache(account.address, sealed, account)
+            sp.edit().putString(GMAIL_ADDRESS, account.address).putString(GMAIL_PASSWORD, sealed).apply()
+        }
     }
 
     // ---- 打鍵の反応 ----
@@ -196,17 +221,27 @@ class Prefs(context: Context) {
         get() {
             // 並び順つき（「,」区切り）。なければ、前の版の並び順なしの保存（集合）を読む
             sp.getString(TOOLBAR_BUTTONS_ORDER, null)?.let { saved ->
+                val undoAdded = sp.getBoolean(TOOLBAR_UNDO_ADDED, false)
+                val cutRemoved = sp.getBoolean(TOOLBAR_CUT_REMOVED, false)
+                if (undoAdded && cutRemoved) {
+                    toolbarButtonsCache?.takeIf { it.saved == saved }?.let { return it.value }
+                }
                 val list = saved.split(',').mapNotNull { n -> ToolbarButton.entries.firstOrNull { it.name == n } }
                 // 「元に戻す」は後から足した既定のボタン。並びを保存していても、一度だけ右端に足す
                 var fixed = list
-                if (!sp.getBoolean(TOOLBAR_UNDO_ADDED, false) && ToolbarButton.UNDO !in fixed) fixed = fixed + ToolbarButton.UNDO
+                if (!undoAdded && ToolbarButton.UNDO !in fixed) fixed = fixed + ToolbarButton.UNDO
                 // 「切り取り」は既定から外した。前の既定で入っていたものを、一度だけ外す
-                if (!sp.getBoolean(TOOLBAR_CUT_REMOVED, false)) fixed = fixed - ToolbarButton.CUT
-                if (!sp.getBoolean(TOOLBAR_UNDO_ADDED, false) || !sp.getBoolean(TOOLBAR_CUT_REMOVED, false)) {
-                    sp.edit().putString(TOOLBAR_BUTTONS_ORDER, fixed.joinToString(",") { it.name })
+                if (!cutRemoved) fixed = fixed - ToolbarButton.CUT
+                val serialized = if (!undoAdded || !cutRemoved) {
+                    val s = fixed.joinToString(",") { it.name }
+                    sp.edit().putString(TOOLBAR_BUTTONS_ORDER, s)
                         .putBoolean(TOOLBAR_UNDO_ADDED, true)
                         .putBoolean(TOOLBAR_CUT_REMOVED, true).apply()
+                    s
+                } else {
+                    saved
                 }
+                toolbarButtonsCache = SavedCache(serialized, fixed)
                 return fixed
             }
             val set = sp.getStringSet(TOOLBAR_BUTTONS, null) ?: return ToolbarButton.DEFAULT
@@ -214,7 +249,15 @@ class Prefs(context: Context) {
             if (set in OLD_TOOLBAR_DEFAULTS) return ToolbarButton.DEFAULT
             return ToolbarButton.entries.filter { it.name in set }
         }
-        set(v) = sp.edit().putString(TOOLBAR_BUTTONS_ORDER, v.joinToString(",") { it.name }).apply()
+        set(v) {
+            val serialized = v.joinToString(",") { it.name }
+            sp.edit().putString(TOOLBAR_BUTTONS_ORDER, serialized).apply()
+            if (sp.getBoolean(TOOLBAR_UNDO_ADDED, false) && sp.getBoolean(TOOLBAR_CUT_REMOVED, false)) {
+                toolbarButtonsCache = SavedCache(serialized, v.toList())
+            } else {
+                toolbarButtonsCache = null
+            }
+        }
 
     // ---- フリック ----
 
@@ -264,10 +307,13 @@ class Prefs(context: Context) {
     val engineConfig: EngineConfig
         get() {
             migrateEngineConfig()
-            val preset = runCatching { EngineConfig.Preset.valueOf(sp.getString(ENGINE_CONFIG, null)!!) }
-                .getOrDefault(EngineConfig.Preset.XSMALL_SMALL)
+            val preset = sp.getString(ENGINE_CONFIG, null)
+                ?.let { runCatching { EngineConfig.Preset.valueOf(it) }.getOrNull() }
+                ?: EngineConfig.Preset.XSMALL_SMALL
             preset.config?.let { return it }
-            val drafter = runCatching { Drafter.valueOf(sp.getString(ENGINE_DRAFTER, null)!!) }.getOrDefault(Drafter.XSMALL)
+            val drafter = sp.getString(ENGINE_DRAFTER, null)
+                ?.let { runCatching { Drafter.valueOf(it) }.getOrNull() }
+                ?: Drafter.XSMALL
             // 「確かめ直さない」は選べなくしたので、前の版で選んでいたら small で確かめ直す
             val verifier = when (sp.getString(ENGINE_VERIFIER, null)) {
                 ZenzModel.XSMALL.name -> ZenzModel.XSMALL
@@ -410,16 +456,20 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(TYPO_CORRECTION, true)
         set(v) = sp.edit().putBoolean(TYPO_CORRECTION, v).apply()
 
+    /** 登録した語の変更検知用バージョン。変更のたびに増える */
+    val userWordsVersion: Long
+        get() = store.getUserWordsVersion(sp)
+
     var userWordsText: String
-        get() = sp.getString(USER_WORDS, "").orEmpty()
-        set(v) = sp.edit().putString(USER_WORDS, v).apply()
+        get() = store.getUserWordsText(sp)
+        set(v) = store.setUserWordsText(sp, v)
 
     /**
      * 登録した語（読み, 語）。保存は1行に「よみ 語」（空白かタブで区切る）のテキストで、テキストで編集するときもこの形
      */
     var userWords: List<Pair<String, String>>
-        get() = parseUserWords(sp.getString(USER_WORDS, "").orEmpty())
-        set(v) = sp.edit().putString(USER_WORDS, v.joinToString("\n") { (r, w) -> "$r $w" }).apply()
+        get() = store.getUserWords(sp)
+        set(v) = store.setUserWords(sp, v)
 
     /** 並べ直しを始めるまでの待ち時間（仮に100ms。未決事項） */
     var rerankDelayMs: Int
@@ -433,12 +483,12 @@ class Prefs(context: Context) {
 
     /** ブラウザ以外に文脈を使わないアプリ */
     var extraContextExcludedPackages: Set<String>
-        get() = sp.getStringSet(CONTEXT_EXCLUDED, emptySet())!!
+        get() = sp.getStringSet(CONTEXT_EXCLUDED, null) ?: emptySet()
         set(v) = sp.edit().putStringSet(CONTEXT_EXCLUDED, v).apply()
 
     /** 文脈を使ってよいブラウザ。ブラウザは初めは文脈を使わず、ここに入れたものだけ使う */
     var contextAllowedBrowsers: Set<String>
-        get() = sp.getStringSet(CONTEXT_ALLOWED_BROWSERS, emptySet())!!
+        get() = sp.getStringSet(CONTEXT_ALLOWED_BROWSERS, null) ?: emptySet()
         set(v) = sp.edit().putStringSet(CONTEXT_ALLOWED_BROWSERS, v).apply()
 
     /** 最近使った絵文字・記号（新しい順） */
@@ -448,22 +498,13 @@ class Prefs(context: Context) {
 
     /** 使う人が絵文字・顔文字・記号に付けたタグ（文字 → タグ）。もとからのタグに足して、検索で使う */
     var symbolTags: Map<String, List<String>>
-        get() = runCatching {
-            val o = org.json.JSONObject(sp.getString(SYMBOL_TAGS, "{}").orEmpty())
-            o.keys().asSequence().associateWith { k ->
-                val a = o.getJSONArray(k)
-                List(a.length()) { a.getString(it) }
-            }
-        }.getOrDefault(emptyMap())
-        set(v) = sp.edit().putString(
-            SYMBOL_TAGS,
-            org.json.JSONObject(v.filterValues { it.isNotEmpty() }.mapValues { org.json.JSONArray(it.value) }).toString(),
-        ).apply()
+        get() = store.getSymbolTags(sp)
+        set(v) = store.setSymbolTags(sp, v)
 
     /** 登録した顔文字（登録した順）。絵文字の一覧の「顔文字」の先頭に出す */
     var userKaomoji: List<String>
-        get() = sp.getString(USER_KAOMOJI, "").orEmpty().split('\n').filter { it.isNotBlank() }
-        set(v) = sp.edit().putString(USER_KAOMOJI, v.filter { it.isNotBlank() }.distinct().joinToString("\n")).apply()
+        get() = store.getUserKaomoji(sp)
+        set(v) = store.setUserKaomoji(sp, v)
 
     /**
      * 使う人が作った色の組み合わせ。1つは JSON のオブジェクト
@@ -478,7 +519,7 @@ class Prefs(context: Context) {
 
     /** 消した、もとからある色の組み合わせの名前 */
     var hiddenThemePresets: Set<String>
-        get() = sp.getStringSet(HIDDEN_THEME_PRESETS, emptySet())!!
+        get() = sp.getStringSet(HIDDEN_THEME_PRESETS, null) ?: emptySet()
         set(v) = sp.edit().putStringSet(HIDDEN_THEME_PRESETS, v).apply()
 
     /**
@@ -486,8 +527,23 @@ class Prefs(context: Context) {
      * 入れ替えていなければ空
      */
     var keyMap: Map<Char, Char>
-        get() = sp.getString(KEY_MAP, "").orEmpty().split(',').filter { it.length == 2 }.associate { it[0] to it[1] }
-        set(v) = sp.edit().putString(KEY_MAP, v.filter { (a, b) -> a != b }.entries.joinToString(",") { "${it.key}${it.value}" }).apply()
+        get() {
+            val saved = sp.getString(KEY_MAP, "").orEmpty()
+            keyMapCache?.takeIf { it.saved == saved }?.let { return it.value }
+            val parsed = if (saved.isEmpty()) {
+                emptyMap()
+            } else {
+                saved.split(',').filter { it.length == 2 }.associate { it[0] to it[1] }
+            }
+            keyMapCache = SavedCache(saved, parsed)
+            return parsed
+        }
+        set(v) {
+            val filtered = v.filter { (a, b) -> a != b }
+            val serialized = filtered.entries.joinToString(",") { "${it.key}${it.value}" }
+            sp.edit().putString(KEY_MAP, serialized).apply()
+            keyMapCache = SavedCache(serialized, filtered)
+        }
 
     /** 打った英単語を覚えて、予測で先に出す */
     var englishLearning: Boolean
@@ -496,37 +552,36 @@ class Prefs(context: Context) {
 
     /** 登録した英単語（1行に1語） */
     var englishUserWords: List<String>
-        get() = sp.getString(ENGLISH_USER_WORDS, "").orEmpty().lines().map { it.trim() }.filter { it.isNotEmpty() }
-        set(v) = sp.edit().putString(ENGLISH_USER_WORDS, v.distinct().joinToString("\n")).apply()
+        get() {
+            val saved = sp.getString(ENGLISH_USER_WORDS, "").orEmpty()
+            englishUserWordsCache?.takeIf { it.saved == saved }?.let { return it.value }
+            val parsed = if (saved.isEmpty()) {
+                emptyList()
+            } else {
+                saved.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            }
+            englishUserWordsCache = SavedCache(saved, parsed)
+            return parsed
+        }
+        set(v) {
+            val cleaned = v.distinct()
+            val serialized = cleaned.joinToString("\n")
+            sp.edit().putString(ENGLISH_USER_WORDS, serialized).apply()
+            englishUserWordsCache = SavedCache(serialized, cleaned.map { it.trim() }.filter { it.isNotEmpty() })
+        }
 
     /** 打って覚えた英単語と使った回数 */
     var englishLearned: Map<String, Int>
-        get() = runCatching {
-            val o = org.json.JSONObject(sp.getString(ENGLISH_LEARNED, "{}").orEmpty())
-            o.keys().asSequence().associateWith { o.getInt(it) }
-        }.getOrDefault(emptyMap())
-        set(v) = sp.edit().putString(ENGLISH_LEARNED, org.json.JSONObject(v).toString()).apply()
+        get() = store.getEnglishLearned(sp)
+        set(v) = store.setEnglishLearned(sp, v)
 
     /** 覚えた英単語を忘れる（大文字・小文字は区別しない）。忘れたら true */
-    fun forgetEnglish(word: String): Boolean {
-        val now = englishLearned
-        val key = now.keys.firstOrNull { it.equals(word, ignoreCase = true) } ?: return false
-        englishLearned = now - key
-        return true
-    }
+    fun forgetEnglish(word: String): Boolean = store.forgetEnglish(sp, word)
 
     /** 英単語を1回使ったことを覚える。多くなったら、回数の少ないものから忘れる */
     fun learnEnglish(word: String) {
         if (!dev.jpkeyboard.input.UserEnglishWords.learnable(word)) return
-        val now = englishLearned.toMutableMap()
-        // 大文字・小文字の違いはまとめる（いちばん新しく打った形で覚える）
-        val old = now.keys.firstOrNull { it.equals(word, ignoreCase = true) }
-        val count = (old?.let { now.remove(it) } ?: 0) + 1
-        now[word] = count
-        if (now.size > MAX_ENGLISH_LEARNED) {
-            now.entries.sortedBy { it.value }.take(now.size - MAX_ENGLISH_LEARNED).forEach { now.remove(it.key) }
-        }
-        englishLearned = now
+        store.learnEnglish(sp, word)
     }
 
     /** コピーしたものを履歴に残す */
@@ -536,33 +591,39 @@ class Prefs(context: Context) {
 
     /** クリップボードの履歴（新しい順）。改行を含むことがあるので JSON の配列で持つ */
     var clipboardHistory: List<String>
-        get() = runCatching {
-            val a = org.json.JSONArray(sp.getString(CLIPBOARD_HISTORY, "[]"))
-            List(a.length()) { a.getString(it) }
-        }.getOrDefault(emptyList())
-        set(v) = sp.edit().putString(CLIPBOARD_HISTORY, org.json.JSONArray(v).toString()).apply()
+        get() = store.getClipboardHistory(sp)
+        set(v) = store.setClipboardHistory(sp, v)
 
     /** 履歴の先頭に足す（同じものは前から消して先頭へ）。長すぎるものは残さない */
     fun addClipboardHistory(text: String) {
         if (text.isBlank() || text.length > MAX_CLIPBOARD_CHARS) return
-        val now = clipboardHistory
-        if (now.firstOrNull() == text) return
-        clipboardHistory = (listOf(text) + now.filter { it != text }).take(MAX_CLIPBOARD_HISTORY)
+        store.addClipboardHistory(sp, text)
     }
 
     fun removeClipboardHistory(text: String) {
-        clipboardHistory = clipboardHistory.filter { it != text }
+        store.removeClipboardHistory(sp, text)
+    }
+
+    /** 複数の履歴を1回の更新・書込でまとめて消す */
+    fun removeClipboardHistory(items: Collection<String>) {
+        if (items.isEmpty()) return
+        store.removeClipboardHistoryBatch(sp, items)
     }
 
     /** 設定を初期化する。登録した単語・最近使った記号・クリップボードの履歴は残す */
     fun resetSettings() {
+        // まだファイルへ移行していない旧 SharedPreferences データがあれば、clear 前に移行して保護する
+        store.migrateAllFromPrefs(sp)
         // 登録した単語・最近使った記号・クリップボードの履歴・Gmail のアカウント（入れ直すのが手間なもの）は残す
-        val kept = listOf(USER_WORDS, RECENT_SYMBOLS, SYMBOL_TAGS, USER_KAOMOJI, CLIPBOARD_HISTORY, ENGLISH_USER_WORDS, ENGLISH_LEARNED, USER_THEME_PRESETS, GMAIL_ADDRESS, GMAIL_PASSWORD)
+        // （USER_WORDS, SYMBOL_TAGS, USER_KAOMOJI, CLIPBOARD_HISTORY, ENGLISH_LEARNED は個別ファイルで保持される）
+        val kept = listOf(RECENT_SYMBOLS, ENGLISH_USER_WORDS, USER_THEME_PRESETS, GMAIL_ADDRESS, GMAIL_PASSWORD)
             .mapNotNull { key -> sp.getString(key, null)?.let { key to it } }
         sp.edit().clear().apply()
         sp.edit().apply {
             for ((key, value) in kept) putString(key, value)
         }.apply()
+        flickMapCache = null
+        flickMapSaved = null
     }
 
     /** 使った絵文字・記号を「最近」の先頭に入れる */
@@ -570,8 +631,423 @@ class Prefs(context: Context) {
         recentSymbols = (listOf(s) + recentSymbols.filter { it != s }).take(MAX_RECENT_SYMBOLS)
     }
 
+    /** 保留中のバックグラウンド書込を完了させる（テスト・終了時の整合用） */
+    internal fun flush() {
+        store.flush()
+    }
+
+    private data class SavedCache<T>(val saved: String, val value: T)
+    private data class GmailCache(val address: String, val sealed: String, val account: dev.jpkeyboard.otp.GmailImap.Account)
+
+    /**
+     * 肥大化しやすい5項目（クリップボード履歴・学習英単語・ユーザー単語・記号タグ・登録顔文字）を
+     * 単一 settings.xml から分離して個別ファイルで管理するストア。
+     * プロセス内メモリキャッシュで未変更時のディスク読込・JSON パースをゼロにし、
+     * 書込は単一バックグラウンドスレッドでデバウンス＋アトミック書換を行う。
+     */
+    private class LargeDataStore(private val dir: File) {
+        private val lock = Any()
+        private val pendingFutures = HashMap<String, ScheduledFuture<*>>()
+
+        private var clipboardLoaded = false
+        private var clipboardCache: List<String> = emptyList()
+
+        private var englishLoaded = false
+        private var englishCache: Map<String, Int> = emptyMap()
+
+        private var userWordsLoaded = false
+        private var userWordsTextCache: String = ""
+        private var userWordsCache: List<Pair<String, String>> = emptyList()
+        private val userWordsVer = AtomicLong(0L)
+
+        private var symbolTagsLoaded = false
+        private var symbolTagsCache: Map<String, List<String>> = emptyMap()
+
+        private var kaomojiLoaded = false
+        private var kaomojiCache: List<String> = emptyList()
+
+        fun migrateAllFromPrefs(sp: SharedPreferences) {
+            getClipboardHistory(sp)
+            getEnglishLearned(sp)
+            getUserWords(sp)
+            getSymbolTags(sp)
+            getUserKaomoji(sp)
+        }
+
+        // ---- clipboard_history ----
+
+        fun getClipboardHistory(sp: SharedPreferences): List<String> = synchronized(lock) {
+            ensureClipboardLoaded(sp)
+            clipboardCache
+        }
+
+        fun setClipboardHistory(sp: SharedPreferences, value: List<String>) = synchronized(lock) {
+            ensureClipboardLoaded(sp)
+            val snapshot = value.toList()
+            if (clipboardCache == snapshot) return
+            clipboardCache = snapshot
+            scheduleWrite(FILE_CLIPBOARD, FAST_DEBOUNCE_MS) {
+                val cur = synchronized(lock) { clipboardCache }
+                org.json.JSONArray(cur).toString()
+            }
+        }
+
+        fun addClipboardHistory(sp: SharedPreferences, text: String) = synchronized(lock) {
+            ensureClipboardLoaded(sp)
+            val now = clipboardCache
+            if (now.firstOrNull() == text) return
+            val updated = ArrayList<String>(minOf(now.size + 1, MAX_CLIPBOARD_HISTORY))
+            updated.add(text)
+            for (item in now) {
+                if (item != text) {
+                    updated.add(item)
+                    if (updated.size >= MAX_CLIPBOARD_HISTORY) break
+                }
+            }
+            clipboardCache = updated
+            scheduleWrite(FILE_CLIPBOARD, FAST_DEBOUNCE_MS) {
+                val cur = synchronized(lock) { clipboardCache }
+                org.json.JSONArray(cur).toString()
+            }
+        }
+
+        fun removeClipboardHistory(sp: SharedPreferences, text: String) = synchronized(lock) {
+            ensureClipboardLoaded(sp)
+            val now = clipboardCache
+            if (text !in now) return
+            clipboardCache = now.filter { it != text }
+            scheduleWrite(FILE_CLIPBOARD, FAST_DEBOUNCE_MS) {
+                val cur = synchronized(lock) { clipboardCache }
+                org.json.JSONArray(cur).toString()
+            }
+        }
+
+        fun removeClipboardHistoryBatch(sp: SharedPreferences, items: Collection<String>) = synchronized(lock) {
+            ensureClipboardLoaded(sp)
+            val now = clipboardCache
+            if (now.isEmpty()) return
+            val removeSet = if (items is Set<String>) items else items.toHashSet()
+            val updated = now.filter { it !in removeSet }
+            if (updated.size == now.size) return
+            clipboardCache = updated
+            scheduleWrite(FILE_CLIPBOARD, FAST_DEBOUNCE_MS) {
+                val cur = synchronized(lock) { clipboardCache }
+                org.json.JSONArray(cur).toString()
+            }
+        }
+
+        private fun ensureClipboardLoaded(sp: SharedPreferences) {
+            if (clipboardLoaded) return
+            val raw = loadOrMigrate(FILE_CLIPBOARD, sp, CLIPBOARD_HISTORY)
+            clipboardCache = if (raw.isNullOrEmpty()) {
+                emptyList()
+            } else {
+                runCatching {
+                    val a = org.json.JSONArray(raw)
+                    List(a.length()) { a.getString(it) }
+                }.getOrDefault(emptyList())
+            }
+            clipboardLoaded = true
+        }
+
+        // ---- english_learned ----
+
+        fun getEnglishLearned(sp: SharedPreferences): Map<String, Int> = synchronized(lock) {
+            ensureEnglishLoaded(sp)
+            englishCache
+        }
+
+        fun setEnglishLearned(sp: SharedPreferences, value: Map<String, Int>) = synchronized(lock) {
+            ensureEnglishLoaded(sp)
+            val snapshot = LinkedHashMap(value)
+            if (englishCache == snapshot) return
+            englishCache = snapshot
+            scheduleWrite(FILE_ENGLISH_LEARNED, FAST_DEBOUNCE_MS) {
+                val cur = synchronized(lock) { englishCache }
+                org.json.JSONObject(cur).toString()
+            }
+        }
+
+        fun forgetEnglish(sp: SharedPreferences, word: String): Boolean = synchronized(lock) {
+            ensureEnglishLoaded(sp)
+            val key = englishCache.keys.firstOrNull { it.equals(word, ignoreCase = true) } ?: return false
+            val next = LinkedHashMap(englishCache)
+            next.remove(key)
+            englishCache = next
+            scheduleWrite(FILE_ENGLISH_LEARNED, FAST_DEBOUNCE_MS) {
+                val cur = synchronized(lock) { englishCache }
+                org.json.JSONObject(cur).toString()
+            }
+            true
+        }
+
+        fun learnEnglish(sp: SharedPreferences, word: String) = synchronized(lock) {
+            ensureEnglishLoaded(sp)
+            val now = LinkedHashMap(englishCache)
+            // 大文字・小文字の違いはまとめる（いちばん新しく打った形で覚える）
+            val old = now.keys.firstOrNull { it.equals(word, ignoreCase = true) }
+            val count = (old?.let { now.remove(it) } ?: 0) + 1
+            now[word] = count
+            if (now.size > MAX_ENGLISH_LEARNED) {
+                now.entries.sortedBy { it.value }.take(now.size - MAX_ENGLISH_LEARNED).forEach { now.remove(it.key) }
+            }
+            englishCache = now
+            scheduleWrite(FILE_ENGLISH_LEARNED, LEARN_DEBOUNCE_MS) {
+                val cur = synchronized(lock) { englishCache }
+                org.json.JSONObject(cur).toString()
+            }
+        }
+
+        private fun ensureEnglishLoaded(sp: SharedPreferences) {
+            if (englishLoaded) return
+            val raw = loadOrMigrate(FILE_ENGLISH_LEARNED, sp, ENGLISH_LEARNED)
+            englishCache = if (raw.isNullOrEmpty()) {
+                emptyMap()
+            } else {
+                runCatching {
+                    val o = org.json.JSONObject(raw)
+                    val out = LinkedHashMap<String, Int>(o.length())
+                    val keys = o.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        out[k] = o.getInt(k)
+                    }
+                    out
+                }.getOrDefault(emptyMap())
+            }
+            englishLoaded = true
+        }
+
+        // ---- user_words ----
+
+        fun getUserWordsVersion(sp: SharedPreferences): Long = synchronized(lock) {
+            ensureUserWordsLoaded(sp)
+            userWordsVer.get()
+        }
+
+        fun getUserWordsText(sp: SharedPreferences): String = synchronized(lock) {
+            ensureUserWordsLoaded(sp)
+            userWordsTextCache
+        }
+
+        fun setUserWordsText(sp: SharedPreferences, text: String) = synchronized(lock) {
+            ensureUserWordsLoaded(sp)
+            if (userWordsTextCache == text) return
+            userWordsTextCache = text
+            userWordsCache = parseUserWords(text)
+            userWordsVer.incrementAndGet()
+            scheduleWrite(FILE_USER_WORDS, FAST_DEBOUNCE_MS) {
+                synchronized(lock) { userWordsTextCache }
+            }
+        }
+
+        fun getUserWords(sp: SharedPreferences): List<Pair<String, String>> = synchronized(lock) {
+            ensureUserWordsLoaded(sp)
+            userWordsCache
+        }
+
+        fun setUserWords(sp: SharedPreferences, words: List<Pair<String, String>>) = synchronized(lock) {
+            ensureUserWordsLoaded(sp)
+            val text = words.joinToString("\n") { (r, w) -> "$r $w" }
+            if (userWordsTextCache == text) return
+            userWordsTextCache = text
+            userWordsCache = parseUserWords(text)
+            userWordsVer.incrementAndGet()
+            scheduleWrite(FILE_USER_WORDS, FAST_DEBOUNCE_MS) {
+                synchronized(lock) { userWordsTextCache }
+            }
+        }
+
+        private fun ensureUserWordsLoaded(sp: SharedPreferences) {
+            if (userWordsLoaded) return
+            val raw = loadOrMigrate(FILE_USER_WORDS, sp, USER_WORDS).orEmpty()
+            userWordsTextCache = raw
+            userWordsCache = if (raw.isEmpty()) emptyList() else parseUserWords(raw)
+            userWordsVer.compareAndSet(0L, 1L)
+            userWordsLoaded = true
+        }
+
+        // ---- symbol_tags ----
+
+        fun getSymbolTags(sp: SharedPreferences): Map<String, List<String>> = synchronized(lock) {
+            ensureSymbolTagsLoaded(sp)
+            symbolTagsCache
+        }
+
+        fun setSymbolTags(sp: SharedPreferences, tags: Map<String, List<String>>) = synchronized(lock) {
+            ensureSymbolTagsLoaded(sp)
+            val cleaned = LinkedHashMap<String, List<String>>()
+            for ((k, v) in tags) {
+                if (v.isNotEmpty()) cleaned[k] = v.toList()
+            }
+            if (symbolTagsCache == cleaned) return
+            symbolTagsCache = cleaned
+            scheduleWrite(FILE_SYMBOL_TAGS, FAST_DEBOUNCE_MS) {
+                val cur = synchronized(lock) { symbolTagsCache }
+                org.json.JSONObject(cur.mapValues { org.json.JSONArray(it.value) }).toString()
+            }
+        }
+
+        private fun ensureSymbolTagsLoaded(sp: SharedPreferences) {
+            if (symbolTagsLoaded) return
+            val raw = loadOrMigrate(FILE_SYMBOL_TAGS, sp, SYMBOL_TAGS)
+            symbolTagsCache = if (raw.isNullOrEmpty()) {
+                emptyMap()
+            } else {
+                runCatching {
+                    val o = org.json.JSONObject(raw)
+                    val out = LinkedHashMap<String, List<String>>(o.length())
+                    val keys = o.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val a = o.getJSONArray(k)
+                        out[k] = List(a.length()) { a.getString(it) }
+                    }
+                    out
+                }.getOrDefault(emptyMap())
+            }
+            symbolTagsLoaded = true
+        }
+
+        // ---- user_kaomoji ----
+
+        fun getUserKaomoji(sp: SharedPreferences): List<String> = synchronized(lock) {
+            ensureKaomojiLoaded(sp)
+            kaomojiCache
+        }
+
+        fun setUserKaomoji(sp: SharedPreferences, items: List<String>) = synchronized(lock) {
+            ensureKaomojiLoaded(sp)
+            val cleaned = items.filter { it.isNotBlank() }.distinct()
+            if (kaomojiCache == cleaned) return
+            kaomojiCache = cleaned
+            scheduleWrite(FILE_USER_KAOMOJI, FAST_DEBOUNCE_MS) {
+                val cur = synchronized(lock) { kaomojiCache }
+                cur.joinToString("\n")
+            }
+        }
+
+        private fun ensureKaomojiLoaded(sp: SharedPreferences) {
+            if (kaomojiLoaded) return
+            val raw = loadOrMigrate(FILE_USER_KAOMOJI, sp, USER_KAOMOJI).orEmpty()
+            kaomojiCache = if (raw.isEmpty()) emptyList() else raw.split('\n').filter { it.isNotBlank() }
+            kaomojiLoaded = true
+        }
+
+        // ---- file I/O & migration ----
+
+        private fun loadOrMigrate(fileName: String, sp: SharedPreferences, spKey: String): String? {
+            val file = File(dir, fileName)
+            if (file.isFile) {
+                val content = runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+                if (sp.contains(spKey)) {
+                    sp.edit().remove(spKey).apply()
+                }
+                return content
+            }
+            if (sp.contains(spKey)) {
+                val legacy = sp.getString(spKey, null)
+                if (legacy != null) {
+                    if (writeAtomic(file, legacy)) {
+                        sp.edit().remove(spKey).apply()
+                    }
+                } else {
+                    sp.edit().remove(spKey).apply()
+                }
+                return legacy
+            }
+            return null
+        }
+
+        private fun scheduleWrite(fileName: String, delayMs: Long, serialize: () -> String) {
+            pendingFutures.remove(fileName)?.cancel(false)
+            val file = File(dir, fileName)
+            val future = ioExecutor.schedule({
+                runCatching {
+                    val content = serialize()
+                    writeAtomic(file, content)
+                }
+            }, delayMs, TimeUnit.MILLISECONDS)
+            pendingFutures[fileName] = future
+        }
+
+        private fun writeAtomic(target: File, content: String): Boolean {
+            return runCatching {
+                val parent = target.parentFile
+                if (parent != null && !parent.exists()) parent.mkdirs()
+                val tmp = File(parent, "${target.name}.tmp")
+                tmp.writeText(content, Charsets.UTF_8)
+                try {
+                    Files.move(
+                        tmp.toPath(),
+                        target.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE,
+                    )
+                } catch (_: Exception) {
+                    try {
+                        Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                    } catch (_: Exception) {
+                        if (!tmp.renameTo(target)) {
+                            if (target.exists()) target.delete()
+                            tmp.renameTo(target)
+                        }
+                    }
+                }
+                true
+            }.getOrDefault(false)
+        }
+
+        fun flush() {
+            val futures = synchronized(lock) { pendingFutures.values.toList() }
+            for (f in futures) {
+                runCatching { f.get(5, TimeUnit.SECONDS) }
+            }
+        }
+    }
+
     companion object {
         const val NAME = "settings"
+        private const val STORE_DIR = "jpkbd_store"
+        private const val FILE_CLIPBOARD = "clipboard_history.json"
+        private const val FILE_ENGLISH_LEARNED = "english_learned.json"
+        private const val FILE_USER_WORDS = "user_words.txt"
+        private const val FILE_SYMBOL_TAGS = "symbol_tags.json"
+        private const val FILE_USER_KAOMOJI = "user_kaomoji.txt"
+        private const val FAST_DEBOUNCE_MS = 50L
+        private const val LEARN_DEBOUNCE_MS = 300L
+
+        private val USER_WORD_SEP = Regex("[\\s\u3000]+")
+
+        private val ioExecutor = Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "JpKbd.PrefsIO").apply { isDaemon = true }
+        }
+        private val stores = ConcurrentHashMap<String, LargeDataStore>()
+
+        @Volatile private var gmailCache: GmailCache? = null
+        @Volatile private var englishUserWordsCache: SavedCache<List<String>>? = null
+        @Volatile private var keyMapCache: SavedCache<Map<Char, Char>>? = null
+        @Volatile private var toolbarButtonsCache: SavedCache<List<ToolbarButton>>? = null
+
+        private fun resolveStoreDir(context: Context): File {
+            val app = runCatching { context.applicationContext }.getOrNull() ?: context
+            val base = app.noBackupFilesDir ?: app.filesDir
+            return File(base, STORE_DIR)
+        }
+
+        private fun storeFor(dir: File): LargeDataStore {
+            val key = runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
+            return stores.computeIfAbsent(key) { LargeDataStore(dir) }
+        }
+
+        internal fun clearCachesForTest() {
+            stores.clear()
+            gmailCache = null
+            englishUserWordsCache = null
+            keyMapCache = null
+            toolbarButtonsCache = null
+        }
+
         const val MAX_RECENT_SYMBOLS = 40
         const val DEFAULT_FLICK_THRESHOLD_DP = 24
         const val DEFAULT_FLICK_MIN_DURATION_MS = 70
@@ -645,7 +1121,7 @@ class Prefs(context: Context) {
         /** 「#RRGGBB」を色に。読めなければ null */
         /** 1行に「よみ 語」のテキストを (読み, 語) の並びにする。形の合わない行は飛ばす */
         fun parseUserWords(text: String): List<Pair<String, String>> = text.lineSequence().mapNotNull { line ->
-            val parts = line.trim().split(Regex("[\\s\u3000]+"), limit = 2)
+            val parts = line.trim().split(USER_WORD_SEP, limit = 2)
             if (parts.size == 2 && parts[0].isNotEmpty() && parts[1].isNotEmpty()) parts[0] to parts[1] else null
         }.toList()
 

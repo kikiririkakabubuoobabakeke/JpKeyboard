@@ -413,6 +413,17 @@ class FlickMapFragment : Fragment() {
         refreshAll()
     }
 
+    private class KeyCell(
+        val key: Key,
+        val ch: Char?,
+        val slot: Char?,
+        val fullRect: RectF,
+        val innerRect: RectF,
+        val rowStart: Boolean,
+        val rowEnd: Boolean,
+        val inset: Float,
+    )
+
     /** タップで編集対象のキーを選べるキーボード図 */
     @SuppressLint("ViewConstructor")
     private inner class InteractiveBoardView(context: Context) : View(context) {
@@ -421,83 +432,148 @@ class FlickMapFragment : Fragment() {
         private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
         private val line = Paint()
         private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
-        private val cells = ArrayList<Pair<Char, RectF>>()
-        /** 位置（もとの文字）ごとの範囲。入れ替えに使う */
-        private val slots = ArrayList<Pair<Char, RectF>>()
 
-        override fun onDraw(canvas: Canvas) {
-            val theme = KeyboardTheme.load(context, prefs)
-            canvas.drawColor(theme.background)
-            cells.clear()
-            slots.clear()
+        private var cachedTheme: KeyboardTheme = KeyboardTheme.load(context, prefs)
+        private var cachedLineWidth: Float = cachedTheme.lineWidth(context)
+        private var selectedKeyColor: Int = KeyboardTheme.mix(cachedTheme.key, cachedTheme.accent, 0.18f)
+        private val keyCells = ArrayList<KeyCell>()
+        private var cachedKeyMap: Map<Char, Char>? = null
+        private var cachedRowH: Float = 0f
+        private var layoutDirty = true
+
+        init {
+            line.color = cachedTheme.divider
+            line.strokeWidth = cachedLineWidth
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            layoutDirty = true
+        }
+
+        private fun ensureLayout() {
+            if (!layoutDirty && cachedKeyMap === keyMap) return
+            keyCells.clear()
+            cachedKeyMap = keyMap
+            layoutDirty = false
             val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
             // 位置（もとの文字）と、そこに置いている文字の両方を覚える
             val baseRows = KeyboardLayout.rows
             val rows = KeyboardLayout.rows(keyMap)
-            val rowH = height.toFloat() / rows.size
+            val rowH = h / rows.size
+            cachedRowH = rowH
             val gap = 2 * d
-            line.color = theme.divider
-            line.strokeWidth = theme.lineWidth(context)
-
-            rows.forEachIndexed { r, row ->
+            for (r in rows.indices) {
+                val row = rows[r]
+                val baseRow = baseRows[r]
                 val inset = w * KeyboardLayout.horizontalInsetRatio(r)
                 val rowW = w - inset * 2
-                val unit = rowW / row.sumOf { it.weight.toDouble() }.toFloat()
+                var totalWeight = 0f
+                for (k in row) totalWeight += k.weight
+                val unit = rowW / totalWeight
                 var x = inset
                 val top = rowH * r
-                for ((ki, k) in row.withIndex()) {
+                for (ki in row.indices) {
+                    val k = row[ki]
                     val kw = unit * k.weight
-                    val rect = RectF(x + gap, top + gap, x + kw - gap, top + rowH - gap)
                     val ch = (k.action as? KeyAction.Text)?.c
-                    val slot = (baseRows[r][ki].action as? KeyAction.Text)?.c
-                    if (ch != null) cells += ch to rect
-                    if (slot != null) slots += slot to rect
-                    val isSelected = if (dragFrom != null) slot != null && (slot == dragFrom || slot == dragOver) else ch != null && ch == selectedKey
-
-                    // キーは札にせず平らに塗り、境目は線で示す（キーボードと同じ見た目）
-                    fill.color = when {
-                        isSelected -> KeyboardTheme.mix(theme.key, theme.accent, 0.18f)
-                        ch != null || k.action == KeyAction.Space -> theme.key
-                        else -> theme.funcKey
-                    }
-                    canvas.drawRect(x, top, x + kw, top + rowH, fill)
-                    if (k !== row.first() || inset > 0f) canvas.drawLine(x, top + rowH * 0.2f, x, top + rowH * 0.8f, line)
-                    if (k === row.last() && inset > 0f) canvas.drawLine(x + kw, top + rowH * 0.2f, x + kw, top + rowH * 0.8f, line)
-                    if (k === row.first()) canvas.drawLine(0f, top, w, top, line)
-                    if (isSelected) {
-                        stroke.color = theme.accent
-                        stroke.strokeWidth = 1.5f * d
-                        val h = stroke.strokeWidth / 2
-                        canvas.drawRect(x + h, top + h, x + kw - h, top + rowH - h, stroke)
-                    }
-
-                    val label = keyLabel(k, kanaMode)
-                    text.color = if (k.action == KeyAction.Enter) theme.accent else theme.text
-                    text.textSize = rowH * if (label.length > 1) 0.28f else 0.42f
-                    canvas.drawText(label, rect.centerX(), rect.centerY() - (text.ascent() + text.descent()) / 2, text)
-
-                    if (ch != null) {
-                        text.color = theme.hint
-                        text.textSize = rowH * 0.20f
-                        val hx = rect.left + text.textSize * 0.68f
-                        currentMap.get(ch, FlickDirection.UP)?.let {
-                            canvas.drawText(FlickMap.resolveSymbol(it, kanaMode), hx, rect.top - text.ascent() + d, text)
-                        }
-                        currentMap.get(ch, FlickDirection.DOWN)?.let {
-                            canvas.drawText(FlickMap.resolveSymbol(it, kanaMode), hx, rect.bottom - text.descent() - d, text)
-                        }
-                        val midY = rect.centerY() - (text.descent() + text.ascent()) / 2
-                        currentMap.get(ch, FlickDirection.RIGHT)?.let {
-                            canvas.drawText(FlickMap.resolveSymbol(it, kanaMode), rect.right - text.textSize * 0.62f, midY, text)
-                        }
-                        currentMap.get(ch, FlickDirection.LEFT)?.let {
-                            canvas.drawText(FlickMap.resolveSymbol(it, kanaMode), rect.left + text.textSize * 0.62f, midY, text)
-                        }
-                    }
+                    val slot = (baseRow[ki].action as? KeyAction.Text)?.c
+                    keyCells += KeyCell(
+                        key = k,
+                        ch = ch,
+                        slot = slot,
+                        fullRect = RectF(x, top, x + kw, top + rowH),
+                        innerRect = RectF(x + gap, top + gap, x + kw - gap, top + rowH - gap),
+                        rowStart = ki == 0,
+                        rowEnd = ki == row.lastIndex,
+                        inset = inset,
+                    )
                     x += kw
                 }
             }
-            drawDragged(canvas)
+        }
+
+        private fun slotAt(x: Float, y: Float): Char? {
+            for (i in 0 until keyCells.size) {
+                val c = keyCells[i]
+                if (c.slot != null && c.innerRect.contains(x, y)) return c.slot
+            }
+            return null
+        }
+
+        private fun charAt(x: Float, y: Float): Char? {
+            for (i in 0 until keyCells.size) {
+                val c = keyCells[i]
+                if (c.ch != null && c.innerRect.contains(x, y)) return c.ch
+            }
+            return null
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            ensureLayout()
+            val theme = cachedTheme
+            canvas.drawColor(theme.background)
+            val w = width.toFloat()
+            val rowH = cachedRowH
+            if (rowH <= 0f) return
+
+            for (i in 0 until keyCells.size) {
+                val cell = keyCells[i]
+                val k = cell.key
+                val full = cell.fullRect
+                val rect = cell.innerRect
+                val ch = cell.ch
+                val slot = cell.slot
+                val isSelected = if (dragFrom != null) {
+                    slot != null && (slot == dragFrom || slot == dragOver)
+                } else {
+                    ch != null && ch == selectedKey
+                }
+
+                // キーは札にせず平らに塗り、境目は線で示す（キーボードと同じ見た目）
+                fill.color = when {
+                    isSelected -> selectedKeyColor
+                    ch != null || k.action == KeyAction.Space -> theme.key
+                    else -> theme.funcKey
+                }
+                canvas.drawRect(full, fill)
+                if (!cell.rowStart || cell.inset > 0f) canvas.drawLine(full.left, full.top + rowH * 0.2f, full.left, full.top + rowH * 0.8f, line)
+                if (cell.rowEnd && cell.inset > 0f) canvas.drawLine(full.right, full.top + rowH * 0.2f, full.right, full.top + rowH * 0.8f, line)
+                if (cell.rowStart) canvas.drawLine(0f, full.top, w, full.top, line)
+                if (isSelected) {
+                    stroke.color = theme.accent
+                    stroke.strokeWidth = 1.5f * d
+                    val half = stroke.strokeWidth / 2
+                    canvas.drawRect(full.left + half, full.top + half, full.right - half, full.bottom - half, stroke)
+                }
+
+                val label = keyLabel(k, kanaMode)
+                text.color = if (k.action == KeyAction.Enter) theme.accent else theme.text
+                text.textSize = rowH * if (label.length > 1) 0.28f else 0.42f
+                canvas.drawText(label, rect.centerX(), rect.centerY() - (text.ascent() + text.descent()) / 2, text)
+
+                if (ch != null) {
+                    text.color = theme.hint
+                    text.textSize = rowH * 0.20f
+                    val hx = rect.left + text.textSize * 0.68f
+                    currentMap.get(ch, FlickDirection.UP)?.let {
+                        canvas.drawText(FlickMap.resolveSymbol(it, kanaMode), hx, rect.top - text.ascent() + d, text)
+                    }
+                    currentMap.get(ch, FlickDirection.DOWN)?.let {
+                        canvas.drawText(FlickMap.resolveSymbol(it, kanaMode), hx, rect.bottom - text.descent() - d, text)
+                    }
+                    val midY = rect.centerY() - (text.descent() + text.ascent()) / 2
+                    currentMap.get(ch, FlickDirection.RIGHT)?.let {
+                        canvas.drawText(FlickMap.resolveSymbol(it, kanaMode), rect.right - text.textSize * 0.62f, midY, text)
+                    }
+                    currentMap.get(ch, FlickDirection.LEFT)?.let {
+                        canvas.drawText(FlickMap.resolveSymbol(it, kanaMode), rect.left + text.textSize * 0.62f, midY, text)
+                    }
+                }
+            }
+            drawDragged(canvas, theme)
         }
 
         /** 長押しで持ち上げたキーの位置（もとの文字）と、いま指の下にある位置 */
@@ -506,7 +582,7 @@ class FlickMapFragment : Fragment() {
         private var dragX = 0f
         private var dragY = 0f
         private val longPress = Runnable {
-            val slot = slots.firstOrNull { it.second.contains(downX, downY) }?.first ?: return@Runnable
+            val slot = slotAt(downX, downY) ?: return@Runnable
             dragFrom = slot
             dragOver = slot
             parent?.requestDisallowInterceptTouchEvent(true)
@@ -514,16 +590,15 @@ class FlickMapFragment : Fragment() {
             invalidate()
         }
 
-        private fun drawDragged(canvas: Canvas) {
+        private fun drawDragged(canvas: Canvas, theme: KeyboardTheme) {
             // 持ち上げているキーの文字を指の上に出す
             val from = dragFrom ?: return
             val ch = keyMap[from] ?: from
-            val theme = KeyboardTheme.load(context, prefs)
             val r = 22 * d
             fill.color = theme.balloon
             canvas.drawRect(dragX - r, dragY - r * 2.4f, dragX + r, dragY - r * 0.4f, fill)
             stroke.color = theme.strongLine
-            stroke.strokeWidth = theme.lineWidth(context)
+            stroke.strokeWidth = cachedLineWidth
             canvas.drawRect(dragX - r, dragY - r * 2.4f, dragX + r, dragY - r * 0.4f, stroke)
             text.color = theme.text
             text.textSize = r * 1.1f
@@ -541,7 +616,7 @@ class FlickMapFragment : Fragment() {
                 MotionEvent.ACTION_MOVE -> {
                     if (dragFrom != null) {
                         dragX = event.x; dragY = event.y
-                        dragOver = slots.firstOrNull { it.second.contains(event.x, event.y) }?.first
+                        dragOver = slotAt(event.x, event.y)
                         invalidate()
                     } else if (kotlin.math.hypot(event.x - downX, event.y - downY) > 12 * d) {
                         removeCallbacks(longPress)
@@ -551,13 +626,13 @@ class FlickMapFragment : Fragment() {
                     removeCallbacks(longPress)
                     val from = dragFrom
                     if (from != null) {
-                        val to = slots.firstOrNull { it.second.contains(event.x, event.y) }?.first
+                        val to = slotAt(event.x, event.y)
                         if (to != null && to != from) swapKeys(from, to)
                         dragFrom = null
                         dragOver = null
                         refreshAll()
                     } else {
-                        val hit = cells.firstOrNull { it.second.contains(event.x, event.y) }?.first
+                        val hit = charAt(event.x, event.y)
                         if (hit != null) {
                             selectedKey = hit
                             refreshAll()

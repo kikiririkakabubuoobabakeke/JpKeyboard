@@ -9,14 +9,49 @@ internal object NativeConverter {
     /** gpuLayers：GPU（Vulkan）に載せる層の数。0 なら CPU だけ */
     external fun load(path: String, threads: Int, seqMax: Int, nCtx: Int, gpuLayers: Int): Long
 
+    /** nOutputsMax（0 で自動）と KV キャッシュ量子化（kvQ8）を指定してモデルを読む */
+    external fun loadEx(
+        path: String, threads: Int, seqMax: Int, nCtx: Int, gpuLayers: Int, nOutputsMax: Int, kvQ8: Boolean,
+    ): Long
+
+    fun load(
+        path: String, threads: Int, seqMax: Int, nCtx: Int, gpuLayers: Int, nOutputsMax: Int, kvQ8: Boolean = false,
+    ): Long = loadEx(path, threads, seqMax, nCtx, gpuLayers, nOutputsMax, kvQ8)
+
     /**
      * 開いてあるファイル（fd）の offset バイト目から始まるモデルを読む。APK の中のモデルを、書き出さずに直接読むのに使う。
      * fd は閉じない（呼び出し側が閉じる）。失敗なら 0
      */
     external fun loadFd(fd: Int, offset: Long, threads: Int, seqMax: Int, nCtx: Int, gpuLayers: Int): Long
 
+    external fun loadFdEx(
+        fd: Int, offset: Long, threads: Int, seqMax: Int, nCtx: Int, gpuLayers: Int, nOutputsMax: Int, kvQ8: Boolean,
+    ): Long
+
+    fun loadFd(
+        fd: Int, offset: Long, threads: Int, seqMax: Int, nCtx: Int, gpuLayers: Int, nOutputsMax: Int, kvQ8: Boolean = false,
+    ): Long = loadFdEx(fd, offset, threads, seqMax, nCtx, gpuLayers, nOutputsMax, kvQ8)
+
     /** zenz 以外（LFM3 など）のモデルを読む。zenz 用のトークナイザー上書きをしない */
     external fun loadRaw(path: String, threads: Int, seqMax: Int, nCtx: Int, gpuLayers: Int): Long
+
+    external fun loadRawEx(
+        path: String, threads: Int, seqMax: Int, nCtx: Int, gpuLayers: Int, nOutputsMax: Int, kvQ8: Boolean,
+    ): Long
+
+    fun loadRaw(
+        path: String, threads: Int, seqMax: Int, nCtx: Int, gpuLayers: Int, nOutputsMax: Int, kvQ8: Boolean = false,
+    ): Long = loadRawEx(path, threads, seqMax, nCtx, gpuLayers, nOutputsMax, kvQ8)
+
+    /**
+     * 既存モデル（handle）の重み・語彙を共有し、新しい推論コンテキスト（KV キャッシュ）だけを作る。
+     * 親と子のどちらを先に [free] しても安全に解放される。失敗なら 0
+     */
+    external fun fork(handle: Long, threads: Int, seqMax: Int, nCtx: Int, nOutputsMax: Int, kvQ8: Boolean): Long
+
+    fun fork(handle: Long, threads: Int, seqMax: Int, nCtx: Int, nOutputsMax: Int = 0): Long =
+        fork(handle, threads, seqMax, nCtx, nOutputsMax, false)
+
     external fun free(handle: Long)
     external fun cancel(handle: Long)
 

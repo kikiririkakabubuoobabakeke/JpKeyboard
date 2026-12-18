@@ -5,9 +5,11 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <vector>
 
@@ -40,24 +42,41 @@ bool g_whole_context = false;
 // 生成の途中で、終端の確率がこれ（対数）より高ければ、そこまでの文字列も候補にする（約3%）
 constexpr float kEarlyExitLogprob = -3.5f;
 
-}  // namespace
+// exp(-22) ≈ 2.8e-10（FP32 の精度下限未満）。log-sum-exp の枝刈りに使う
+constexpr float kExpCutoff = -22.0f;
 
-struct jpconv_model {
+// 複数の推論コンテキスト（jpconv_model_fork）間で共有する不変データ（重み・語彙・トークン表）
+struct SharedModel {
     llama_model *model = nullptr;
-    llama_context *ctx = nullptr;
-    // 推論に渡すトークンの入れ物（n_batch 個）。呼び出しのたびに作らない。mutex を持っているときだけ使う
-    llama_batch batch{};
     const llama_vocab *vocab = nullptr;
     int n_vocab = 0;
-    int n_seq_max = 0;
-    int n_ctx = 0;
-    int n_ubatch = 0;
+    // zenz 用のトークナイザー上書きと終端記号を使うか（LFM3 などでは false）
+    bool zenz_tokenizer = true;
+    bool offload_kqv = false;
     // 候補の終わりを表すトークン（終端トークンと区切り文字）。zenz は EOS ではなく別の終端トークンを出す
     std::vector<bool> is_terminator;
     std::vector<llama_token> terminators;
     std::vector<std::string> pieces;
-    // zenz 用のトークナイザー上書きと終端記号を使うか（LFM3 などでは false）
-    bool zenz_tokenizer = true;
+
+    SharedModel() = default;
+    SharedModel(const SharedModel &) = delete;
+    SharedModel &operator=(const SharedModel &) = delete;
+    ~SharedModel() {
+        if (model) llama_model_free(model);
+    }
+};
+
+}  // namespace
+
+struct jpconv_model {
+    std::shared_ptr<SharedModel> shared;
+    llama_context *ctx = nullptr;
+    // 推論に渡すトークンの入れ物（n_batch 個）。呼び出しのたびに作らない。mutex を持っているときだけ使う
+    llama_batch batch{};
+    int n_seq_max = 0;
+    int n_ctx = 0;
+    int n_ubatch = 0;
+    int n_outputs_max = 0;
 
     std::mutex mutex;
     // jpconv_cancel のたびに増える。推論中に値が変わったら打ち切る
@@ -68,6 +87,8 @@ struct jpconv_model {
     // （azooKey の ZenzContext が直前の入力との共通部分を使い回すのと同じ考え方）
     bool reuse_prompt = true;
     std::vector<llama_token> kept_prompt;
+    // LFM3 等の汎用モデル向け：系列1に KV / 再帰状態を保持している固定 system プレフィックス
+    std::vector<llama_token> cached_raw_prefix;
     // 推論が途中で失敗し、残っている計算結果を信用できない（打ち切りは含めない。decode を参照）
     bool kept_dirty = false;
 };
@@ -86,37 +107,60 @@ bool abort_cb(void *data) {
 
 bool cancelled(const AbortState &s) { return abort_cb(const_cast<AbortState *>(&s)); }
 
-std::vector<llama_token> tokenize(const jpconv_model *m, const std::string &text) {
-    int n = -llama_tokenize(m->vocab, text.data(), static_cast<int32_t>(text.size()), nullptr, 0, false, true);
+std::vector<llama_token> tokenize(const jpconv_model *m, std::string_view text) {
+    int n = -llama_tokenize(m->shared->vocab, text.data(), static_cast<int32_t>(text.size()), nullptr, 0, false, true);
     std::vector<llama_token> out(std::max(n, 0));
     if (n > 0) {
-        llama_tokenize(m->vocab, text.data(), static_cast<int32_t>(text.size()), out.data(), n, false, true);
+        llama_tokenize(m->shared->vocab, text.data(), static_cast<int32_t>(text.size()), out.data(), n, false, true);
     }
     return out;
 }
 
-// logits を対数確率に（その場で書き換えずに、必要な値だけ取り出せるよう log-sum-exp を返す）
-float log_sum_exp(const float *logits, int n) {
-    float mx = *std::max_element(logits, logits + n);
-    double sum = 0;
-    for (int i = 0; i < n; ++i) sum += std::exp(static_cast<double>(logits[i] - mx));
-    return mx + static_cast<float>(std::log(sum));
+float log_sum_exp_with_max(const float *logits, int n, float mx) {
+    float sum = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        const float d = logits[i] - mx;
+        if (d >= kExpCutoff) sum += std::exp(d);
+    }
+    return mx + std::log(sum);
 }
 
-// logits の大きい順に k 個の番号。k は小さいので、語彙全体を並べ替えずに1回なめて選ぶ（同じ値なら番号の小さい順）
-std::vector<int> top_k(const float *logits, int n, int k) {
-    k = std::min(k, n);
-    std::vector<int> idx;
-    if (k <= 0) return idx;
-    idx.reserve(static_cast<size_t>(k) + 1);
-    for (int i = 0; i < n; ++i) {
-        if (static_cast<int>(idx.size()) == k && !(logits[i] > logits[idx.back()])) continue;
-        auto pos = idx.begin();
-        while (pos != idx.end() && !(logits[*pos] < logits[i])) ++pos;
-        idx.insert(pos, i);
-        if (static_cast<int>(idx.size()) > k) idx.pop_back();
+struct LogitsStats {
+    llama_token argmax;
+    float lse;
+};
+
+// argmax と log-sum-exp を 2 パス・float 演算・枝刈りで求める
+LogitsStats analyze_logits(const float *logits, int n) {
+    int best = 0;
+    float mx = logits[0];
+    for (int i = 1; i < n; ++i) {
+        if (logits[i] > mx) {
+            mx = logits[i];
+            best = i;
+        }
     }
-    return idx;
+    return {static_cast<llama_token>(best), log_sum_exp_with_max(logits, n, mx)};
+}
+
+// logits の大きい順に k 個の番号（同じ値なら番号の小さい順）と log-sum-exp を 2 パス・ヒープ確保ゼロで求める
+float analyze_logits_topk(const float *logits, int n, int k, int *top_out, int &top_count) {
+    k = std::min(k, n);
+    top_count = 0;
+    if (k <= 0) return -INFINITY;
+    float thresh = -INFINITY;
+    for (int i = 0; i < n; ++i) {
+        const float v = logits[i];
+        if (top_count == k && !(v > thresh)) continue;
+        int pos = top_count;
+        while (pos > 0 && logits[top_out[pos - 1]] < v) --pos;
+        const int shift_end = top_count < k ? top_count : k - 1;
+        for (int j = shift_end; j > pos; --j) top_out[j] = top_out[j - 1];
+        top_out[pos] = i;
+        if (top_count < k) ++top_count;
+        if (top_count == k) thresh = logits[top_out[k - 1]];
+    }
+    return log_sum_exp_with_max(logits, n, logits[top_out[0]]);
 }
 
 // 文字数（UTF-8 のコードポイント数）
@@ -126,11 +170,33 @@ size_t count_chars(std::string_view s) {
     return n;
 }
 
+// 末尾の不完全な UTF-8 バイト列を切り落とす（max_tokens 到達時にマルチバイト文字の途中で切れないようにする）
+size_t trim_incomplete_utf8(const char *s, size_t len) {
+    if (len == 0) return 0;
+    size_t i = len;
+    while (i > 0 && (static_cast<unsigned char>(s[i - 1]) & 0xC0) == 0x80) --i;
+    if (i == 0) return 0;
+    const size_t lead_pos = i - 1;
+    const unsigned char lead = static_cast<unsigned char>(s[lead_pos]);
+    size_t expected = 0;
+    if (lead < 0x80) expected = 1;
+    else if ((lead & 0xE0) == 0xC0) expected = 2;
+    else if ((lead & 0xF0) == 0xE0) expected = 3;
+    else if ((lead & 0xF8) == 0xF0) expected = 4;
+    else return lead_pos;
+    if (len - lead_pos < expected) return lead_pos;
+    if (len - lead_pos > expected) return lead_pos + expected;
+    return len;
+}
+
 // どれかの終端トークンが出る確率（対数）
 float terminator_logprob(const jpconv_model *m, const float *lg, float lse) {
-    double sum = 0;
-    for (llama_token t : m->terminators) sum += std::exp(static_cast<double>(lg[t] - lse));
-    return static_cast<float>(std::log(std::max(sum, 1e-30)));
+    float sum = 0.0f;
+    for (llama_token t : m->shared->terminators) {
+        const float d = lg[t] - lse;
+        if (d >= kExpCutoff) sum += std::exp(d);
+    }
+    return std::log(std::max(sum, 1e-30f));
 }
 
 // 文の終わり（句点・感嘆符・疑問符・改行）か
@@ -207,20 +273,34 @@ void trim_to_prompt(jpconv_model *m, size_t keep) {
 void forget_prompt(jpconv_model *m) {
     llama_memory_clear(llama_get_memory(m->ctx), true);
     m->kept_prompt.clear();
+    m->cached_raw_prefix.clear();
     m->kept_dirty = false;
 }
 
-// 推論の前後で、打ち切りのコールバックを付け外しし、KV キャッシュを「使い回せるプロンプトだけ」の状態に戻す
+// 推論の前後で、打ち切りのコールバックを付け外しし、KV キャッシュを「使い回せるプロンプトだけ」の状態に戻す。
+// !zenz_tokenizer（LFM3 など）で n_seq_max >= 2 の場合は、系列1に保存した system プレフィックスを保持し系列0だけ消す
 class Session {
 public:
     Session(jpconv_model *m, uint64_t started_at) : m_(m), abort_{m, started_at} {
-        if (!m->reuse_prompt || m->kept_dirty) forget_prompt(m);
+        if (m->kept_dirty || !m->reuse_prompt) {
+            forget_prompt(m);
+        } else if (!m->shared->zenz_tokenizer && m->n_seq_max >= 2) {
+            llama_memory_seq_rm(llama_get_memory(m->ctx), 0, -1, -1);
+        }
         llama_set_abort_callback(m->ctx, abort_cb, &abort_);
     }
     ~Session() {
         llama_set_abort_callback(m_->ctx, nullptr, nullptr);
-        if (!m_->reuse_prompt || m_->kept_dirty) {
+        if (m_->kept_dirty || !m_->reuse_prompt) {
             forget_prompt(m_);
+        } else if (!m_->shared->zenz_tokenizer) {
+            if (m_->n_seq_max >= 2) {
+                llama_memory_t mem = llama_get_memory(m_->ctx);
+                llama_memory_seq_rm(mem, 0, -1, -1);
+                for (int s = 2; s < m_->n_seq_max; ++s) llama_memory_seq_rm(mem, s, -1, -1);
+            } else {
+                forget_prompt(m_);
+            }
         } else {
             trim_to_prompt(m_, m_->kept_prompt.size());
         }
@@ -268,58 +348,122 @@ struct Beam {
     llama_seq_id seq;
     llama_pos pos;            // 次に置くトークンの位置
     std::string text;
+    size_t chars = 0;
     float logprob = 0;
     bool done = false;
     int batch_index = -1;     // 直前のバッチで logits を取る位置
-    // 終端が出ないまま打ち切ったときに使う、「ここで終わる確率が一番高かった地点」
-    std::string best_stop_text;
+    // 終端が出ないまま打ち切ったときに使う、「ここで終わる確率が一番高かった地点」（text の先頭からのバイト長）
+    size_t best_stop_bytes = 0;
     float best_stop_logprob = -INFINITY;
 };
 
 // 系列0がプロンプトだけを持っている状態から、候補をまとめて採点する。
-// first は「プロンプトの直後」を予測する logits。scores[i] は終端まで含めた対数確率の和
+// first は「プロンプトの直後」を予測する logits。scores[i] は終端まで含めた対数確率の和。
+// 1 回の decode で logits=true にするトークン数が n_outputs_max（および KV 残り容量・系列数）を
+// 超える場合は、自動的に複数バッチに分割して安全に実行する。
 int score_from_prompt(jpconv_model *m, size_t n_prompt, const std::vector<float> &first,
                       const std::vector<std::vector<llama_token>> &cands,
                       llama_batch &batch, const AbortState &abort, float *scores) {
-    const float first_lse = log_sum_exp(first.data(), m->n_vocab);
-    for (size_t i = 1; i < cands.size(); ++i) {
-        llama_memory_seq_cp(llama_get_memory(m->ctx), 0, static_cast<llama_seq_id>(i), -1, -1);
-    }
-    // 全候補のトークンを1つのバッチで流す
-    batch.n_tokens = 0;
-    std::vector<int> start(cands.size());
-    for (size_t i = 0; i < cands.size(); ++i) {
-        start[i] = batch.n_tokens;
-        for (size_t j = 0; j < cands[i].size(); ++j) {
-            batch_add(batch, cands[i][j], static_cast<llama_pos>(n_prompt + j), static_cast<llama_seq_id>(i), true);
-        }
-    }
-    if (int rc = decode(m, batch, abort); rc != JPCONV_OK) return rc;
+    const int n_vocab = m->shared->n_vocab;
+    const float first_lse = analyze_logits(first.data(), n_vocab).lse;
+    const size_t max_out = static_cast<size_t>(std::max(1, m->n_outputs_max));
+    const size_t max_ctx_room = n_prompt < static_cast<size_t>(m->n_ctx) ? static_cast<size_t>(m->n_ctx) - n_prompt : 0;
+    const size_t max_seqs = static_cast<size_t>(std::max(1, m->n_seq_max));
+    llama_memory_t mem = llama_get_memory(m->ctx);
 
-    for (size_t i = 0; i < cands.size(); ++i) {
-        const auto &c = cands[i];
-        float lp = first[c[0]] - first_lse;
-        for (size_t j = 0; j < c.size(); ++j) {
-            const float *lg = llama_get_logits_ith(m->ctx, start[i] + static_cast<int>(j));
-            const float lse = log_sum_exp(lg, m->n_vocab);
-            if (j + 1 < c.size()) {
-                lp += lg[c[j + 1]] - lse;
-            } else {
-                lp += terminator_logprob(m, lg, lse);
+    std::vector<int> start;
+    size_t idx = 0;
+    bool first_chunk = true;
+    while (idx < cands.size()) {
+        if (cancelled(abort)) return JPCONV_CANCELLED;
+        if (!first_chunk) trim_to_prompt(m, n_prompt);
+        first_chunk = false;
+
+        if (cands[idx].size() > max_ctx_room) return JPCONV_ERR_INVALID;
+
+        // 単一候補だけで n_outputs_max を超える場合は、系列 0 で max_out ずつ分割して採点する
+        if (cands[idx].size() > max_out) {
+            const auto &c = cands[idx];
+            float lp = first[c[0]] - first_lse;
+            for (size_t off = 0; off < c.size(); off += max_out) {
+                const size_t len = std::min(c.size() - off, max_out);
+                batch.n_tokens = 0;
+                for (size_t j = 0; j < len; ++j) {
+                    batch_add(batch, c[off + j], static_cast<llama_pos>(n_prompt + off + j), 0, true);
+                }
+                if (int rc = decode(m, batch, abort); rc != JPCONV_OK) return rc;
+                for (size_t j = 0; j < len; ++j) {
+                    const float *lg = llama_get_logits_ith(m->ctx, static_cast<int>(j));
+                    const float lse = analyze_logits(lg, n_vocab).lse;
+                    if (off + j + 1 < c.size()) {
+                        lp += lg[c[off + j + 1]] - lse;
+                    } else {
+                        lp += terminator_logprob(m, lg, lse);
+                    }
+                }
+            }
+            scores[idx] = lp;
+            ++idx;
+            continue;
+        }
+
+        size_t end = idx;
+        size_t chunk_tokens = 0;
+        while (end < cands.size() && (end - idx) < max_seqs) {
+            const size_t sz = cands[end].size();
+            if (sz > max_out || chunk_tokens + sz > max_out || chunk_tokens + sz > max_ctx_room) break;
+            chunk_tokens += sz;
+            ++end;
+        }
+        const size_t chunk_n = end - idx;
+        for (size_t k = 1; k < chunk_n; ++k) {
+            llama_memory_seq_cp(mem, 0, static_cast<llama_seq_id>(k), -1, -1);
+        }
+        batch.n_tokens = 0;
+        start.resize(chunk_n);
+        for (size_t k = 0; k < chunk_n; ++k) {
+            const auto &c = cands[idx + k];
+            start[k] = batch.n_tokens;
+            for (size_t j = 0; j < c.size(); ++j) {
+                batch_add(batch, c[j], static_cast<llama_pos>(n_prompt + j), static_cast<llama_seq_id>(k), true);
             }
         }
-        scores[i] = lp;
+        if (int rc = decode(m, batch, abort); rc != JPCONV_OK) return rc;
+
+        for (size_t k = 0; k < chunk_n; ++k) {
+            const auto &c = cands[idx + k];
+            float lp = first[c[0]] - first_lse;
+            for (size_t j = 0; j < c.size(); ++j) {
+                const float *lg = llama_get_logits_ith(m->ctx, start[k] + static_cast<int>(j));
+                const float lse = analyze_logits(lg, n_vocab).lse;
+                if (j + 1 < c.size()) {
+                    lp += lg[c[j + 1]] - lse;
+                } else {
+                    lp += terminator_logprob(m, lg, lse);
+                }
+            }
+            scores[idx + k] = lp;
+        }
+        idx = end;
     }
     return JPCONV_OK;
 }
 
 llama_token argmax(const float *logits, int n) {
-    return static_cast<llama_token>(std::max_element(logits, logits + n) - logits);
+    int best = 0;
+    float mx = logits[0];
+    for (int i = 1; i < n; ++i) {
+        if (logits[i] > mx) {
+            mx = logits[i];
+            best = i;
+        }
+    }
+    return static_cast<llama_token>(best);
 }
 
 std::string to_text(const jpconv_model *m, const std::vector<llama_token> &tokens) {
     std::string out;
-    for (llama_token t : tokens) out += m->pieces[t];
+    for (llama_token t : tokens) out += m->shared->pieces[t];
     return out;
 }
 
@@ -376,22 +520,21 @@ public:
     }
 
     // tokens の後ろを、終端が出るか上限に届くまで1文字ずつ書き足す。
-    // on_step(logits, 選んだトークン) は、書き足す前の各位置で呼ぶ
+    // pick_step(logits) は各位置で選んだトークンを返す（同時に別候補記録・対数確率集計を行える）
     template <class F>
-    int extend(std::vector<llama_token> &tokens, size_t max_tokens, size_t max_chars, bool &ended, F on_step) {
+    int extend(std::vector<llama_token> &tokens, size_t max_tokens, size_t max_chars, bool &ended, F pick_step) {
         ended = false;
         if (int rc = feed(tokens, tokens.size()); rc != JPCONV_OK) return rc;
         size_t chars = count_chars(to_text(m_, tokens));
         const float *lg = logits_for(tokens.size());
         while (true) {
-            const llama_token t = argmax(lg, m_->n_vocab);
-            on_step(lg, t);
-            if (m_->is_terminator[t]) {
+            const llama_token t = pick_step(lg);
+            if (m_->shared->is_terminator[t]) {
                 ended = true;
                 break;
             }
             tokens.push_back(t);
-            chars += count_chars(m_->pieces[t]);
+            chars += count_chars(m_->shared->pieces[t]);
             if (tokens.size() >= max_tokens || chars > max_chars) break;
             batch_.n_tokens = 0;
             batch_add(batch_, t, static_cast<llama_pos>(prompt_.size() + tokens.size() - 1), 0, true);
@@ -402,11 +545,30 @@ public:
         return JPCONV_OK;
     }
 
-    // 系列0をプロンプトだけにし、ほかの系列を空にする
+    // 系列0をプロンプトだけにし、ほかの系列を空にする。
+    // 呼び出し元（score_from_prompt / complete_alternatives）はこの直後の logits を使わないため、
+    // プロンプトがすでに KV キャッシュに載っていれば llama_decode を呼ばずに巻き戻すだけでよい
     int rewind_to_prompt() {
         llama_memory_t mem = llama_get_memory(m_->ctx);
         for (int s = 1; s < m_->n_seq_max; ++s) llama_memory_seq_rm(mem, s, -1, -1);
-        return feed({}, 0);
+        const size_t n = prompt_.size();
+        if (prompt_fed_) {
+            llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(n), -1);
+            fed_.clear();
+            return JPCONV_OK;
+        }
+        const size_t kept = reuse_kept_prompt(m_, prompt_, false);
+        if (kept < n) {
+            batch_.n_tokens = 0;
+            for (size_t i = kept; i < n; ++i) {
+                batch_add(batch_, prompt_[i], static_cast<llama_pos>(i), 0, false);
+            }
+            if (int rc = decode(m_, batch_, abort_); rc != JPCONV_OK) return rc;
+        }
+        fed_.clear();
+        prompt_fed_ = true;
+        m_->kept_prompt = prompt_;
+        return JPCONV_OK;
     }
 
     jpconv_model *model() const { return m_; }
@@ -427,7 +589,7 @@ private:
 // 検証役が迷った位置から作る別候補
 struct Alternative {
     std::vector<llama_token> tokens;
-    float logprob;   // ここまでの対数確率（並べる目安）
+    float logprob;   // ここまでの対数確率（complete == true なら終端込みの完全対数確率）
     bool complete;   // これで終わり（続きを書かなくてよい）
 };
 
@@ -455,10 +617,10 @@ int complete_alternatives(Track &writer, size_t n_prompt, std::vector<Alternativ
         batch.n_tokens = 0;
         std::vector<Seq> next;
         for (Seq &s : live) {
-            const llama_token t = argmax(llama_get_logits_ith(m->ctx, s.row), m->n_vocab);
-            if (m->is_terminator[t]) continue;
+            const llama_token t = argmax(llama_get_logits_ith(m->ctx, s.row), m->shared->n_vocab);
+            if (m->shared->is_terminator[t]) continue;
             s.alt->tokens.push_back(t);
-            s.chars += count_chars(m->pieces[t]);
+            s.chars += count_chars(m->shared->pieces[t]);
             if (s.alt->tokens.size() >= max_tokens || s.chars > max_chars) continue;
             s.row = batch.n_tokens;
             batch_add(batch, t, static_cast<llama_pos>(n_prompt + s.alt->tokens.size() - 1), s.seq, true);
@@ -469,18 +631,78 @@ int complete_alternatives(Track &writer, size_t n_prompt, std::vector<Alternativ
     return JPCONV_OK;
 }
 
+// ChatML のシステムブロック終端（`<|im_end|>\n` の終わり、または `<|im_start|>user\n` の直前）を検出する
+size_t find_raw_prefix_end(std::string_view prompt) {
+    constexpr std::string_view kImEndNl = "<|im_end|>\n";
+    const size_t pos = prompt.find(kImEndNl);
+    if (pos != std::string_view::npos) {
+        const size_t end = pos + kImEndNl.size();
+        if (end < prompt.size()) return end;
+    }
+    constexpr std::string_view kUserStart = "<|im_start|>user\n";
+    const size_t upos = prompt.find(kUserStart);
+    if (upos != std::string_view::npos && upos > 0) return upos;
+    return 0;
+}
+
 }  // namespace
 
 namespace {
+
+jpconv_model *create_context_for_shared(std::shared_ptr<SharedModel> shared, const jpconv_model_params *params) {
+    const int n_threads = params && params->n_threads > 0 ? params->n_threads : 4;
+    const int n_seq_max = params && params->n_seq_max > 0 ? params->n_seq_max : 16;
+    const int n_ctx = params && params->n_ctx > 0 ? params->n_ctx : 1024;
+    const int n_ubatch = std::min(n_ctx, 512);
+    int n_outputs_max = params && params->n_outputs_max > 0
+                            ? params->n_outputs_max
+                            : (!shared->zenz_tokenizer ? 1 : std::min(n_ctx, 512));
+    // llama_context::output_reserve は n_outputs_max >= n_seq_max を要求するため下限をそろえる
+    n_outputs_max = std::min(n_outputs_max, n_ctx);
+    n_outputs_max = std::max(n_outputs_max, std::min(n_seq_max, n_ctx));
+
+    llama_context_params cp = llama_context_default_params();
+    cp.n_ctx = n_ctx;
+    cp.n_batch = n_ctx;
+    cp.n_ubatch = n_ubatch;
+    cp.n_seq_max = n_seq_max;
+    cp.n_outputs_max = static_cast<uint32_t>(n_outputs_max);
+    // 推論のスレッドは llama.cpp に任せる（推論のたびに作って捨てる）。作ったものを使い回す形（ggml_threadpool）も試したが、
+    // Galaxy S25 Edge では速くならず、ばらつきが大きくなった（候補出しと確かめ直しの合計の中央値 72〜78ms → 65〜122ms）
+    cp.n_threads = n_threads;
+    cp.n_threads_batch = n_threads;
+    // 系列どうしでプロンプトを共有するので、KV キャッシュは1つにまとめる
+    cp.kv_unified = true;
+    cp.no_perf = true;
+    if (!shared->offload_kqv) cp.offload_kqv = false;
+
+    llama_context *ctx = nullptr;
+    if (params && params->kv_q8 != 0) {
+        llama_context_params cp_q8 = cp;
+        cp_q8.type_k = GGML_TYPE_Q8_0;
+        cp_q8.type_v = GGML_TYPE_Q8_0;
+        ctx = llama_init_from_model(shared->model, cp_q8);
+    }
+    if (!ctx) {
+        ctx = llama_init_from_model(shared->model, cp);
+    }
+    if (!ctx) return nullptr;
+
+    auto *m = new jpconv_model();
+    m->shared = std::move(shared);
+    m->ctx = ctx;
+    m->batch = llama_batch_init(n_ctx, 0, 1);
+    m->n_seq_max = n_seq_max;
+    m->n_ctx = n_ctx;
+    m->n_ubatch = static_cast<int>(llama_n_ubatch(ctx));
+    m->n_outputs_max = n_outputs_max;
+    return m;
+}
 
 // gguf_path のモデルを読む。file を渡したら、そのファイルのいまの位置から始まるモデルを読む（gguf_path は使わない）
 jpconv_model *load_model(const char *gguf_path, FILE *file, const jpconv_model_params *params) {
     static std::once_flag backend_once;
     std::call_once(backend_once, [] { llama_backend_init(); });
-
-    const int n_threads = params && params->n_threads > 0 ? params->n_threads : 4;
-    const int n_seq_max = params && params->n_seq_max > 0 ? params->n_seq_max : 16;
-    const int n_ctx = params && params->n_ctx > 0 ? params->n_ctx : 1024;
 
     const bool zenz_tokenizer = !params || params->disable_zenz_tokenizer == 0;
     // zenz の GGUF は前処理の種類を "gpt2-small-japanese-char" と名乗るが、本家 llama.cpp はこの名前を知らない。
@@ -505,49 +727,32 @@ jpconv_model *load_model(const char *gguf_path, FILE *file, const jpconv_model_p
     llama_model *model = file ? llama_model_load_from_file_ptr(file, mp) : llama_model_load_from_file(gguf_path, mp);
     if (!model) return nullptr;
 
-    llama_context_params cp = llama_context_default_params();
-    cp.n_ctx = n_ctx;
-    cp.n_batch = n_ctx;
-    cp.n_ubatch = 512;
-    cp.n_seq_max = n_seq_max;
-    // 推論のスレッドは llama.cpp に任せる（推論のたびに作って捨てる）。作ったものを使い回す形（ggml_threadpool）も試したが、
-    // Galaxy S25 Edge では速くならず、ばらつきが大きくなった（候補出しと確かめ直しの合計の中央値 72〜78ms → 65〜122ms）
-    cp.n_threads = n_threads;
-    cp.n_threads_batch = n_threads;
-    // 系列どうしでプロンプトを共有するので、KV キャッシュは1つにまとめる
-    cp.kv_unified = true;
-    cp.no_perf = true;
-    if (mp.n_gpu_layers == 0) cp.offload_kqv = false;
-    llama_context *ctx = llama_init_from_model(model, cp);
-    if (!ctx) {
-        llama_model_free(model);
-        return nullptr;
-    }
-
-    auto *m = new jpconv_model();
-    m->model = model;
-    m->ctx = ctx;
-    m->batch = llama_batch_init(n_ctx, 0, 1);
-    m->vocab = llama_model_get_vocab(model);
-    m->n_vocab = llama_vocab_n_tokens(m->vocab);
-    m->n_seq_max = n_seq_max;
-    m->n_ctx = n_ctx;
-    m->n_ubatch = static_cast<int>(llama_n_ubatch(ctx));
-    m->zenz_tokenizer = zenz_tokenizer;
-    // 汎用モデルの生プロンプトは毎回変わるので、zenz 用のプロンプト再利用はしない
-    if (!zenz_tokenizer) m->reuse_prompt = false;
-    m->is_terminator.resize(m->n_vocab);
-    m->pieces.resize(m->n_vocab);
+    auto shared = std::make_shared<SharedModel>();
+    shared->model = model;
+    shared->vocab = llama_model_get_vocab(model);
+    shared->n_vocab = llama_vocab_n_tokens(shared->vocab);
+    shared->zenz_tokenizer = zenz_tokenizer;
+    shared->offload_kqv = mp.n_gpu_layers > 0;
+    shared->is_terminator.resize(shared->n_vocab);
+    shared->pieces.resize(shared->n_vocab);
     char buf[64];
-    for (int t = 0; t < m->n_vocab; ++t) {
-        const int n = llama_token_to_piece(m->vocab, t, buf, sizeof(buf), 0, false);
-        if (n > 0) m->pieces[t].assign(buf, n);
-        if (llama_vocab_is_eog(m->vocab, t) || (zenz_tokenizer && contains_tag(m->pieces[t]))) {
-            m->is_terminator[t] = true;
-            m->terminators.push_back(t);
+    std::vector<char> large_buf;
+    for (int t = 0; t < shared->n_vocab; ++t) {
+        int n = llama_token_to_piece(shared->vocab, t, buf, sizeof(buf), 0, false);
+        if (n > 0) {
+            shared->pieces[t].assign(buf, static_cast<size_t>(n));
+        } else if (n < 0) {
+            const int need = -n;
+            if (static_cast<int>(large_buf.size()) < need) large_buf.resize(static_cast<size_t>(need));
+            n = llama_token_to_piece(shared->vocab, t, large_buf.data(), need, 0, false);
+            if (n > 0) shared->pieces[t].assign(large_buf.data(), static_cast<size_t>(n));
+        }
+        if (llama_vocab_is_eog(shared->vocab, t) || (zenz_tokenizer && contains_tag(shared->pieces[t]))) {
+            shared->is_terminator[t] = true;
+            shared->terminators.push_back(t);
         }
     }
-    return m;
+    return create_context_for_shared(std::move(shared), params);
 }
 
 }  // namespace
@@ -586,13 +791,21 @@ jpconv_model *jpconv_model_load_fd(int fd, int64_t offset, const jpconv_model_pa
 #endif
 }
 
+jpconv_model *jpconv_model_fork(jpconv_model *src, const jpconv_model_params *params) {
+    if (!src || !src->shared) return nullptr;
+    return create_context_for_shared(src->shared, params);
+}
+
 void jpconv_model_free(jpconv_model *m) {
     if (!m) return;
     jpconv_cancel(m);
-    std::lock_guard<std::mutex> lock(m->mutex);
-    llama_batch_free(m->batch);
-    llama_free(m->ctx);
-    llama_model_free(m->model);
+    {
+        std::lock_guard<std::mutex> lock(m->mutex);
+        llama_batch_free(m->batch);
+        llama_free(m->ctx);
+        m->ctx = nullptr;
+        m->shared.reset();
+    }
     delete m;
 }
 
@@ -622,7 +835,7 @@ int jpconv_generate(jpconv_model *m,
     if (cancelled(abort)) return JPCONV_CANCELLED;
 
     const Conditions cond = to_conditions(cond_in, reading);
-    const bool has_context = !sanitize_field(cond.left_context).empty();
+    const bool has_context = !cond.left_context.empty();
     const bool with_no_context = has_context && params->include_no_context;
     int n_branches = std::max(1, std::min(params->n_branches, m->n_seq_max - (with_no_context ? 1 : 0)));
     const int max_tokens = std::max(1, params->max_tokens);
@@ -650,6 +863,7 @@ int jpconv_generate(jpconv_model *m,
     if (n_branches < 1) return JPCONV_ERR_INVALID;
 
     llama_batch &batch = m->batch;
+    const int n_vocab = m->shared->n_vocab;
 
     // プロンプトを流す（各系列の最後の位置だけ logits を取る）。系列0は、前回と同じ先頭部分を流し直さない
     std::vector<int> last_index(prompts.size());
@@ -669,29 +883,35 @@ int jpconv_generate(jpconv_model *m,
     std::vector<Beam> beams;
     {
         const float *lg = llama_get_logits_ith(m->ctx, last_index[0]);
-        const float lse = log_sum_exp(lg, m->n_vocab);
-        const auto top = top_k(lg, m->n_vocab, n_branches);
+        int top_stack[64];
+        std::vector<int> top_heap;
+        int *top_ptr = top_stack;
+        if (n_branches > 64) {
+            top_heap.resize(static_cast<size_t>(n_branches));
+            top_ptr = top_heap.data();
+        }
+        int top_count = 0;
+        const float lse = analyze_logits_topk(lg, n_vocab, n_branches, top_ptr, top_count);
         llama_seq_id next_seq = static_cast<llama_seq_id>(prompts.size());
-        for (size_t r = 0; r < top.size(); ++r) {
+        for (int r = 0; r < top_count; ++r) {
             Beam b;
             b.seq = r == 0 ? 0 : next_seq++;
             b.pos = static_cast<llama_pos>(prompts[0].size());
             if (r > 0) llama_memory_seq_cp(llama_get_memory(m->ctx), 0, b.seq, -1, -1);
             b.text.clear();
-            b.logprob = lg[top[r]] - lse;
-            b.batch_index = top[r];  // ここでは「選んだトークン」を一時的に入れておく
-            beams.push_back(b);
+            b.logprob = lg[top_ptr[r]] - lse;
+            b.batch_index = top_ptr[r];  // ここでは「選んだトークン」を一時的に入れておく
+            beams.push_back(std::move(b));
         }
         if (with_no_context) {
             const float *lg1 = llama_get_logits_ith(m->ctx, last_index[1]);
-            const float lse1 = log_sum_exp(lg1, m->n_vocab);
-            const llama_token t = argmax(lg1, m->n_vocab);
+            const LogitsStats st1 = analyze_logits(lg1, n_vocab);
             Beam b;
             b.seq = 1;
             b.pos = static_cast<llama_pos>(prompts[1].size());
-            b.logprob = lg1[t] - lse1;
-            b.batch_index = t;
-            beams.insert(beams.begin() + 1, b);
+            b.logprob = lg1[st1.argmax] - st1.lse;
+            b.batch_index = st1.argmax;
+            beams.insert(beams.begin() + 1, std::move(b));
         }
     }
 
@@ -718,16 +938,20 @@ int jpconv_generate(jpconv_model *m,
             Beam &b = beams[i];
             if (b.done) continue;
             const llama_token t = chosen[i];
-            if (m->is_terminator[t]) {
+            if (m->shared->is_terminator[t]) {
                 b.done = true;
                 if (!b.text.empty()) finished.push_back({b.text, b.logprob, b.seq == 0});
                 continue;
             }
-            b.text += m->pieces[t];
-            if (step + 1 == max_tokens || count_chars(b.text) > max_chars) {
+            const std::string &piece = m->shared->pieces[t];
+            b.text += piece;
+            b.chars += count_chars(piece);
+            if (step + 1 == max_tokens || b.chars > max_chars) {
                 // 終端が出ないまま長くなりすぎた。捨てずに、終わる確率が一番高かった地点までを候補にする
                 b.done = true;
-                if (!b.best_stop_text.empty()) finished.push_back({b.best_stop_text, b.best_stop_logprob, b.seq == 0});
+                if (b.best_stop_bytes > 0) {
+                    finished.push_back({b.text.substr(0, b.best_stop_bytes), b.best_stop_logprob, b.seq == 0});
+                }
                 continue;
             }
             b.batch_index = batch.n_tokens;
@@ -739,14 +963,15 @@ int jpconv_generate(jpconv_model *m,
             Beam &b = beams[i];
             if (b.done) continue;
             const float *lg = llama_get_logits_ith(m->ctx, b.batch_index);
-            const float lse = log_sum_exp(lg, m->n_vocab);
+            const LogitsStats st = analyze_logits(lg, n_vocab);
+            const float lse = st.lse;
             const float term_lp = terminator_logprob(m, lg, lse);
-            const llama_token t = argmax(lg, m->n_vocab);
+            const llama_token t = st.argmax;
             if (b.logprob + term_lp > b.best_stop_logprob) {
                 b.best_stop_logprob = b.logprob + term_lp;
-                b.best_stop_text = b.text;
+                b.best_stop_bytes = b.text.size();
             }
-            if (m->is_terminator[t]) {
+            if (m->shared->is_terminator[t]) {
                 // ここで終わるのが一番ありそう。終端はどれか1つが出ればよいので、終端全体の確率で数える
                 b.logprob += term_lp;
             } else {
@@ -792,7 +1017,8 @@ int jpconv_generate_raw(jpconv_model *m, const char *prompt, int max_tokens, cha
     const AbortState &abort = session.abort_state();
     if (cancelled(abort)) return JPCONV_CANCELLED;
 
-    const std::vector<llama_token> prompt_tokens = tokenize(m, prompt);
+    const std::string_view prompt_sv(prompt);
+    const std::vector<llama_token> prompt_tokens = tokenize(m, prompt_sv);
     if (prompt_tokens.empty() || prompt_tokens.size() >= static_cast<size_t>(m->n_ctx)) return JPCONV_ERR_INVALID;
     // 文脈長に収まる範囲で生成する
     const int room = m->n_ctx - static_cast<int>(prompt_tokens.size());
@@ -800,21 +1026,75 @@ int jpconv_generate_raw(jpconv_model *m, const char *prompt, int max_tokens, cha
     if (max_tokens <= 0) return JPCONV_ERR_INVALID;
 
     llama_batch &batch = m->batch;
-    batch.n_tokens = 0;
-    // タガーのように同じ system プロンプトを繰り返すとき、前回と同じ先頭部分は流し直さない
-    const size_t kept = reuse_kept_prompt(m, prompt_tokens, true);
-    for (size_t i = kept; i < prompt_tokens.size(); ++i) {
-        batch_add(batch, prompt_tokens[i], static_cast<llama_pos>(i), 0, i + 1 == prompt_tokens.size());
+    llama_memory_t mem = llama_get_memory(m->ctx);
+    int rc = JPCONV_OK;
+
+    // LFM3 のようなハイブリッド再帰モデルでは系列0の部分ロールバック（seq_rm(0, keep, -1)）が効かない。
+    // 代わりに n_seq_max >= 2 のとき、固定 system プレフィックスを系列1へキャッシュし、
+    // 毎回の呼び出しでは seq_rm(0, -1, -1) → seq_cp(1, 0, -1, -1) で Attention KV と再帰状態の両方を複製して
+    // ユーザー部以降だけを流す。
+    size_t prefix_len = 0;
+    if (m->reuse_prompt && m->n_seq_max >= 2) {
+        const size_t prefix_bytes = find_raw_prefix_end(prompt_sv);
+        if (prefix_bytes > 0) {
+            const std::vector<llama_token> prefix_tokens = tokenize(m, prompt_sv.substr(0, prefix_bytes));
+            if (!prefix_tokens.empty() && prefix_tokens.size() < prompt_tokens.size() &&
+                std::equal(prefix_tokens.begin(), prefix_tokens.end(), prompt_tokens.begin())) {
+                prefix_len = prefix_tokens.size();
+            }
+        }
     }
-    int rc = decode(m, batch, abort);
-    if (rc != JPCONV_OK) return rc;
-    m->kept_prompt = prompt_tokens;
+
+    if (prefix_len > 0) {
+        const bool prefix_hit = m->cached_raw_prefix.size() == prefix_len &&
+                                std::equal(m->cached_raw_prefix.begin(), m->cached_raw_prefix.end(), prompt_tokens.begin());
+        if (!prefix_hit) {
+            llama_memory_seq_rm(mem, 1, -1, -1);
+            m->cached_raw_prefix.clear();
+            batch.n_tokens = 0;
+            for (size_t i = 0; i < prefix_len; ++i) {
+                batch_add(batch, prompt_tokens[i], static_cast<llama_pos>(i), 1, false);
+            }
+            rc = decode(m, batch, abort);
+            if (rc != JPCONV_OK) {
+                llama_memory_seq_rm(mem, 1, -1, -1);
+                return rc;
+            }
+            m->cached_raw_prefix.assign(prompt_tokens.begin(), prompt_tokens.begin() + static_cast<ptrdiff_t>(prefix_len));
+        }
+        llama_memory_seq_rm(mem, 0, -1, -1);
+        llama_memory_seq_cp(mem, 1, 0, -1, -1);
+        batch.n_tokens = 0;
+        for (size_t i = prefix_len; i < prompt_tokens.size(); ++i) {
+            batch_add(batch, prompt_tokens[i], static_cast<llama_pos>(i), 0, i + 1 == prompt_tokens.size());
+        }
+        rc = decode(m, batch, abort);
+        if (rc != JPCONV_OK) return rc;
+    } else if (m->shared->zenz_tokenizer && m->reuse_prompt) {
+        batch.n_tokens = 0;
+        const size_t kept = reuse_kept_prompt(m, prompt_tokens, true);
+        for (size_t i = kept; i < prompt_tokens.size(); ++i) {
+            batch_add(batch, prompt_tokens[i], static_cast<llama_pos>(i), 0, i + 1 == prompt_tokens.size());
+        }
+        rc = decode(m, batch, abort);
+        if (rc != JPCONV_OK) return rc;
+        m->kept_prompt = prompt_tokens;
+    } else {
+        llama_memory_seq_rm(mem, 0, -1, -1);
+        batch.n_tokens = 0;
+        for (size_t i = 0; i < prompt_tokens.size(); ++i) {
+            batch_add(batch, prompt_tokens[i], static_cast<llama_pos>(i), 0, i + 1 == prompt_tokens.size());
+        }
+        rc = decode(m, batch, abort);
+        if (rc != JPCONV_OK) return rc;
+    }
 
     size_t written = 0;
+    const int n_vocab = m->shared->n_vocab;
     for (int i = 0; i < max_tokens; ++i) {
-        const llama_token t = argmax(llama_get_logits_ith(m->ctx, batch.n_tokens - 1), m->n_vocab);
-        if (m->is_terminator[t]) break;
-        const std::string &piece = m->pieces[t];
+        const llama_token t = argmax(llama_get_logits_ith(m->ctx, batch.n_tokens - 1), n_vocab);
+        if (m->shared->is_terminator[t]) break;
+        const std::string &piece = m->shared->pieces[t];
         if (written + piece.size() + 1 > static_cast<size_t>(out_size)) return JPCONV_ERR_BUFFER;
         std::memcpy(out + written, piece.data(), piece.size());
         written += piece.size();
@@ -825,6 +1105,8 @@ int jpconv_generate_raw(jpconv_model *m, const char *prompt, int max_tokens, cha
             if (rc != JPCONV_OK) return rc;
         }
     }
+    // max_tokens 到達等でマルチバイト UTF-8 文字の途中で切れた場合、末尾の不完全バイト列を落とす
+    written = trim_incomplete_utf8(out, written);
     out[written] = '\0';
     return static_cast<int>(written);
 }
@@ -835,35 +1117,34 @@ int jpconv_score(jpconv_model *m,
                  const char *const *candidates, int n_candidates,
                  float *scores) {
     if (!m || !reading || !candidates || !scores || n_candidates <= 0) return JPCONV_ERR_INVALID;
-    if (n_candidates > m->n_seq_max) return JPCONV_ERR_INVALID;
     const uint64_t started_at = m->generation.load();
     std::lock_guard<std::mutex> lock(m->mutex);
     Session session(m, started_at);
     const AbortState &abort = session.abort_state();
+    if (cancelled(abort)) return JPCONV_CANCELLED;
 
     const auto prompt = tokenize(m, build_prompt(to_conditions(cond_in, reading), reading));
-    if (prompt.empty()) return JPCONV_ERR_INVALID;
+    if (prompt.empty() || prompt.size() >= static_cast<size_t>(m->n_ctx)) return JPCONV_ERR_INVALID;
     std::vector<std::vector<llama_token>> cands(n_candidates);
-    size_t total = prompt.size();
     for (int i = 0; i < n_candidates; ++i) {
+        if (cancelled(abort)) return JPCONV_CANCELLED;
         if (!candidates[i] || !*candidates[i]) return JPCONV_ERR_INVALID;
         cands[i] = tokenize(m, candidates[i]);
         if (cands[i].empty()) return JPCONV_ERR_INVALID;
-        total += cands[i].size();
+        if (prompt.size() + cands[i].size() > static_cast<size_t>(m->n_ctx)) return JPCONV_ERR_INVALID;
     }
-    if (total > static_cast<size_t>(m->n_ctx)) return JPCONV_ERR_INVALID;
 
     llama_batch &batch = m->batch;
 
-    // プロンプトを1回だけ流し、全候補の系列にコピーする
+    // プロンプトを1回だけ流し、候補群は n_outputs_max・n_ctx・n_seq_max に収まる範囲でバッチ分割して採点する
     batch.n_tokens = 0;
     for (size_t i = reuse_kept_prompt(m, prompt, true); i < prompt.size(); ++i) {
         batch_add(batch, prompt[i], static_cast<llama_pos>(i), 0, i + 1 == prompt.size());
     }
     if (int rc = decode(m, batch, abort); rc != JPCONV_OK) return rc;
     m->kept_prompt = prompt;
-    std::vector<float> first(m->n_vocab);
-    std::memcpy(first.data(), llama_get_logits_ith(m->ctx, batch.n_tokens - 1), sizeof(float) * m->n_vocab);
+    std::vector<float> first(m->shared->n_vocab);
+    std::memcpy(first.data(), llama_get_logits_ith(m->ctx, batch.n_tokens - 1), sizeof(float) * m->shared->n_vocab);
     if (int rc = score_from_prompt(m, prompt.size(), first, cands, batch, abort, scores); rc != JPCONV_OK) return rc;
     return JPCONV_OK;
 }
@@ -883,7 +1164,7 @@ int jpconv_refine(jpconv_model *drafter, jpconv_model *v,
     if (n_drafts < 0 || (n_drafts > 0 && !drafts)) return JPCONV_ERR_INVALID;
     if (drafter == v) drafter = nullptr;
     // 下書き役と検証役は同じ語彙でなければならない（zenz の xsmall と small は同じ）
-    if (drafter && drafter->n_vocab != v->n_vocab) return JPCONV_ERR_INVALID;
+    if (drafter && drafter->shared->n_vocab != v->shared->n_vocab) return JPCONV_ERR_INVALID;
 
     const uint64_t v_started = v->generation.load();
     const uint64_t d_started = drafter ? drafter->generation.load() : 0;
@@ -902,6 +1183,7 @@ int jpconv_refine(jpconv_model *drafter, jpconv_model *v,
     auto is_cancelled = [&] { return cancelled(v_abort) || (drafter && cancelled(d_session->abort_state())); };
     if (is_cancelled()) return JPCONV_CANCELLED;
 
+    const int n_vocab = v->shared->n_vocab;
     const auto prompt = tokenize(v, build_prompt(to_conditions(cond_in, reading), reading));
     const size_t n = prompt.size();
     const size_t n_ctx = static_cast<size_t>(drafter ? std::min(v->n_ctx, drafter->n_ctx) : v->n_ctx);
@@ -928,63 +1210,99 @@ int jpconv_refine(jpconv_model *drafter, jpconv_model *v,
     size_t best_stop_len = 0;
     float best_stop_logprob = -INFINITY;
 
-    // 検証役が accepted の次に g を選んだときに呼ぶ。迷った文字を別候補として覚え、対数確率を足す
-    auto observe = [&](const float *lg, llama_token g) {
-        if (accepted.empty() && first.empty()) first.assign(lg, lg + v->n_vocab);
-        const float lse = log_sum_exp(lg, v->n_vocab);
-        const float term_lp = terminator_logprob(v, lg, lse);
-        const float lp_g = v->is_terminator[g] ? term_lp : lg[g] - lse;
+    // 検証役の logits から argmax・log-sum-exp・上位4候補を 2 パス（ヒープ確保ゼロ）で求め、
+    // 迷った文字を別候補として覚え、対数確率を足して選んだトークンを返す
+    auto observe = [&](const float *lg) -> llama_token {
+        if (accepted.empty() && first.empty()) first.assign(lg, lg + n_vocab);
+        llama_token g;
+        float lse;
+        int top4[4];
+        int top_count = 0;
         if (params->n_alternatives > 0) {
-            for (int t : top_k(lg, v->n_vocab, 4)) {
-                if (t == g || v->is_terminator[t]) continue;
+            lse = analyze_logits_topk(lg, n_vocab, 4, top4, top_count);
+            g = static_cast<llama_token>(top4[0]);
+        } else {
+            const LogitsStats st = analyze_logits(lg, n_vocab);
+            g = st.argmax;
+            lse = st.lse;
+        }
+        const float term_lp = terminator_logprob(v, lg, lse);
+        const float lp_g = v->shared->is_terminator[g] ? term_lp : lg[g] - lse;
+        if (params->n_alternatives > 0) {
+            for (int k = 0; k < top_count; ++k) {
+                const int t = top4[k];
+                if (t == g || v->shared->is_terminator[t]) continue;
                 const float lp_t = lg[t] - lse;
                 if (lp_t - lp_g < alt_min_logratio) continue;
                 Alternative a{accepted, logprob + lp_t, false};
                 a.tokens.push_back(t);
                 alts.push_back(std::move(a));
             }
-            if (!v->is_terminator[g] && !accepted.empty() && term_lp - lp_g >= alt_min_logratio) {
+            if (!v->shared->is_terminator[g] && !accepted.empty() && term_lp - lp_g >= alt_min_logratio) {
                 alts.push_back({accepted, logprob + term_lp, true});
             }
         }
-        if (!v->is_terminator[g] && !accepted.empty() && logprob + term_lp > best_stop_logprob) {
+        if (!v->shared->is_terminator[g] && !accepted.empty() && logprob + term_lp > best_stop_logprob) {
             best_stop_len = accepted.size();
             best_stop_logprob = logprob + term_lp;
         }
         logprob += lp_g;
+        return g;
     };
     auto within_limits = [&] { return accepted.size() < max_tokens && accepted_chars <= max_chars; };
 
+    // drafts[0] のトークン化結果を保持して後の others 構築でも再利用する（二重 tokenize を排除）
+    std::vector<llama_token> first_draft_tokens;
     std::vector<llama_token> draft;
     if (n_drafts > 0 && drafts[0] && *drafts[0]) {
-        draft = tokenize(v, drafts[0]);
+        first_draft_tokens = tokenize(v, drafts[0]);
+        draft = first_draft_tokens;
         if (draft.size() > max_tokens) draft.resize(max_tokens);
     }
-    for (int round = 0; !finished && within_limits(); ++round) {
+    const size_t max_verify_outputs = static_cast<size_t>(std::max(1, v->n_outputs_max));
+    std::vector<llama_token> draft_slice;
+    for (int round = 0; !finished && within_limits();) {
         if (is_cancelled()) return JPCONV_CANCELLED;
         if (draft.empty()) {
             // 書き直しが続くなら、残りは検証役が自分で書いたほうが速い
             if (!drafter || round >= max_rounds) break;
             draft = accepted;
             bool ended;
-            if (int rc = d_track->extend(draft, max_tokens, max_chars, ended, [](const float *, llama_token) {});
-                rc != JPCONV_OK) return rc;
+            if (int rc = d_track->extend(draft, max_tokens, max_chars, ended,
+                                         [n_vocab](const float *lg) { return argmax(lg, n_vocab); });
+                rc != JPCONV_OK) {
+                return rc;
+            }
+        }
+        // 1 回の decode で logits=true が v->n_outputs_max を超えないように検証範囲を区切る
+        const size_t verify_end = std::min(draft.size(), accepted.size() + max_verify_outputs - 1);
+        const std::vector<llama_token> *feed_vec = &draft;
+        if (verify_end < draft.size()) {
+            draft_slice.assign(draft.begin(), draft.begin() + static_cast<ptrdiff_t>(verify_end));
+            feed_vec = &draft_slice;
         }
         // 下書きの残りを1回の推論でまとめて確かめ、最初に食い違った位置で検証役の文字に置き換える
-        if (int rc = v_track.feed(draft, accepted.size()); rc != JPCONV_OK) return rc;
-        for (size_t i = accepted.size(); i <= draft.size() && within_limits(); ++i) {
+        if (int rc = v_track.feed(*feed_vec, accepted.size()); rc != JPCONV_OK) return rc;
+        bool matched_all_slice = true;
+        for (size_t i = accepted.size(); i <= verify_end && within_limits(); ++i) {
             const float *lg = v_track.logits_for(i);
-            const llama_token g = argmax(lg, v->n_vocab);
-            observe(lg, g);
-            if (v->is_terminator[g]) {
+            const llama_token g = observe(lg);
+            if (v->shared->is_terminator[g]) {
                 finished = true;
+                matched_all_slice = false;
                 break;
             }
             accepted.push_back(g);
-            accepted_chars += count_chars(v->pieces[g]);
-            if (i == draft.size() || g != draft[i]) break;
+            accepted_chars += count_chars(v->shared->pieces[g]);
+            if (i == draft.size() || g != draft[i]) {
+                matched_all_slice = false;
+                break;
+            }
         }
-        draft.clear();
+        if (!matched_all_slice || verify_end == draft.size()) {
+            draft.clear();
+            ++round;
+        }
     }
     if (!finished && within_limits()) {
         if (int rc = v_track.extend(accepted, max_tokens, max_chars, finished, observe); rc != JPCONV_OK) return rc;
@@ -1007,31 +1325,53 @@ int jpconv_refine(jpconv_model *drafter, jpconv_model *v,
         if (std::find(others.begin(), others.end(), tokens) != others.end()) return;
         others.push_back(std::move(tokens));
     };
+    if (is_cancelled()) return JPCONV_CANCELLED;
     for (int i = 0; i < n_drafts; ++i) {
-        if (drafts[i] && *drafts[i]) add_other(tokenize(v, drafts[i]));
+        if (is_cancelled()) return JPCONV_CANCELLED;
+        if (i == 0) {
+            if (!first_draft_tokens.empty()) add_other(std::move(first_draft_tokens));
+        } else if (drafts[i] && *drafts[i]) {
+            add_other(tokenize(v, drafts[i]));
+        }
     }
-    // 採点に使える系列の数と文脈長に収める。drafts が多くても、迷った位置から作る候補の枠は残す
+    // 採点に使える系列の数に収める。drafts が多くても、迷った位置から作る候補の枠は残す
     const size_t max_others = static_cast<size_t>(v->n_seq_max);
     const size_t alt_room = std::min<size_t>(std::max(0, params->n_alternatives), max_others / 2);
     if (others.size() > max_others - alt_room) others.resize(max_others - alt_room);
-    if (params->n_alternatives > 0 && !alts.empty() && others.size() < max_others && !first.empty()) {
+    if (params->n_alternatives > 0 && !alts.empty() && !first.empty()) {
         std::stable_sort(alts.begin(), alts.end(),
                          [](const Alternative &a, const Alternative &b) { return a.logprob > b.logprob; });
         Track &writer = drafter ? *d_track : v_track;
-        size_t room = std::min<size_t>(params->n_alternatives, max_others - others.size());
-        room = std::min<size_t>(room, static_cast<size_t>(writer.model()->n_seq_max) - 1);
-        room = std::min<size_t>(room, (n_ctx - n) / max_tokens);
-        if (alts.size() > room) alts.resize(room);
-        if (!alts.empty()) {
-            if (int rc = complete_alternatives(writer, n, alts, max_tokens, max_chars); rc != JPCONV_OK) return rc;
-            for (Alternative &a : alts) add_other(std::move(a.tokens));
+        const size_t max_incomplete = std::min<size_t>(
+            std::min<size_t>(params->n_alternatives, others.size() < max_others ? max_others - others.size() : 0),
+            std::min<size_t>(static_cast<size_t>(std::max(1, writer.model()->n_seq_max) - 1),
+                             (n_ctx - n) / max_tokens));
+        std::vector<Alternative> incomplete;
+        std::vector<std::vector<llama_token>> prescored;
+        size_t taken = 0;
+        for (Alternative &a : alts) {
+            if (taken >= static_cast<size_t>(params->n_alternatives)) break;
+            if (a.complete) {
+                // 既に検証役が終端込みの完全対数確率を計算済みなので、再推論せず直接反映する
+                if (a.tokens.empty() || a.tokens == accepted) continue;
+                if (std::find(prescored.begin(), prescored.end(), a.tokens) != prescored.end()) continue;
+                entries.push_back({to_text(v, a.tokens), a.logprob});
+                // drafts 側に同一トークン列が入っていれば再採点対象から除く
+                others.erase(std::remove(others.begin(), others.end(), a.tokens), others.end());
+                prescored.push_back(std::move(a.tokens));
+                ++taken;
+            } else if (incomplete.size() < max_incomplete) {
+                incomplete.push_back(std::move(a));
+                ++taken;
+            }
         }
-    }
-    if (!others.empty() && !first.empty()) {
-        size_t total = n;
-        size_t fit = 0;
-        while (fit < others.size() && total + others[fit].size() <= n_ctx) total += others[fit++].size();
-        others.resize(fit);
+        if (!incomplete.empty()) {
+            if (int rc = complete_alternatives(writer, n, incomplete, max_tokens, max_chars); rc != JPCONV_OK) return rc;
+            for (Alternative &a : incomplete) {
+                if (std::find(prescored.begin(), prescored.end(), a.tokens) != prescored.end()) continue;
+                add_other(std::move(a.tokens));
+            }
+        }
     }
     if (!others.empty() && !first.empty()) {
         if (int rc = v_track.rewind_to_prompt(); rc != JPCONV_OK) return rc;
@@ -1042,7 +1382,9 @@ int jpconv_refine(jpconv_model *drafter, jpconv_model *v,
     // 辞書の点数を足す（azooKey の Zenzai で試したスコア融合と同じ考え方）。
     // 検証役の確率が僅差のときに、辞書で見て自然な語の並びのほうを上にする。登録した語を含む候補はさらに上げる
     if (params->dict && (params->dict_weight > 0 || params->user_word_bonus > 0) && !entries.empty()) {
+        if (is_cancelled()) return JPCONV_CANCELLED;
         std::vector<std::string> texts;
+        texts.reserve(entries.size());
         for (const Entry &e : entries) texts.push_back(e.text);
         const std::vector<DictScore> ds = dict_score(params->dict, reading, texts);
         float best = -INFINITY;

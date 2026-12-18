@@ -12,12 +12,13 @@ import android.view.inputmethod.InputConnection
  */
 class FieldUndo {
 
-    class Snapshot(val text: String, val selStart: Int, val selEnd: Int)
+    data class Snapshot(val text: String, val selStart: Int, val selEnd: Int)
 
     /** 戻す先 */
     private var undo: Snapshot? = null
     /** 戻したときの、戻す前の中身（もう一度押すとこちらに戻る） */
     private var redo: Snapshot? = null
+    private val extractRequest = ExtractedTextRequest().apply { hintMaxChars = MAX_CHARS }
 
     val hasState: Boolean get() = undo != null || redo != null
 
@@ -29,6 +30,18 @@ class FieldUndo {
     /** いまの中身を、戻す先として覚える（前のやり直しは捨てる） */
     fun remember(ic: InputConnection) {
         val s = read(ic) ?: return
+        rememberSnapshot(s)
+    }
+
+    /** すでに取得済みのテキストと選択範囲をそのまま覚える（不要な IPC を省く用） */
+    fun remember(text: String, selStart: Int, selEnd: Int) {
+        if (text.length >= MAX_CHARS) return
+        rememberSnapshot(Snapshot(text, selStart.coerceAtLeast(0), selEnd.coerceAtLeast(0)))
+    }
+
+    private fun rememberSnapshot(s: Snapshot) {
+        // 直前スナップショットと同一内容・範囲で redo も無ければ無駄な上書きをしない
+        if (redo == null && undo == s) return
         undo = s
         redo = null
     }
@@ -45,8 +58,10 @@ class FieldUndo {
         }
         val current = read(ic) ?: return false
         if (current.text == target.text) {
-            // 中身が同じなら、選択の位置だけ戻す
-            ic.setSelection(target.selStart, target.selEnd)
+            // 中身が同じなら、選択の位置が変わるときだけ戻す
+            if (current.selStart != target.selStart || current.selEnd != target.selEnd) {
+                ic.setSelection(target.selStart, target.selEnd)
+            }
             return false
         }
         ic.beginBatchEdit()
@@ -74,7 +89,7 @@ class FieldUndo {
 
     /** 欄の文字をすべて読む。長すぎて全部読めないときは覚えない（一部だけで書き戻すと消えてしまうため） */
     private fun read(ic: InputConnection): Snapshot? {
-        val et = ic.getExtractedText(ExtractedTextRequest().apply { hintMaxChars = MAX_CHARS }, 0) ?: return null
+        val et = ic.getExtractedText(extractRequest, 0) ?: return null
         val text = et.text?.toString() ?: return null
         if (et.startOffset != 0 || text.length >= MAX_CHARS) return null
         return Snapshot(text, et.selectionStart.coerceAtLeast(0), et.selectionEnd.coerceAtLeast(0))

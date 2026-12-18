@@ -1,14 +1,16 @@
 // Kotlin（dev.jpkeyboard.engine.NativeConverter）と変換の中核をつなぐ。ここには変換の処理を書かない。
 #include <jni.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
+#include <string>
+#include <string_view>
 #include <thread>
 #include <unistd.h>
-
-#include <algorithm>
-#include <string>
 #include <vector>
 
 #include <android/log.h>
@@ -18,13 +20,45 @@
 
 namespace {
 
+static_assert(sizeof(jint) == sizeof(int), "jint must match int");
+static_assert(sizeof(jint) == sizeof(uint32_t), "jint must match uint32_t");
+static_assert(sizeof(jfloat) == sizeof(float), "jfloat must match float");
+
+jclass g_string_class = nullptr;
+
+jclass string_class(JNIEnv *env) {
+    if (g_string_class) return g_string_class;
+    return env->FindClass("java/lang/String");
+}
+
+constexpr size_t kInitialOutBuf = 16 * 1024;
+constexpr size_t kMaxOutBuf = 256 * 1024;
+
+std::vector<char> &tls_out_buf() {
+    thread_local std::vector<char> buf(kInitialOutBuf);
+    return buf;
+}
+
+template <class Fn>
+int call_with_growing_buf(std::vector<char> &buf, Fn &&fn) {
+    if (buf.size() < kInitialOutBuf) buf.resize(kInitialOutBuf);
+    while (true) {
+        const int rc = fn(buf.data(), static_cast<int>(buf.size()));
+        if (rc != JPCONV_ERR_BUFFER) return rc;
+        if (buf.size() >= kMaxOutBuf) return JPCONV_ERR_BUFFER;
+        buf.resize(std::min(buf.size() * 2, kMaxOutBuf));
+    }
+}
+
 std::string to_utf8(JNIEnv *env, jstring s) {
     if (!s) return {};
     // GetStringUTFChars は修正 UTF-8 なので、UTF-16 から自前で変換する（絵文字などのサロゲートペア対策）
     const jsize len = env->GetStringLength(s);
+    if (len <= 0) return {};
     const jchar *chars = env->GetStringChars(s, nullptr);
+    if (!chars) return {};
     std::string out;
-    out.reserve(len * 3);
+    out.reserve(static_cast<size_t>(len) * 3);
     for (jsize i = 0; i < len; ++i) {
         uint32_t cp = chars[i];
         if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < len && chars[i + 1] >= 0xDC00 && chars[i + 1] <= 0xDFFF) {
@@ -42,18 +76,41 @@ std::string to_utf8(JNIEnv *env, jstring s) {
     return out;
 }
 
-jstring from_utf8(JNIEnv *env, const std::string &s) {
+jstring from_utf8(JNIEnv *env, std::string_view s) {
     std::u16string u;
+    u.reserve(s.size());
     size_t i = 0;
     while (i < s.size()) {
-        const auto b = static_cast<unsigned char>(s[i]);
-        uint32_t cp;
-        int n;
-        if (b < 0x80) { cp = b; n = 1; }
-        else if ((b & 0xE0) == 0xC0) { cp = b & 0x1F; n = 2; }
-        else if ((b & 0xF0) == 0xE0) { cp = b & 0x0F; n = 3; }
-        else { cp = b & 0x07; n = 4; }
-        for (int k = 1; k < n && i + k < s.size(); ++k) cp = (cp << 6) | (static_cast<unsigned char>(s[i + k]) & 0x3F);
+        const auto b0 = static_cast<unsigned char>(s[i]);
+        if (b0 < 0x80) {
+            u += static_cast<char16_t>(b0);
+            ++i;
+            continue;
+        }
+        uint32_t cp = 0;
+        uint32_t min_cp = 0;
+        size_t n = 0;
+        if ((b0 & 0xE0) == 0xC0) { cp = b0 & 0x1F; min_cp = 0x80; n = 2; }
+        else if ((b0 & 0xF0) == 0xE0) { cp = b0 & 0x0F; min_cp = 0x800; n = 3; }
+        else if ((b0 & 0xF8) == 0xF0) { cp = b0 & 0x07; min_cp = 0x10000; n = 4; }
+        else {
+            u += static_cast<char16_t>(0xFFFD);
+            ++i;
+            continue;
+        }
+        bool valid = (i + n <= s.size());
+        if (valid) {
+            for (size_t k = 1; k < n; ++k) {
+                const auto bk = static_cast<unsigned char>(s[i + k]);
+                if ((bk & 0xC0) != 0x80) { valid = false; break; }
+                cp = (cp << 6) | (bk & 0x3F);
+            }
+        }
+        if (!valid || cp < min_cp || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
+            u += static_cast<char16_t>(0xFFFD);
+            ++i;
+            continue;
+        }
         i += n;
         if (cp >= 0x10000) {
             cp -= 0x10000;
@@ -64,6 +121,36 @@ jstring from_utf8(JNIEnv *env, const std::string &s) {
         }
     }
     return env->NewString(reinterpret_cast<const jchar *>(u.data()), static_cast<jsize>(u.size()));
+}
+
+jobjectArray pack_string_array(JNIEnv *env, const char *buf, size_t buf_size, int n) {
+    jclass cls = string_class(env);
+    if (!cls || env->ExceptionCheck()) return nullptr;
+    jobjectArray out = env->NewObjectArray(n, cls, nullptr);
+    if (!out || env->ExceptionCheck()) return nullptr;
+    size_t off = 0;
+    for (int i = 0; i < n; ++i) {
+        if (off >= buf_size) {
+            env->DeleteLocalRef(out);
+            return nullptr;
+        }
+        const char *p = buf + off;
+        const void *nul = std::memchr(p, '\0', buf_size - off);
+        const size_t len = nul ? static_cast<size_t>(static_cast<const char *>(nul) - p) : (buf_size - off);
+        jstring js = from_utf8(env, std::string_view(p, len));
+        if (!js || env->ExceptionCheck()) {
+            env->DeleteLocalRef(out);
+            return nullptr;
+        }
+        env->SetObjectArrayElement(out, i, js);
+        env->DeleteLocalRef(js);
+        if (env->ExceptionCheck()) {
+            env->DeleteLocalRef(out);
+            return nullptr;
+        }
+        off += len + 1;
+    }
+    return out;
 }
 
 // llama.cpp の Vulkan の部分は、失敗の理由を標準エラーに直接書く。Android では見えないので logcat（JpKbd.stderr）に回す
@@ -84,32 +171,77 @@ void redirect_stderr_to_logcat() {
 }
 
 // GPU を使うときは、どの機能が使われたか分かるように情報のログも出す
-ggml_log_level g_llama_log_min = GGML_LOG_LEVEL_WARN;
+std::atomic<int> g_llama_log_min{GGML_LOG_LEVEL_WARN};
 
 jpconv_model *handle(jlong h) { return reinterpret_cast<jpconv_model *>(h); }
 
 // llama.cpp のログは標準エラーに出るので、Android では見えない。警告以上を logcat（JpKbd.llama）に回す。
 // 入力の中身は llama.cpp のログには出ない
 void llama_to_logcat(ggml_log_level level, const char *text, void *) {
-    static ggml_log_level last = GGML_LOG_LEVEL_INFO;
-    if (level != GGML_LOG_LEVEL_CONT) last = level;
-    if (last < g_llama_log_min) return;
-    __android_log_write(last >= GGML_LOG_LEVEL_ERROR ? ANDROID_LOG_ERROR : last >= GGML_LOG_LEVEL_WARN ? ANDROID_LOG_WARN : ANDROID_LOG_INFO,
-                        "JpKbd.llama", text);
+    static std::atomic<int> last{GGML_LOG_LEVEL_INFO};
+    int cur;
+    if (level != GGML_LOG_LEVEL_CONT) {
+        cur = static_cast<int>(level);
+        last.store(cur, std::memory_order_relaxed);
+    } else {
+        cur = last.load(std::memory_order_relaxed);
+    }
+    if (cur < g_llama_log_min.load(std::memory_order_relaxed)) return;
+    __android_log_write(cur >= GGML_LOG_LEVEL_ERROR ? ANDROID_LOG_ERROR
+                                                    : cur >= GGML_LOG_LEVEL_WARN ? ANDROID_LOG_WARN : ANDROID_LOG_INFO,
+                        "JpKbd.llama", text ? text : "");
+}
+
+void init_llama_logging(jint gpuLayers) {
+    g_llama_log_min.store(gpuLayers > 0 ? GGML_LOG_LEVEL_INFO : GGML_LOG_LEVEL_WARN, std::memory_order_relaxed);
+    static std::once_flag log_once;
+    std::call_once(log_once, [] { llama_log_set(llama_to_logcat, nullptr); });
+    if (gpuLayers > 0) redirect_stderr_to_logcat();
 }
 
 }  // namespace
 
 extern "C" {
 
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *) {
+    JNIEnv *env = nullptr;
+    if (!vm || vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) != JNI_OK || !env) {
+        return JNI_ERR;
+    }
+    jclass local = env->FindClass("java/lang/String");
+    if (!local) return JNI_ERR;
+    g_string_class = static_cast<jclass>(env->NewGlobalRef(local));
+    env->DeleteLocalRef(local);
+    if (!g_string_class) return JNI_ERR;
+    return JNI_VERSION_1_6;
+}
+
+JNIEXPORT void JNICALL JNI_OnUnload(JavaVM *vm, void *) {
+    JNIEnv *env = nullptr;
+    if (!vm || vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) != JNI_OK || !env) return;
+    if (g_string_class) {
+        env->DeleteGlobalRef(g_string_class);
+        g_string_class = nullptr;
+    }
+}
+
 JNIEXPORT jlong JNICALL
 Java_dev_jpkeyboard_engine_NativeConverter_load(JNIEnv *env, jobject, jstring path, jint threads, jint seqMax, jint nCtx,
                                                 jint gpuLayers) {
+    if (!path) return 0;
     const std::string p = to_utf8(env, path);
-    g_llama_log_min = gpuLayers > 0 ? GGML_LOG_LEVEL_INFO : GGML_LOG_LEVEL_WARN;
-    llama_log_set(llama_to_logcat, nullptr);
-    if (gpuLayers > 0) redirect_stderr_to_logcat();
-    jpconv_model_params params{threads, seqMax, nCtx, gpuLayers};
+    init_llama_logging(gpuLayers);
+    jpconv_model_params params{threads, seqMax, nCtx, gpuLayers, 0, 0, 0};
+    return reinterpret_cast<jlong>(jpconv_model_load(p.c_str(), &params));
+}
+
+JNIEXPORT jlong JNICALL
+Java_dev_jpkeyboard_engine_NativeConverter_loadEx(JNIEnv *env, jobject, jstring path, jint threads, jint seqMax, jint nCtx,
+                                                  jint gpuLayers, jint nOutputsMax, jboolean kvQ8) {
+    if (!path) return 0;
+    const std::string p = to_utf8(env, path);
+    init_llama_logging(gpuLayers);
+    jpconv_model_params params{threads, seqMax, nCtx, gpuLayers, 0, nOutputsMax, kvQ8 ? 1 : 0};
     return reinterpret_cast<jlong>(jpconv_model_load(p.c_str(), &params));
 }
 
@@ -117,10 +249,16 @@ Java_dev_jpkeyboard_engine_NativeConverter_load(JNIEnv *env, jobject, jstring pa
 JNIEXPORT jlong JNICALL
 Java_dev_jpkeyboard_engine_NativeConverter_loadFd(JNIEnv *, jobject, jint fd, jlong offset, jint threads, jint seqMax,
                                                   jint nCtx, jint gpuLayers) {
-    g_llama_log_min = gpuLayers > 0 ? GGML_LOG_LEVEL_INFO : GGML_LOG_LEVEL_WARN;
-    llama_log_set(llama_to_logcat, nullptr);
-    if (gpuLayers > 0) redirect_stderr_to_logcat();
-    jpconv_model_params params{threads, seqMax, nCtx, gpuLayers};
+    init_llama_logging(gpuLayers);
+    jpconv_model_params params{threads, seqMax, nCtx, gpuLayers, 0, 0, 0};
+    return reinterpret_cast<jlong>(jpconv_model_load_fd(fd, offset, &params));
+}
+
+JNIEXPORT jlong JNICALL
+Java_dev_jpkeyboard_engine_NativeConverter_loadFdEx(JNIEnv *, jobject, jint fd, jlong offset, jint threads, jint seqMax,
+                                                    jint nCtx, jint gpuLayers, jint nOutputsMax, jboolean kvQ8) {
+    init_llama_logging(gpuLayers);
+    jpconv_model_params params{threads, seqMax, nCtx, gpuLayers, 0, nOutputsMax, kvQ8 ? 1 : 0};
     return reinterpret_cast<jlong>(jpconv_model_load_fd(fd, offset, &params));
 }
 
@@ -128,18 +266,39 @@ Java_dev_jpkeyboard_engine_NativeConverter_loadFd(JNIEnv *, jobject, jint fd, jl
 JNIEXPORT jlong JNICALL
 Java_dev_jpkeyboard_engine_NativeConverter_loadRaw(JNIEnv *env, jobject, jstring path, jint threads, jint seqMax,
                                                    jint nCtx, jint gpuLayers) {
+    if (!path) return 0;
     const std::string p = to_utf8(env, path);
-    g_llama_log_min = gpuLayers > 0 ? GGML_LOG_LEVEL_INFO : GGML_LOG_LEVEL_WARN;
-    llama_log_set(llama_to_logcat, nullptr);
-    if (gpuLayers > 0) redirect_stderr_to_logcat();
-    jpconv_model_params params{threads, seqMax, nCtx, gpuLayers, 1};
+    init_llama_logging(gpuLayers);
+    jpconv_model_params params{threads, seqMax, nCtx, gpuLayers, 1, 0, 0};
     return reinterpret_cast<jlong>(jpconv_model_load(p.c_str(), &params));
+}
+
+JNIEXPORT jlong JNICALL
+Java_dev_jpkeyboard_engine_NativeConverter_loadRawEx(JNIEnv *env, jobject, jstring path, jint threads, jint seqMax,
+                                                     jint nCtx, jint gpuLayers, jint nOutputsMax, jboolean kvQ8) {
+    if (!path) return 0;
+    const std::string p = to_utf8(env, path);
+    init_llama_logging(gpuLayers);
+    jpconv_model_params params{threads, seqMax, nCtx, gpuLayers, 1, nOutputsMax, kvQ8 ? 1 : 0};
+    return reinterpret_cast<jlong>(jpconv_model_load(p.c_str(), &params));
+}
+
+// 既存モデルの重み・語彙を共有して新しい推論コンテキストだけを作る
+JNIEXPORT jlong JNICALL
+Java_dev_jpkeyboard_engine_NativeConverter_fork(JNIEnv *, jobject, jlong h, jint threads, jint seqMax, jint nCtx,
+                                                jint nOutputsMax, jboolean kvQ8) {
+    if (!h) return 0;
+    jpconv_model_params params{threads, seqMax, nCtx, 0, 0, nOutputsMax, kvQ8 ? 1 : 0};
+    return reinterpret_cast<jlong>(jpconv_model_fork(handle(h), &params));
 }
 
 // GPU の機能を個別に止める環境変数（GGML_VK_DISABLE_... など）を入れる。モデルを読み込む前に呼ぶ
 JNIEXPORT void JNICALL
 Java_dev_jpkeyboard_engine_NativeConverter_setEnv(JNIEnv *env, jobject, jstring name, jstring value) {
-    setenv(to_utf8(env, name).c_str(), to_utf8(env, value).c_str(), 1);
+    if (!name || !value) return;
+    const std::string n = to_utf8(env, name);
+    const std::string v = to_utf8(env, value);
+    if (!n.empty()) setenv(n.c_str(), v.c_str(), 1);
 }
 
 JNIEXPORT void JNICALL
@@ -159,36 +318,43 @@ Java_dev_jpkeyboard_engine_NativeConverter_generate(JNIEnv *env, jobject, jlong 
                                                      jstring topic, jstring style, jstring preference,
                                                      jint branches, jboolean includeNoContext, jint maxTokens,
                                                      jfloatArray scoresOut) {
+    if (!h || !reading || !scoresOut) return nullptr;
+    const int max_candidates = env->GetArrayLength(scoresOut);
+    if (max_candidates <= 0) return nullptr;
     const std::string p = to_utf8(env, profile), l = to_utf8(env, left), r = to_utf8(env, right), rd = to_utf8(env, reading);
     const std::string t = to_utf8(env, topic), s = to_utf8(env, style), pref = to_utf8(env, preference);
     jpconv_conditions cond{p.c_str(), l.c_str(), r.c_str(), t.c_str(), s.c_str(), pref.c_str()};
     jpconv_generate_params gp{branches, includeNoContext ? 1 : 0, maxTokens};
-    const int max_candidates = env->GetArrayLength(scoresOut);
-    std::vector<char> buf(16 * 1024);
-    std::vector<float> scores(max_candidates);
-    const int n = jpconv_generate(handle(h), &cond, rd.c_str(), &gp, buf.data(), static_cast<int>(buf.size()),
-                                  scores.data(), max_candidates);
+    auto &buf = tls_out_buf();
+    std::vector<float> scores(static_cast<size_t>(max_candidates));
+    const int n = call_with_growing_buf(buf, [&](char *out_buf, int out_size) {
+        return jpconv_generate(handle(h), &cond, rd.c_str(), &gp, out_buf, out_size, scores.data(), max_candidates);
+    });
     if (n < 0) return nullptr;
-    jobjectArray out = env->NewObjectArray(n, env->FindClass("java/lang/String"), nullptr);
-    for (int i = 0, off = 0; i < n; ++i) {
-        std::string s(buf.data() + off);
-        off += static_cast<int>(s.size()) + 1;
-        jstring js = from_utf8(env, s);
-        env->SetObjectArrayElement(out, i, js);
-        env->DeleteLocalRef(js);
+    jobjectArray out = pack_string_array(env, buf.data(), buf.size(), n);
+    if (!out) return nullptr;
+    if (n > 0) {
+        env->SetFloatArrayRegion(scoresOut, 0, n, scores.data());
+        if (env->ExceptionCheck()) {
+            env->DeleteLocalRef(out);
+            return nullptr;
+        }
     }
-    env->SetFloatArrayRegion(scoresOut, 0, n, scores.data());
     return out;
 }
 
 // zenz 以外のモデルに生のプロンプトを渡し、貪欲法の続きを返す。打ち切り・失敗なら null
 JNIEXPORT jstring JNICALL
 Java_dev_jpkeyboard_engine_NativeConverter_generateRaw(JNIEnv *env, jobject, jlong h, jstring prompt, jint maxTokens) {
+    if (!h || !prompt || maxTokens <= 0) return nullptr;
     const std::string p = to_utf8(env, prompt);
-    std::vector<char> buf(16 * 1024);
-    const int n = jpconv_generate_raw(handle(h), p.c_str(), maxTokens, buf.data(), static_cast<int>(buf.size()));
+    auto &buf = tls_out_buf();
+    const int n = call_with_growing_buf(buf, [&](char *out_buf, int out_size) {
+        return jpconv_generate_raw(handle(h), p.c_str(), maxTokens, out_buf, out_size);
+    });
     if (n < 0) return nullptr;
-    return from_utf8(env, std::string(buf.data(), static_cast<size_t>(n)));
+    jstring res = from_utf8(env, std::string_view(buf.data(), static_cast<size_t>(n)));
+    return env->ExceptionCheck() ? nullptr : res;
 }
 
 // 戻り値：各候補の対数確率。打ち切り・失敗なら null
@@ -196,21 +362,29 @@ JNIEXPORT jfloatArray JNICALL
 Java_dev_jpkeyboard_engine_NativeConverter_score(JNIEnv *env, jobject, jlong h,
                                                   jstring profile, jstring left, jstring right, jstring reading,
                                                   jobjectArray candidates) {
-    const std::string p = to_utf8(env, profile), l = to_utf8(env, left), r = to_utf8(env, right), rd = to_utf8(env, reading);
-    jpconv_conditions cond{p.c_str(), l.c_str(), r.c_str()};
+    if (!h || !reading || !candidates) return nullptr;
     const int n = env->GetArrayLength(candidates);
-    std::vector<std::string> cands(n);
-    std::vector<const char *> ptrs(n);
+    if (n <= 0) return nullptr;
+    const std::string p = to_utf8(env, profile), l = to_utf8(env, left), r = to_utf8(env, right), rd = to_utf8(env, reading);
+    jpconv_conditions cond{p.c_str(), l.c_str(), r.c_str(), nullptr, nullptr, nullptr};
+    std::vector<std::string> cands(static_cast<size_t>(n));
+    std::vector<const char *> ptrs(static_cast<size_t>(n));
     for (int i = 0; i < n; ++i) {
         auto js = static_cast<jstring>(env->GetObjectArrayElement(candidates, i));
+        if (env->ExceptionCheck()) return nullptr;
         cands[i] = to_utf8(env, js);
-        env->DeleteLocalRef(js);
+        if (js) env->DeleteLocalRef(js);
         ptrs[i] = cands[i].c_str();
     }
-    std::vector<float> scores(n);
+    std::vector<float> scores(static_cast<size_t>(n));
     if (jpconv_score(handle(h), &cond, rd.c_str(), ptrs.data(), n, scores.data()) != JPCONV_OK) return nullptr;
     jfloatArray out = env->NewFloatArray(n);
+    if (!out || env->ExceptionCheck()) return nullptr;
     env->SetFloatArrayRegion(out, 0, n, scores.data());
+    if (env->ExceptionCheck()) {
+        env->DeleteLocalRef(out);
+        return nullptr;
+    }
     return out;
 }
 
@@ -222,35 +396,40 @@ Java_dev_jpkeyboard_engine_NativeConverter_refine(JNIEnv *env, jobject, jlong dr
                                                    jobjectArray drafts, jint maxTokens, jint alternatives,
                                                    jlong dict, jfloat dictWeight, jfloat userWordBonus,
                                                    jfloatArray scoresOut) {
+    if (!verifier || !reading || !drafts || !scoresOut) return nullptr;
+    const int max_candidates = env->GetArrayLength(scoresOut);
+    if (max_candidates <= 0) return nullptr;
     const std::string p = to_utf8(env, profile), l = to_utf8(env, left), r = to_utf8(env, right), rd = to_utf8(env, reading);
     const std::string t = to_utf8(env, topic), s = to_utf8(env, style), pref = to_utf8(env, preference);
     jpconv_conditions cond{p.c_str(), l.c_str(), r.c_str(), t.c_str(), s.c_str(), pref.c_str()};
     const int n_drafts = env->GetArrayLength(drafts);
-    std::vector<std::string> cands(n_drafts);
-    std::vector<const char *> ptrs(n_drafts);
+    std::vector<std::string> cands(static_cast<size_t>(n_drafts));
+    std::vector<const char *> ptrs(static_cast<size_t>(n_drafts));
     for (int i = 0; i < n_drafts; ++i) {
         auto js = static_cast<jstring>(env->GetObjectArrayElement(drafts, i));
+        if (env->ExceptionCheck()) return nullptr;
         cands[i] = to_utf8(env, js);
-        env->DeleteLocalRef(js);
+        if (js) env->DeleteLocalRef(js);
         ptrs[i] = cands[i].c_str();
     }
     jpconv_refine_params rp{maxTokens, 0, alternatives, 0,
                             reinterpret_cast<jpconv_dict *>(dict), dictWeight, userWordBonus};
-    const int max_candidates = env->GetArrayLength(scoresOut);
-    std::vector<char> buf(16 * 1024);
-    std::vector<float> scores(max_candidates);
-    const int n = jpconv_refine(handle(drafter), handle(verifier), &cond, rd.c_str(), ptrs.data(), n_drafts, &rp,
-                                buf.data(), static_cast<int>(buf.size()), scores.data(), max_candidates);
+    auto &buf = tls_out_buf();
+    std::vector<float> scores(static_cast<size_t>(max_candidates));
+    const int n = call_with_growing_buf(buf, [&](char *out_buf, int out_size) {
+        return jpconv_refine(handle(drafter), handle(verifier), &cond, rd.c_str(), ptrs.data(), n_drafts, &rp,
+                             out_buf, out_size, scores.data(), max_candidates);
+    });
     if (n < 0) return nullptr;
-    jobjectArray out = env->NewObjectArray(n, env->FindClass("java/lang/String"), nullptr);
-    for (int i = 0, off = 0; i < n; ++i) {
-        std::string s(buf.data() + off);
-        off += static_cast<int>(s.size()) + 1;
-        jstring js = from_utf8(env, s);
-        env->SetObjectArrayElement(out, i, js);
-        env->DeleteLocalRef(js);
+    jobjectArray out = pack_string_array(env, buf.data(), buf.size(), n);
+    if (!out) return nullptr;
+    if (n > 0) {
+        env->SetFloatArrayRegion(scoresOut, 0, n, scores.data());
+        if (env->ExceptionCheck()) {
+            env->DeleteLocalRef(out);
+            return nullptr;
+        }
     }
-    env->SetFloatArrayRegion(scoresOut, 0, n, scores.data());
     return out;
 }
 
@@ -275,17 +454,23 @@ Java_dev_jpkeyboard_engine_NativeConverter_dictFree(JNIEnv *, jobject, jlong h) 
 JNIEXPORT jint JNICALL
 Java_dev_jpkeyboard_engine_NativeConverter_dictSetUserWords(JNIEnv *env, jobject, jlong h,
                                                              jobjectArray readings, jobjectArray words) {
+    if (!h || !readings || !words) return JPCONV_ERR_INVALID;
     const int n = env->GetArrayLength(readings);
     if (env->GetArrayLength(words) != n) return JPCONV_ERR_INVALID;
-    std::vector<std::string> rs(n), ws(n);
-    std::vector<const char *> rp(n), wp(n);
+    std::vector<std::string> rs(static_cast<size_t>(n)), ws(static_cast<size_t>(n));
+    std::vector<const char *> rp(static_cast<size_t>(n)), wp(static_cast<size_t>(n));
     for (int i = 0; i < n; ++i) {
         auto jr = static_cast<jstring>(env->GetObjectArrayElement(readings, i));
         auto jw = static_cast<jstring>(env->GetObjectArrayElement(words, i));
+        if (env->ExceptionCheck()) {
+            if (jr) env->DeleteLocalRef(jr);
+            if (jw) env->DeleteLocalRef(jw);
+            return JPCONV_ERR_INVALID;
+        }
         rs[i] = to_utf8(env, jr);
         ws[i] = to_utf8(env, jw);
-        env->DeleteLocalRef(jr);
-        env->DeleteLocalRef(jw);
+        if (jr) env->DeleteLocalRef(jr);
+        if (jw) env->DeleteLocalRef(jw);
         rp[i] = rs[i].c_str();
         wp[i] = ws[i].c_str();
     }
@@ -298,71 +483,84 @@ JNIEXPORT jstring JNICALL
 Java_dev_jpkeyboard_engine_NativeConverter_dictCorrectReadingEx(JNIEnv *env, jobject, jlong h, jstring reading,
                                                                  jintArray positions, jintArray chars, jfloatArray weights,
                                                                  jboolean kanaTable, jfloatArray marginOut) {
-    const std::string rd = to_utf8(env, reading);
+    if (!h || !reading || !positions || !chars || !weights) return nullptr;
     const jsize n = env->GetArrayLength(positions);
     if (env->GetArrayLength(chars) != n || env->GetArrayLength(weights) != n) return nullptr;
-    std::vector<jint> pos(n), cs(n);
-    std::vector<jfloat> ws(n);
+    const std::string rd = to_utf8(env, reading);
+    std::vector<jint> pos(static_cast<size_t>(n)), cs(static_cast<size_t>(n));
+    std::vector<jfloat> ws(static_cast<size_t>(n));
     if (n > 0) {
         env->GetIntArrayRegion(positions, 0, n, pos.data());
         env->GetIntArrayRegion(chars, 0, n, cs.data());
         env->GetFloatArrayRegion(weights, 0, n, ws.data());
+        if (env->ExceptionCheck()) return nullptr;
     }
-    std::vector<uint32_t> cps(cs.begin(), cs.end());
-    std::vector<int> ps(pos.begin(), pos.end());
-    std::vector<float> wf(ws.begin(), ws.end());
-    std::vector<char> buf(4 * 1024);
+    auto &buf = tls_out_buf();
     float margin = 0;
-    const int rc = jpconv_dict_correct_reading_ex(reinterpret_cast<jpconv_dict *>(h), rd.c_str(), ps.data(), cps.data(),
-                                                  wf.data(), static_cast<int>(n), kanaTable ? 1 : 0, buf.data(),
-                                                  static_cast<int>(buf.size()), &margin);
+    const int rc = call_with_growing_buf(buf, [&](char *out_buf, int out_size) {
+        return jpconv_dict_correct_reading_ex(
+            reinterpret_cast<jpconv_dict *>(h), rd.c_str(),
+            reinterpret_cast<const int *>(pos.data()),
+            reinterpret_cast<const uint32_t *>(cs.data()),
+            ws.data(), static_cast<int>(n), kanaTable ? 1 : 0,
+            out_buf, out_size, &margin);
+    });
     if (rc != 1) return nullptr;
-    env->SetFloatArrayRegion(marginOut, 0, 1, &margin);
-    return from_utf8(env, std::string(buf.data()));
+    if (marginOut != nullptr && env->GetArrayLength(marginOut) >= 1) {
+        env->SetFloatArrayRegion(marginOut, 0, 1, &margin);
+        if (env->ExceptionCheck()) return nullptr;
+    }
+    jstring res = from_utf8(env, std::string_view(buf.data()));
+    return env->ExceptionCheck() ? nullptr : res;
 }
 
 // 戻り値：辞書だけで変換した候補（辞書の点数の高い順）。失敗なら null
 JNIEXPORT jobjectArray JNICALL
 Java_dev_jpkeyboard_engine_NativeConverter_dictConvert(JNIEnv *env, jobject, jlong h, jstring reading, jint maxCandidates,
                                                        jfloatArray scoresOut) {
+    if (!h || !reading || maxCandidates <= 0) return nullptr;
     const std::string rd = to_utf8(env, reading);
-    std::vector<char> buf(16 * 1024);
-    std::vector<float> scores(maxCandidates > 0 ? maxCandidates : 0);
-    const int n = jpconv_dict_convert(reinterpret_cast<jpconv_dict *>(h), rd.c_str(), buf.data(),
-                                      static_cast<int>(buf.size()), scores.data(), maxCandidates);
+    auto &buf = tls_out_buf();
+    std::vector<float> scores(static_cast<size_t>(maxCandidates));
+    const int n = call_with_growing_buf(buf, [&](char *out_buf, int out_size) {
+        return jpconv_dict_convert(reinterpret_cast<jpconv_dict *>(h), rd.c_str(), out_buf, out_size,
+                                   scores.data(), maxCandidates);
+    });
     if (n < 0) return nullptr;
-    if (scoresOut != nullptr) {
+    if (scoresOut != nullptr && n > 0) {
         const jsize room = env->GetArrayLength(scoresOut);
-        env->SetFloatArrayRegion(scoresOut, 0, n < room ? n : room, scores.data());
+        if (room > 0) {
+            env->SetFloatArrayRegion(scoresOut, 0, n < room ? n : room, scores.data());
+            if (env->ExceptionCheck()) return nullptr;
+        }
     }
-    jobjectArray out = env->NewObjectArray(n, env->FindClass("java/lang/String"), nullptr);
-    for (int i = 0, off = 0; i < n; ++i) {
-        std::string s(buf.data() + off);
-        off += static_cast<int>(s.size()) + 1;
-        jstring js = from_utf8(env, s);
-        env->SetObjectArrayElement(out, i, js);
-        env->DeleteLocalRef(js);
-    }
-    return out;
+    return pack_string_array(env, buf.data(), buf.size(), n);
 }
 
 JNIEXPORT jint JNICALL
 Java_dev_jpkeyboard_engine_NativeConverter_dictWordEnd(JNIEnv *env, jobject, jlong h, jstring reading, jint from,
                                                        jintArray cuts, jfloatArray cutConfidence) {
-    const jsize n = cuts ? env->GetArrayLength(cuts) : 0;
-    std::vector<jint> cs(n);
-    std::vector<jfloat> cc(n);
+    if (!h || !reading) return JPCONV_ERR_INVALID;
+    const jsize n = (cuts && cutConfidence)
+                        ? std::min(env->GetArrayLength(cuts), env->GetArrayLength(cutConfidence))
+                        : 0;
+    std::vector<jint> cs(static_cast<size_t>(n));
+    std::vector<jfloat> cc(static_cast<size_t>(n));
     if (n > 0) {
         env->GetIntArrayRegion(cuts, 0, n, cs.data());
         env->GetFloatArrayRegion(cutConfidence, 0, n, cc.data());
+        if (env->ExceptionCheck()) return JPCONV_ERR_INVALID;
     }
-    return jpconv_dict_word_end_at(reinterpret_cast<jpconv_dict *>(h), to_utf8(env, reading).c_str(), from,
+    const std::string rd = to_utf8(env, reading);
+    return jpconv_dict_word_end_at(reinterpret_cast<jpconv_dict *>(h), rd.c_str(), from,
                                    reinterpret_cast<const int *>(cs.data()), cc.data(), static_cast<int>(n));
 }
 
 JNIEXPORT jint JNICALL
 Java_dev_jpkeyboard_engine_NativeConverter_dictFirstClauseEnd(JNIEnv *env, jobject, jlong h, jstring reading) {
-    return jpconv_dict_first_clause_end(reinterpret_cast<jpconv_dict *>(h), to_utf8(env, reading).c_str());
+    if (!h || !reading) return JPCONV_ERR_INVALID;
+    const std::string rd = to_utf8(env, reading);
+    return jpconv_dict_first_clause_end(reinterpret_cast<jpconv_dict *>(h), rd.c_str());
 }
 
 // 戻り値：text（表示している変換結果）を語の並びとして読んだときの、最初の文節の終わり（文字数）。切れ目がなければ 0。
@@ -370,9 +568,11 @@ Java_dev_jpkeyboard_engine_NativeConverter_dictFirstClauseEnd(JNIEnv *env, jobje
 JNIEXPORT jint JNICALL
 Java_dev_jpkeyboard_engine_NativeConverter_dictFirstClauseEndOf(JNIEnv *env, jobject, jlong h, jstring reading,
                                                                 jstring text) {
+    if (!h || !reading || !text) return -1;
+    const std::string rd = to_utf8(env, reading);
+    const std::string tx = to_utf8(env, text);
     int aligned = 0;
-    const int end = jpconv_dict_first_clause_end_of(reinterpret_cast<jpconv_dict *>(h), to_utf8(env, reading).c_str(),
-                                                    to_utf8(env, text).c_str(), &aligned);
+    const int end = jpconv_dict_first_clause_end_of(reinterpret_cast<jpconv_dict *>(h), rd.c_str(), tx.c_str(), &aligned);
     return aligned && end >= 0 ? end : -1;
 }
 
@@ -380,27 +580,40 @@ Java_dev_jpkeyboard_engine_NativeConverter_dictFirstClauseEndOf(JNIEnv *env, job
 JNIEXPORT jobjectArray JNICALL
 Java_dev_jpkeyboard_engine_NativeConverter_dictAlignPrefix(JNIEnv *env, jobject, jlong h, jstring reading,
                                                            jint prefixChars, jobjectArray texts) {
+    if (!h || !reading || !texts) return nullptr;
     const std::string rd = to_utf8(env, reading);
     const int n = env->GetArrayLength(texts);
-    std::vector<std::string> ts(n);
-    std::vector<const char *> ptrs(n);
+    std::vector<std::string> ts(static_cast<size_t>(n));
+    std::vector<const char *> ptrs(static_cast<size_t>(n));
     for (int i = 0; i < n; ++i) {
         auto js = static_cast<jstring>(env->GetObjectArrayElement(texts, i));
+        if (env->ExceptionCheck()) return nullptr;
         ts[i] = to_utf8(env, js);
-        env->DeleteLocalRef(js);
+        if (js) env->DeleteLocalRef(js);
         ptrs[i] = ts[i].c_str();
     }
-    std::vector<int> offsets(n, -1);
+    std::vector<int> offsets(static_cast<size_t>(n), -1);
     if (jpconv_dict_align_prefix(reinterpret_cast<jpconv_dict *>(h), rd.c_str(), prefixChars, ptrs.data(), n,
                                  offsets.data()) < 0) {
         return nullptr;
     }
-    jobjectArray out = env->NewObjectArray(n, env->FindClass("java/lang/String"), nullptr);
+    jclass cls = string_class(env);
+    if (!cls || env->ExceptionCheck()) return nullptr;
+    jobjectArray out = env->NewObjectArray(n, cls, nullptr);
+    if (!out || env->ExceptionCheck()) return nullptr;
     for (int i = 0; i < n; ++i) {
         if (offsets[i] <= 0 || static_cast<size_t>(offsets[i]) > ts[i].size()) continue;
-        jstring js = from_utf8(env, ts[i].substr(0, static_cast<size_t>(offsets[i])));
+        jstring js = from_utf8(env, std::string_view(ts[i].data(), static_cast<size_t>(offsets[i])));
+        if (!js || env->ExceptionCheck()) {
+            env->DeleteLocalRef(out);
+            return nullptr;
+        }
         env->SetObjectArrayElement(out, i, js);
         env->DeleteLocalRef(js);
+        if (env->ExceptionCheck()) {
+            env->DeleteLocalRef(out);
+            return nullptr;
+        }
     }
     return out;
 }

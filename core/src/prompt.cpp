@@ -1,7 +1,5 @@
 #include "prompt.h"
 
-#include <vector>
-
 namespace jpconv {
 
 bool next_codepoint(std::string_view s, size_t &pos, char32_t &cp) {
@@ -72,51 +70,64 @@ std::string hiragana_to_katakana(std::string_view s) {
     return out;
 }
 
-std::string sanitize_field(std::string_view s) {
-    std::string out;
-    out.reserve(s.size());
+namespace {
+
+void append_sanitized(std::string &out, std::string_view s, bool to_katakana = false) {
     size_t pos = 0;
     char32_t cp;
     while (pos < s.size() && next_codepoint(s, pos, cp)) {
         if (cp == ' ') { append_utf8(out, 0x3000); continue; }
         if (cp < 0x20 || cp == 0x7F) continue;               // 改行など
         if (cp >= kTagFirst && cp <= kTagLast) continue;     // プロンプトの文法を壊させない
+        if (to_katakana && cp >= 0x3041 && cp <= 0x3096) cp += 0x60;
         append_utf8(out, cp);
     }
+}
+
+}  // namespace
+
+std::string sanitize_field(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    append_sanitized(out, s, false);
     return out;
 }
 
 std::string build_prompt(const Conditions &cond, std::string_view reading_hiragana) {
     std::string p;
-    const std::string profile = sanitize_field(cond.profile);
-    const std::string topic = sanitize_field(cond.topic);
-    const std::string style = sanitize_field(cond.style);
-    const std::string preference = sanitize_field(cond.preference);
-    const std::string left = sanitize_field(cond.left_context);
-    const std::string right = sanitize_field(cond.right_context);
-    if (!profile.empty()) { append_utf8(p, kTagProfile); p += profile; }
-    if (!topic.empty()) { append_utf8(p, kTagTopic); p += topic; }
-    if (!style.empty()) { append_utf8(p, kTagStyle); p += style; }
-    if (!preference.empty()) { append_utf8(p, kTagPreference); p += preference; }
-    if (!left.empty()) { append_utf8(p, kTagLeftContext); p += left; }
-    if (!right.empty()) { append_utf8(p, kTagRightContext); p += right; }
+    p.reserve(cond.profile.size() + cond.topic.size() + cond.style.size() + cond.preference.size() +
+              cond.left_context.size() + cond.right_context.size() + reading_hiragana.size() + 32);
+    auto append_tagged = [&](char32_t tag, std::string_view val) {
+        if (val.empty()) return;
+        const size_t before = p.size();
+        append_utf8(p, tag);
+        const size_t after_tag = p.size();
+        append_sanitized(p, val, false);
+        if (p.size() == after_tag) p.resize(before);
+    };
+    append_tagged(kTagProfile, cond.profile);
+    append_tagged(kTagTopic, cond.topic);
+    append_tagged(kTagStyle, cond.style);
+    append_tagged(kTagPreference, cond.preference);
+    append_tagged(kTagLeftContext, cond.left_context);
+    append_tagged(kTagRightContext, cond.right_context);
     append_utf8(p, kTagInput);
-    p += hiragana_to_katakana(sanitize_field(reading_hiragana));
+    append_sanitized(p, reading_hiragana, true);
     append_utf8(p, kTagOutput);
     return p;
 }
 
 std::string tail_chars(std::string_view s, size_t max_chars) {
-    if (max_chars == 0) return {};
-    std::vector<size_t> starts;
-    size_t pos = 0;
-    char32_t cp;
-    while (pos < s.size()) {
-        starts.push_back(pos);
-        if (!next_codepoint(s, pos, cp)) break;
+    if (max_chars == 0 || s.empty()) return {};
+    size_t pos = s.size();
+    size_t count = 0;
+    while (pos > 0) {
+        --pos;
+        if ((static_cast<unsigned char>(s[pos]) & 0xC0) != 0x80) {
+            if (++count == max_chars) return std::string(s.substr(pos));
+        }
     }
-    if (starts.size() <= max_chars) return std::string(s);
-    return std::string(s.substr(starts[starts.size() - max_chars]));
+    return std::string(s);
 }
 
 std::string head_chars(std::string_view s, size_t max_chars) {

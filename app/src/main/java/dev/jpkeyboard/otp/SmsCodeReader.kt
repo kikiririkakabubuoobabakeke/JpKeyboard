@@ -4,6 +4,9 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 
 /**
  * 受信した SMS から、最近届いた認証コードを探す。SMS を読む許可があるときだけ。
@@ -12,6 +15,13 @@ import android.net.Uri
 object SmsCodeReader {
 
     private val INBOX: Uri = Uri.parse("content://sms/inbox")
+    private const val DEBOUNCE_MS = 200L
+
+    private val executor = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "JpKbd.Sms").apply { isDaemon = true }
+    }
+    private val scheduleLock = Any()
+    private var pendingScan: ScheduledFuture<*>? = null
 
     fun hasPermission(context: Context) =
         context.checkSelfPermission(Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
@@ -24,7 +34,7 @@ object SmsCodeReader {
         val app = context.applicationContext
         val observer = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean) {
-                Thread({ scan(app) }, "JpKbd.Sms").start()
+                scheduleScan(app)
             }
         }
         runCatching { app.contentResolver.registerContentObserver(Uri.parse("content://sms"), true, observer) }
@@ -33,8 +43,26 @@ object SmsCodeReader {
     }
 
     fun unwatch(context: Context, observer: android.database.ContentObserver?) {
+        synchronized(scheduleLock) {
+            pendingScan?.cancel(false)
+            pendingScan = null
+        }
         observer ?: return
         runCatching { context.applicationContext.contentResolver.unregisterContentObserver(observer) }
+    }
+
+    private fun scheduleScan(app: Context) {
+        synchronized(scheduleLock) {
+            pendingScan?.cancel(false)
+            pendingScan = executor.schedule({ scan(app) }, DEBOUNCE_MS, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    /** キーボード表示時の即時スキャンも単一バックグラウンド実行器で直列化する */
+    fun scanAsync(context: Context) {
+        if (!hasPermission(context)) return
+        val app = context.applicationContext
+        executor.execute { scan(app) }
     }
 
     /** 最近の SMS を新しい順に見て、最初に見つかったコードを渡す */
@@ -52,12 +80,21 @@ object SmsCodeReader {
                 var n = 0
                 while (c.moveToNext() && n++ < 5) {
                     val body = c.getString(1) ?: continue
-                    if (!OneTimeCode.hasKeyword(body)) continue
-                    if (OneTimeCode.extract(body) != null) {
-                        OneTimeCodeStore.report(body, "sms", "s:${c.getLong(0)}", c.getLong(2))
+                    val analysis = OneTimeCode.analyze(body)
+                    if (!analysis.hasKeyword) continue
+                    val id = c.getLong(0)
+                    val date = c.getLong(2)
+                    val code = analysis.code
+                    if (code != null) {
+                        val now = System.currentTimeMillis()
+                        if (OneTimeCodeStore.refiner == null && now <= OneTimeCodeStore.watchUntil && date >= since) {
+                            OneTimeCodeStore.offer(code, "sms", "s:$id", age = (now - date).coerceAtLeast(0), sentAt = date)
+                        } else {
+                            OneTimeCodeStore.report(body, "sms", "s:$id", date)
+                        }
                         return
                     }
-                    if (fallback == null) fallback = Triple(body, c.getLong(0), c.getLong(2))
+                    if (fallback == null) fallback = Triple(body, id, date)
                 }
                 fallback?.let { (body, id, date) -> OneTimeCodeStore.report(body, "sms", "s:$id", date) }
             }

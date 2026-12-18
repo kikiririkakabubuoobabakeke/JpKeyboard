@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import android.os.IBinder
 import android.view.Gravity
 import android.view.View
 import android.widget.PopupWindow
@@ -15,11 +16,15 @@ import android.widget.PopupWindow
  * フリック中は選んでいる方向を強調して、真ん中をその記号に変える。
  *
  * キーボードの上端より上（候補バーやアプリの画面）にもはみ出せるよう、PopupWindow で出す。
+ * 打鍵ごとの WMS ウィンドウ生成・破棄 IPC を避けるため、一度表示した PopupWindow は
+ * [hide] では [View.INVISIBLE] にして保持し、ウィンドウ終了（[detach]）時のみ dismiss する。
  */
 @SuppressLint("ViewConstructor")
 internal class KeyPreview(private val anchor: View) {
 
-    private val content = BalloonView(anchor.context)
+    private val content = BalloonView(anchor.context).apply {
+        visibility = View.INVISIBLE
+    }
     private val popup = PopupWindow(content).apply {
         isTouchable = false
         isFocusable = false
@@ -30,9 +35,26 @@ internal class KeyPreview(private val anchor: View) {
         animationStyle = 0
     }
     private val loc = IntArray(2)
+    private var shownWindowToken: IBinder? = null
+    private var lastX = Int.MIN_VALUE
+    private var lastY = Int.MIN_VALUE
+    private var lastW = -1
+    private var lastH = -1
+
+    init {
+        anchor.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) = Unit
+            override fun onViewDetachedFromWindow(v: View) {
+                detach()
+            }
+        })
+    }
 
     /** keyRect はキーボードのビュー内の座標 */
     fun show(keyRect: RectF, rowHeight: Int, main: String, flicks: Map<FlickDirection, String>, selected: FlickDirection?) {
+        val token = anchor.windowToken ?: return
+        if (!anchor.isAttachedToWindow) return
+
         val d = anchor.resources.displayMetrics.density
         // 横（左右）に記号があるときだけ幅を、縦（上下）に記号があるときだけ高さを広げる
         val side = FlickDirection.LEFT in flicks || FlickDirection.RIGHT in flicks
@@ -46,23 +68,58 @@ internal class KeyPreview(private val anchor: View) {
         val x = (loc[0] + keyRect.centerX() - w / 2f).toInt()
         // 吹き出しの下端がキーの上側 1/4 あたりに重なる位置に出す
         val y = (loc[1] + keyRect.top + keyRect.height() * 0.25f - h).toInt()
+
+        // アンカーのウィンドウトークンが変わった場合のみ破棄して出し直す
+        if (popup.isShowing && shownWindowToken !== token) {
+            popup.dismiss()
+            shownWindowToken = null
+        }
+
+        if (content.visibility != View.VISIBLE) content.visibility = View.VISIBLE
+
         if (popup.isShowing) {
-            popup.update(x, y, w, h)
+            if (x != lastX || y != lastY || w != lastW || h != lastH) {
+                popup.update(x, y, w, h)
+                lastX = x
+                lastY = y
+                lastW = w
+                lastH = h
+            }
         } else {
             popup.width = w
             popup.height = h
             popup.showAtLocation(anchor, Gravity.NO_GRAVITY, x, y)
+            shownWindowToken = token
+            lastX = x
+            lastY = y
+            lastW = w
+            lastH = h
         }
     }
 
+    /** 吹き出しを隠す。PopupWindow 自体は閉じず不可視にして再利用する */
     fun hide() {
+        if (content.visibility != View.INVISIBLE) {
+            content.visibility = View.INVISIBLE
+        }
+    }
+
+    /** ビューがウィンドウから切り離されるときに PopupWindow を完全に閉じる */
+    fun detach() {
+        content.visibility = View.INVISIBLE
         if (popup.isShowing) popup.dismiss()
+        shownWindowToken = null
+        lastX = Int.MIN_VALUE
+        lastY = Int.MIN_VALUE
+        lastW = -1
+        lastH = -1
     }
 
     private class BalloonView(context: Context) : View(context) {
         private val theme = KeyboardTheme.current(context)
         private var main = ""
-        private var flicks: Map<FlickDirection, String> = emptyMap()
+        private val flickSlots = arrayOfNulls<String>(FlickDirection.entries.size)
+        private var hasFlicks = false
         private var selected: FlickDirection? = null
         private var rowHeight = 0
 
@@ -89,7 +146,13 @@ internal class KeyPreview(private val anchor: View) {
 
         fun set(main: String, flicks: Map<FlickDirection, String>, selected: FlickDirection?, rowHeight: Int) {
             this.main = main
-            this.flicks = flicks
+            var any = false
+            for (dir in FlickDirection.entries) {
+                val sym = flicks[dir]
+                flickSlots[dir.ordinal] = sym
+                if (sym != null) any = true
+            }
+            this.hasFlicks = any
             this.selected = selected
             this.rowHeight = rowHeight
             invalidate()
@@ -108,34 +171,40 @@ internal class KeyPreview(private val anchor: View) {
             val cy = h / 2
             // 選んでいる方向は、その記号のまわりを塗る
             selected?.let { dir ->
-                val (sx, sy) = position(dir, w, h)
+                val sx = posX(dir, w)
+                val sy = posY(dir, h)
                 val r = rowHeight * 0.32f
                 canvas.drawRect(sx - r, sy - r, sx + r, sy + r, selectedBg)
             }
 
-            text.textSize = rowHeight * if (flicks.isEmpty()) 0.7f else 0.6f
+            text.textSize = rowHeight * if (!hasFlicks) 0.7f else 0.6f
             drawCentered(canvas, main, cx, cy, text)
 
-            sub.textSize = rowHeight * 0.32f
-            for ((dir, s) in flicks) {
-                val (sx, sy) = position(dir, w, h)
-                val p = if (dir == selected) text else sub
-                val old = p.textSize
-                p.textSize = rowHeight * 0.36f
-                drawCentered(canvas, s, sx, sy, p)
-                p.textSize = old
+            if (hasFlicks) {
+                val subSize = rowHeight * 0.36f
+                val oldTextSize = text.textSize
+                text.textSize = subSize
+                sub.textSize = subSize
+                for (dir in FlickDirection.entries) {
+                    val s = flickSlots[dir.ordinal] ?: continue
+                    val sx = posX(dir, w)
+                    val sy = posY(dir, h)
+                    drawCentered(canvas, s, sx, sy, if (dir == selected) text else sub)
+                }
+                text.textSize = oldTextSize
             }
         }
 
-        private fun position(dir: FlickDirection, w: Float, h: Float): Pair<Float, Float> {
-            val mx = w * 0.18f
-            val my = h * 0.17f
-            return when (dir) {
-                FlickDirection.UP -> w / 2 to my
-                FlickDirection.DOWN -> w / 2 to h - my
-                FlickDirection.LEFT -> mx to h / 2
-                FlickDirection.RIGHT -> w - mx to h / 2
-            }
+        private fun posX(dir: FlickDirection, w: Float): Float = when (dir) {
+            FlickDirection.UP, FlickDirection.DOWN -> w * 0.5f
+            FlickDirection.LEFT -> w * 0.18f
+            FlickDirection.RIGHT -> w * 0.82f
+        }
+
+        private fun posY(dir: FlickDirection, h: Float): Float = when (dir) {
+            FlickDirection.UP -> h * 0.17f
+            FlickDirection.DOWN -> h * 0.83f
+            FlickDirection.LEFT, FlickDirection.RIGHT -> h * 0.5f
         }
 
         /** 文字の実際の形の中心を (x, y) に合わせて描く（「、」などが片寄らないように） */

@@ -20,6 +20,10 @@ object OneTimeCode {
     /** 英字の語は語の切れ目で探す（barcode・decode・shopping の pin などを拾わない） */
     private val wordKeywords = listOf("pin")
 
+    /** 単語境界キーワードの事前コンパイル済み正規表現 */
+    private val wordKeywordRegexes: List<Regex> =
+        wordKeywords.map { Regex("(?<![a-z])${Regex.escape(it)}(?![a-z])") }
+
     /** 前に付くと、認証ではないコードになる語（クーポンコードなど） */
     private val notCodePrefixes = listOf(
         "クーポン", "プロモーション", "プロモ", "割引", "招待", "紹介", "バー", "qr", "郵便", "商品", "製品", "ギフト", "引換", "予約",
@@ -46,27 +50,67 @@ object OneTimeCode {
     private const val UNIT_AFTER = "円年月日時分秒件個回人歳%％/／:："
     private const val UNIT_BEFORE = "¥￥$＄〒/／#＃@=&_+＋"
 
-    /** 認証コードの話をしている文か（キーワードがあるか） */
-    fun hasKeyword(text: String): Boolean = keywordHits(text).isNotEmpty()
+    internal data class Analysis(val hasKeyword: Boolean, val code: String?)
 
-    private fun keywordHits(text: String): List<Int> {
+    /** 認証コードの話をしている文か（キーワードがあるか） */
+    fun hasKeyword(text: String): Boolean {
         val lower = text.lowercase()
+        for (k in keywords) {
+            var i = lower.indexOf(k)
+            while (i >= 0) {
+                if (isValidKeywordHit(lower, i, k)) return true
+                i = lower.indexOf(k, i + k.length)
+            }
+        }
+        for (re in wordKeywordRegexes) {
+            if (re.containsMatchIn(lower)) return true
+        }
+        return false
+    }
+
+    private fun isValidKeywordHit(lower: String, index: Int, keyword: String): Boolean {
+        if (keyword[0].isLetter() && keyword[0].code < 0x80 && index > 0 && lower[index - 1].isLetter()) {
+            return false
+        }
+        for (prefix in notCodePrefixes) {
+            val start = index - prefix.length
+            if (start >= 0 && lower.regionMatches(start, prefix, 0, prefix.length)) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun containsInRange(text: String, start: Int, end: Int, needle: String): Boolean {
+        val len = needle.length
+        val maxStart = end - len
+        if (maxStart < start) return false
+        val first = needle[0]
+        var i = start
+        while (i <= maxStart) {
+            if (text[i] == first && text.regionMatches(i, needle, 0, len)) return true
+            i++
+        }
+        return false
+    }
+
+    private fun keywordHitsFromLower(lower: String): List<Int> {
         val hits = ArrayList<Int>()
         for (k in keywords) {
             var i = lower.indexOf(k)
             while (i >= 0) {
-                val head = lower.substring(0, i)
-                if (notCodePrefixes.none { head.endsWith(it) } && !(k[0].isLetter() && k[0].code < 0x80 && head.lastOrNull()?.isLetter() == true)) {
-                    hits += i
-                }
+                if (isValidKeywordHit(lower, i, k)) hits += i
                 i = lower.indexOf(k, i + k.length)
             }
         }
-        for (k in wordKeywords) {
-            Regex("(?<![a-z])${Regex.escape(k)}(?![a-z])").findAll(lower).forEach { hits += it.range.first }
+        for (re in wordKeywordRegexes) {
+            re.findAll(lower).forEach { hits += it.range.first }
         }
-        return hits.sorted()
+        if (hits.size > 1) hits.sort()
+        return hits
     }
+
+    private fun keywordHits(text: String): List<Int> = keywordHitsFromLower(text.lowercase())
 
     /** 全角の英数字を半角にする */
     fun normalize(text: String): String = buildString(text.length) {
@@ -84,18 +128,35 @@ object OneTimeCode {
         return text.substring(start, start + max)
     }
 
-    fun extract(source: String): String? {
+    /** キーワード有無とルール抽出を1パスで行う（重複解析の回避用） */
+    internal fun analyze(source: String): Analysis {
         val text = blankUrls(source)
-        val hits = keywordHits(text)
-        if (hits.isEmpty()) return null
         val lower = text.lowercase()
+        val hits = keywordHitsFromLower(lower)
+        if (hits.isEmpty()) return Analysis(hasKeyword = false, code = null)
+        return Analysis(hasKeyword = true, code = extractWithHits(text, lower, hits))
+    }
+
+    fun extract(source: String): String? = analyze(source).code
+
+    private fun extractWithHits(text: String, lower: String, hits: List<Int>): String? {
         var best: String? = null
         var bestDistance = Int.MAX_VALUE
         for (m in digitRun.findAll(text)) {
             val raw = m.value
-            val separators = raw.count { !it.isDigit() }
+            var separators = 0
+            for (k in 0 until raw.length) {
+                if (!raw[k].isDigit()) separators++
+            }
             if (separators > 1) continue
-            val code = raw.filter { it.isDigit() }.map { if (it in '０'..'９') '0' + (it - '０') else it }.joinToString("")
+            val codeBuilder = StringBuilder(raw.length)
+            for (k in 0 until raw.length) {
+                val c = raw[k]
+                if (c.isDigit()) {
+                    codeBuilder.append(if (c in '０'..'９') '0' + (c - '０') else c)
+                }
+            }
+            val code = codeBuilder.toString()
             if (code.length !in 4..8) continue
             val before = text.getOrNull(m.range.first - 1)
             val after = text.getOrNull(m.range.last + 1)
@@ -108,9 +169,20 @@ object OneTimeCode {
             // 「2026-12-10」「2026.12.10」のような日付の年
             if (code.length == 4 && (code.startsWith("19") || code.startsWith("20")) && (after == '-' || after == '.')) continue
             // すぐ前に「注文番号」「TEL」などがあれば、その番号
-            val head = lower.substring((m.range.first - 12).coerceAtLeast(0), m.range.first)
-            if (notCodeLabels.any { head.contains(it) }) continue
-            val distance = hits.minOf { h -> if (h < m.range.first) m.range.first - h else h - m.range.last }
+            val headStart = (m.range.first - 12).coerceAtLeast(0)
+            var excluded = false
+            for (label in notCodeLabels) {
+                if (containsInRange(lower, headStart, m.range.first, label)) {
+                    excluded = true
+                    break
+                }
+            }
+            if (excluded) continue
+            var distance = Int.MAX_VALUE
+            for (h in hits) {
+                val d = if (h < m.range.first) m.range.first - h else h - m.range.last
+                if (d < distance) distance = d
+            }
             if (distance > NEAR) continue
             if (distance < bestDistance) {
                 bestDistance = distance

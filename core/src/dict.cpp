@@ -4,18 +4,20 @@
 // azooKey の AzooKeyKanaKanjiConverter（MIT）の次のファイルを読んで C++ で書き直した。コードは取り込んでいない。
 //   DictionaryManagement/DataStructure/LOUDS.swift、extension LOUDS.swift、DicdataStore.swift
 //   ConversionAlgorithms/Core/FullInputProcessing.swift、RegisteredNode.swift、Kana2Kanji.swift
-// 入力の打ち間違いの訂正・学習・ユーザ辞書・予測変換・「にじゅうさん→23」のような数の変換は入れていない。
+// 学習・「にじゅうさん→23」のような数の変換は入れていない（打ち間違いの訂正・ユーザ辞書・語の終わり／文節の切れ目判定には対応している）。
 //
 // 辞書は tools/pack_dictionary.py で1つのファイルにまとめたものを読む。
 
 #include "jpconv.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -42,6 +44,7 @@ namespace {
 constexpr int kMaxWordChars = 20;       // 1語の読みの最大文字数
 constexpr float kValueThreshold = -17;  // これより出にくい語は使わない
 constexpr int kCidCount = 1319;
+constexpr int kCidSlots = kCidCount + 1;
 constexpr int kMidCount = 502;
 constexpr int kShardShift = 11;         // 語のデータは、トライのノード番号 2048 個ごとに1ファイル
 constexpr float kUnknownConnection = -25;
@@ -94,6 +97,11 @@ float read_f32(const unsigned char *p) {
 struct Blob {
     const unsigned char *data = nullptr;
     size_t size = 0;
+};
+
+struct FileEntry {
+    std::string_view name;
+    Blob blob;
 };
 
 // 1文字目ごとのトライ。ノード番号は 1 が根で、子は連続した番号になる
@@ -293,28 +301,54 @@ struct jpconv_dict {
     void *mapped = nullptr;
     size_t mapped_size = 0;
 
-    std::unordered_map<std::string, Blob> files;
-    std::unordered_map<char32_t, uint8_t> char_ids;
+    // 名前は mmap / storage 領域を直接参照し、ソート済み配列＋二分探索で引く（ヒープ確保ゼロ）
+    std::vector<FileEntry> files;
+    // 文字ID：ASCII (0x00..0x7F) とカタカナ・記号域 (0x3080..0x30FF) は配列直引き、それ以外はハッシュ表
+    static constexpr int16_t kInvalidCharId = -1;
+    std::array<int16_t, 128> char_id_ascii;
+    std::array<int16_t, 128> char_id_kana;
+    std::unordered_map<char32_t, uint8_t> char_ids_extra;
     Blob mm;
     std::mutex mutex;
     // 使ったものだけ読み込んで持っておく
     std::unordered_map<char32_t, Trie> tries;
     // 品詞の連接コスト。former ごとの1行（latter → 対数）を、使ったものだけ作る。空なら未読み込み
-    std::vector<std::vector<float>> connection_lines = std::vector<std::vector<float>>(kCidCount + 1);
-    std::vector<bool> connection_loaded = std::vector<bool>(kCidCount + 1, false);
-    // 利用者が登録した語。読みの1文字目で引く
+    std::vector<std::vector<float>> connection_lines = std::vector<std::vector<float>>(kCidSlots);
+    std::vector<bool> connection_loaded = std::vector<bool>(kCidSlots, false);
+    // 利用者が登録した語（読みの辞書順にソート済み。プレフィックス二分探索で引く）
     std::vector<UserWord> user_words;
-    std::unordered_multimap<char32_t, size_t> user_index;
     // 最近使った読みのラティス（新しい順）。登録した語を入れ替えたら捨てる。mutex を持っているときだけ触る
     std::vector<std::shared_ptr<CachedLattice>> lattices;
 
-    jpconv_dict() = default;
+    // search() で再利用するスタンプ付きフラット配列（mutex を持っているときだけ使う）
+    std::vector<Routes> ending_slots;
+    std::vector<uint32_t> ending_stamp;
+    uint32_t search_stamp = 0;
+    std::vector<int> active_rcids;
+
+    jpconv_dict() {
+        char_id_ascii.fill(kInvalidCharId);
+        char_id_kana.fill(kInvalidCharId);
+    }
     jpconv_dict(const jpconv_dict &) = delete;
     jpconv_dict &operator=(const jpconv_dict &) = delete;
     ~jpconv_dict() {
 #ifndef _WIN32
         if (mapped) munmap(mapped, mapped_size);
 #endif
+    }
+
+    int find_char_id(char32_t cp) const {
+        if (cp < 128) return char_id_ascii[cp];
+        if (cp >= 0x3080 && cp < 0x3100) return char_id_kana[cp - 0x3080];
+        auto it = char_ids_extra.find(cp);
+        return it == char_ids_extra.end() ? kInvalidCharId : it->second;
+    }
+
+    void set_char_id(char32_t cp, uint8_t id) {
+        if (cp < 128) char_id_ascii[cp] = id;
+        else if (cp >= 0x3080 && cp < 0x3100) char_id_kana[cp - 0x3080] = id;
+        else char_ids_extra.emplace(cp, id);
     }
 
     // ファイルを読む。写像できればそれを使い、できなければ全部読み込む
@@ -373,9 +407,10 @@ struct jpconv_dict {
 #endif
     }
 
-    Blob file(const std::string &name) const {
-        auto it = files.find(name);
-        return it == files.end() ? Blob{} : it->second;
+    Blob file(std::string_view name) const {
+        auto it = std::lower_bound(files.begin(), files.end(), name,
+                                   [](const FileEntry &e, std::string_view key) { return e.name < key; });
+        return (it != files.end() && it->name == name) ? it->blob : Blob{};
     }
 
     // 1文字目から辞書のファイル名を作る（azooKey の DictionaryBuilder.escapedIdentifier）
@@ -457,7 +492,7 @@ struct jpconv_dict {
             connection_loaded[former] = true;
             const Blob b = file("cb/" + std::to_string(former) + ".binary");
             if (b.size >= 8) {
-                line.assign(kCidCount + 1, read_f32(b.data + 4));
+                line.assign(kCidSlots, read_f32(b.data + 4));
                 for (size_t off = 8; off + 8 <= b.size; off += 8) {
                     const uint32_t key = read_u32(b.data + off);
                     if (key < line.size()) line[key] = read_f32(b.data + off + 4);
@@ -477,14 +512,17 @@ struct jpconv_dict {
 
 namespace {
 
-// 読みの各位置から始まる語を集める
-// typo が true なら、打ち間違いを直した読みでも辞書を引く
-// extra は位置ごとの打ち間違いの候補（キーボードで隣のキーを押した場合など）。typo が true のときだけ使う
+// 読みを辞書検索・キャッシュキー用に正規化する（カタカナ統一・制御文字除去）
+std::string normalize_reading(const char *reading) {
+    return hiragana_to_katakana(sanitize_field(reading));
+}
+
+// 正規化済みカタカナ文字列から読みの各位置で始まる語を集める。
+// typo が true なら、打ち間違いを直した読みでも辞書を引く。
+// extra は位置ごとの打ち間違いの候補（キーボードで隣のキーを押した場合など）。typo が true のときだけ使う。
 // kana_table が false なら、濁点などの付け忘れの表（フリック入力で起きる打ち間違い）は使わず、extra だけで直す
-void build_lattice(jpconv_dict *d, const char *reading, Lattice &L, bool typo = false,
-                   const std::vector<std::vector<TypoOption>> *extra = nullptr, bool kana_table = true) {
-    // 辞書の読みはカタカナ
-    const std::string katakana = hiragana_to_katakana(sanitize_field(reading));
+void build_lattice_katakana(jpconv_dict *d, std::string_view katakana, Lattice &L, bool typo = false,
+                            const std::vector<std::vector<TypoOption>> *extra = nullptr, bool kana_table = true) {
     std::vector<char32_t> &chars = L.chars;
     {
         size_t pos = 0;
@@ -494,23 +532,24 @@ void build_lattice(jpconv_dict *d, const char *reading, Lattice &L, bool typo = 
     const int n = static_cast<int>(chars.size());
 
     std::deque<std::string> &made = L.made;
-
-    // 各位置から始まる語を集める
     std::vector<Node> &nodes = L.nodes;
     std::vector<std::vector<int>> &starting = L.starting;
     starting.assign(n, {});
     std::vector<Word> words;
+    std::u32string read_buf;
+    if (typo) read_buf.reserve(kMaxWordChars);
+
     for (int i = 0; i < n; ++i) {
-        // penalty は直した打ち間違いの重みの合計、fixed はそのときの読み
-        auto add = [&](Word w, int end, bool user = false, float penalty = 0, const std::u32string *fixed = nullptr) {
-            size_t word_chars = 0;
-            for (unsigned char c : w.text) if ((c & 0xC0) != 0x80) ++word_chars;
-            word_chars = std::max<size_t>(1, word_chars);
+        const int limit = std::min(n, i + kMaxWordChars);
+        // penalty は直した打ち間違いの重みの合計、fixed_sv は同一ノードの複数語で使い回す直した読みのキャッシュ
+        auto add = [&](Word w, int end, bool user, float penalty, std::string_view &fixed_sv) {
             // 読みの文字数。azooKey の shouldBeRemoved は「読み」の長さで基準を決める（wordCount: data.ruby.count）。
-            // 以前は表記の文字数で数えていたので、読みより表記が短い語（「柿」「蛎」など、1文字の漢字で読みが2文字以上）が
-            // 1段厳しい基準で捨てられ、辞書から引けなかった
             const size_t length = static_cast<size_t>(std::max(1, end - i));
             if (penalty > 0) {
+                // word_chars の UTF-8 文字数カウントは penalty > 0 のときだけ実行する
+                size_t word_chars = 0;
+                for (unsigned char c : w.text) if ((c & 0xC0) != 0x80) ++word_chars;
+                word_chars = std::max<size_t>(1, word_chars);
                 // 直した分だけ出にくくする。助詞・助動詞は直すと別の語になりやすいので強めに（azooKey の penaltyRatio）
                 const float ratio = (w.lcid >= 147 && w.lcid <= 554) ? 2.5f : 1.0f;
                 w.value -= penalty * ratio / static_cast<float>(word_chars);
@@ -520,63 +559,106 @@ void build_lattice(jpconv_dict *d, const char *reading, Lattice &L, bool typo = 
             if (d_value < 0 || 2.0f / static_cast<float>(length) > d_value) return;
             std::string_view fixed_reading;
             if (penalty > 0) {
-                std::string r;
-                for (char32_t cp : *fixed) append_utf8(r, cp);
-                made.push_back(std::move(r));
-                fixed_reading = made.back();
+                if (fixed_sv.empty()) {
+                    std::string r;
+                    r.reserve(read_buf.size() * 3);
+                    for (char32_t cp : read_buf) append_utf8(r, cp);
+                    made.push_back(std::move(r));
+                    fixed_sv = made.back();
+                }
+                fixed_reading = fixed_sv;
             }
             starting[i].push_back(static_cast<int>(nodes.size()));
             nodes.push_back({w, i, end, user, fixed_reading});
         };
-        // トライをたどる。打ち間違いを直す場合は、各文字で「そのまま」と「直した文字」の両方を試す。
-        // read（たどった読み）は、打ち間違いを直したときの読みを残すためだけに使うので、直さないときは持たない
-        struct Walk { const Trie *trie; uint32_t node; int j; float penalty; std::u32string read; };
-        std::vector<Walk> stack;
-        stack.push_back({nullptr, 1, i, 0, {}});
-        while (!stack.empty()) {
-            Walk cur = std::move(stack.back());
-            stack.pop_back();
-            if (cur.j >= n || cur.j >= i + kMaxWordChars) continue;
-            auto try_char = [&](char32_t c, float weight) {
-                const float penalty = cur.penalty + weight;
-                if (penalty > kMaxTypoPenalty) return;
-                // 辞書は読みの1文字目ごとに分かれている
-                const Trie *trie = cur.j == i ? d->trie(c) : cur.trie;
-                if (!trie) return;
-                auto id = d->char_ids.find(c);
-                if (id == d->char_ids.end()) return;
-                const int child = trie->child(cur.node, id->second);
-                if (child < 0) return;
-                Walk next{trie, static_cast<uint32_t>(child), cur.j + 1, penalty, {}};
-                if (typo) {
-                    next.read = cur.read;
-                    next.read.push_back(c);
-                }
-                words.clear();
-                jpconv_dict::words_at(*trie, next.node, words);
-                for (const Word &w : words) add(w, next.j, false, penalty, &next.read);
-                stack.push_back(std::move(next));
-            };
-            try_char(chars[cur.j], 0);
-            if (typo) {
-                auto options = kana_table ? typo_table().find(chars[cur.j]) : typo_table().end();
-                if (options != typo_table().end()) {
-                    for (const TypoOption &o : options->second) try_char(o.to, o.weight);
-                }
-                if (extra && cur.j < static_cast<int>(extra->size())) {
-                    for (const TypoOption &o : (*extra)[cur.j]) {
-                        if (o.to != chars[cur.j]) try_char(o.to, o.weight);
-                    }
+        auto add_plain = [&](Word w, int end, bool user = false) {
+            std::string_view empty_sv;
+            add(w, end, user, 0, empty_sv);
+        };
+
+        // トライをたどる
+        if (!typo) {
+            // 通常変換（分岐なし）：スタックも文字列複製も使わず直線的にたどる
+            const Trie *trie = d->trie(chars[i]);
+            if (trie) {
+                uint32_t node = 1;
+                for (int j = i; j < limit; ++j) {
+                    const int id = d->find_char_id(chars[j]);
+                    if (id < 0) break;
+                    const int child = trie->child(node, static_cast<uint8_t>(id));
+                    if (child < 0) break;
+                    node = static_cast<uint32_t>(child);
+                    words.clear();
+                    jpconv_dict::words_at(*trie, node, words);
+                    for (const Word &w : words) add_plain(w, j + 1);
                 }
             }
+        } else {
+            // 打ち間違い訂正：単一の read_buf を使い回す再帰 DFS（深さは最大 kMaxWordChars=20）
+            auto dfs = [&](auto &&self, const Trie *trie, uint32_t node, int j, float cur_penalty) -> void {
+                if (j >= limit) return;
+                auto try_char = [&](char32_t c, float weight) {
+                    const float penalty = cur_penalty + weight;
+                    if (penalty > kMaxTypoPenalty) return;
+                    const Trie *t = (j == i) ? d->trie(c) : trie;
+                    if (!t) return;
+                    const int id = d->find_char_id(c);
+                    if (id < 0) return;
+                    const int child = t->child(node, static_cast<uint8_t>(id));
+                    if (child < 0) return;
+                    read_buf.push_back(c);
+                    words.clear();
+                    jpconv_dict::words_at(*t, static_cast<uint32_t>(child), words);
+                    std::string_view fixed_sv;
+                    for (const Word &w : words) add(w, j + 1, false, penalty, fixed_sv);
+                    self(self, t, static_cast<uint32_t>(child), j + 1, penalty);
+                    read_buf.pop_back();
+                };
+                try_char(chars[j], 0);
+                // kana_table と extra の選択肢を重複排除し、重み <= 0 をスキップして試す
+                TypoOption opts[32];
+                int n_opts = 0;
+                auto push_opt = [&](char32_t to, float w) {
+                    if (to == chars[j] || !std::isfinite(w) || w <= 0.0f) return;
+                    for (int k = 0; k < n_opts; ++k) {
+                        if (opts[k].to == to) {
+                            if (w < opts[k].weight) opts[k].weight = w;
+                            return;
+                        }
+                    }
+                    if (n_opts < 32) opts[n_opts++] = {to, w};
+                };
+                if (kana_table) {
+                    auto options = typo_table().find(chars[j]);
+                    if (options != typo_table().end()) {
+                        for (const TypoOption &o : options->second) push_opt(o.to, o.weight);
+                    }
+                }
+                if (extra && j < static_cast<int>(extra->size())) {
+                    for (const TypoOption &o : (*extra)[j]) push_opt(o.to, o.weight);
+                }
+                for (int k = 0; k < n_opts; ++k) try_char(opts[k].to, opts[k].weight);
+            };
+            read_buf.clear();
+            dfs(dfs, nullptr, 1, i, 0.0f);
         }
-        // 登録した語
-        const auto range = d->user_index.equal_range(chars[i]);
-        for (auto it = range.first; it != range.second; ++it) {
-            const UserWord &u = d->user_words[it->second];
-            const int len = static_cast<int>(u.reading.size());
-            if (i + len <= n && std::equal(u.reading.begin(), u.reading.end(), chars.begin() + i)) {
-                add({u.word, kCidProperNoun, kCidProperNoun, kMidGeneral, kUserWordValue}, i + len, true);
+
+        // 登録した語（ソート済み配列上で 1 文字ずつ範囲を絞るプレフィックス二分探索）
+        if (!d->user_words.empty()) {
+            auto lo = d->user_words.begin();
+            auto hi = d->user_words.end();
+            for (int len = 1; i + len <= n && lo < hi; ++len) {
+                const char32_t ch = chars[i + len - 1];
+                lo = std::lower_bound(lo, hi, ch, [len](const UserWord &u, char32_t c) {
+                    return static_cast<int>(u.reading.size()) < len || u.reading[len - 1] < c;
+                });
+                hi = std::upper_bound(lo, hi, ch, [len](char32_t c, const UserWord &u) {
+                    return c < u.reading[len - 1];
+                });
+                while (lo < hi && static_cast<int>(lo->reading.size()) == len) {
+                    add_plain({lo->word, kCidProperNoun, kCidProperNoun, kMidGeneral, kUserWordValue}, i + len, true);
+                    ++lo;
+                }
             }
         }
         // 1文字はそのままでも出せるようにする（かなは ひらがな・カタカナ、それ以外はその文字）
@@ -584,14 +666,14 @@ void build_lattice(jpconv_dict *d, const char *reading, Lattice &L, bool typo = 
         if (c >= 0x30A1 && c <= 0x30F6) {
             const size_t before = nodes.size();
             made.push_back(utf8(c - 0x60));
-            add({made.back(), kCidProperNoun, kCidProperNoun, kMidGeneral, -13}, i + 1);
+            add_plain({made.back(), kCidProperNoun, kCidProperNoun, kMidGeneral, -13}, i + 1);
             made.push_back(utf8(c));
-            add({made.back(), kCidProperNoun, kCidProperNoun, kMidGeneral, -14}, i + 1);
+            add_plain({made.back(), kCidProperNoun, kCidProperNoun, kMidGeneral, -14}, i + 1);
             for (size_t k = before; k < nodes.size(); ++k) nodes[k].kana_filler = true;
         } else {
             made.push_back(utf8(c));
             const uint16_t cid = (c < 0x3040 && !is_digit(c)) ? kCidSymbol : kCidProperNoun;
-            add({made.back(), cid, cid, kMidGeneral, -14}, i + 1);
+            add_plain({made.back(), cid, cid, kMidGeneral, -14}, i + 1);
         }
         // 数字の並びは1語として扱う
         if (is_digit(c) && (i == 0 || !is_digit(chars[i - 1]))) {
@@ -600,30 +682,21 @@ void build_lattice(jpconv_dict *d, const char *reading, Lattice &L, bool typo = 
             while (j < n && is_digit(chars[j])) append_utf8(digits, chars[j++]);
             if (j - i > 1) {
                 made.push_back(std::move(digits));
-                add({made.back(), kCidNumber, kCidNumber, kMidSmallNumber, -14}, j);
+                add_plain({made.back(), kCidNumber, kCidNumber, kMidSmallNumber, -14}, j);
             }
         }
     }
+}
 
+void build_lattice(jpconv_dict *d, const char *reading, Lattice &L, bool typo = false,
+                   const std::vector<std::vector<TypoOption>> *extra = nullptr, bool kana_table = true) {
+    const std::string katakana = normalize_reading(reading);
+    build_lattice_katakana(d, katakana, L, typo, extra, kana_table);
 }
 
 }  // namespace
 
 namespace {
-
-struct Candidate {
-    std::string text;
-    float score;
-    int typos;            // 打ち間違いを直して引いた語の数
-    std::string reading;  // 直したあとの読み（カタカナ）
-    std::vector<int> ends;   // 各語の読みの終わりの位置（文字数）
-    std::vector<int> types;  // 各語の種類（word_type。0 前に付く語、1 内容語、2 後ろに付く語）
-    std::vector<int> lcids, rcids;
-    std::vector<std::string_view> words;  // 各語の表記
-    std::vector<bool> kana_fillers;       // 各語が、かな1文字をそのまま出すために足したものか
-};
-
-std::string_view last_word_text(const Candidate &c, size_t i) { return i < c.words.size() ? c.words[i] : std::string_view{}; }
 
 // 最後の文字がひらがなか（「背景に」のように助詞まで含んだ語）
 bool ends_with_hiragana(std::string_view t) {
@@ -647,7 +720,12 @@ bool ends_mid_inflection(std::string_view t) {
     return stems.find(cp) != std::u32string::npos;
 }
 
-// 読みの最後まで届いたつながり方1つ。候補の文字列は、使うものだけ [materialize] で作る
+inline bool matches_at(std::string_view text, size_t off, std::string_view w) {
+    if (w.empty()) return off <= text.size();
+    return off + w.size() <= text.size() && std::memcmp(text.data() + off, w.data(), w.size()) == 0;
+}
+
+// 読みの最後まで届いたつながり方1つ。候補の文字列は、使うものだけ取り出す
 struct Ranked {
     Route last;
     float score;  // つながり方の点数に、文節どうしの意味のつながりを足したもの
@@ -673,17 +751,87 @@ SearchResult search(jpconv_dict *d, const Lattice &L, const std::vector<std::vec
     const int n = static_cast<int>(L.chars.size());
     SearchResult s;
     s.routes.resize(nodes.size());
+    if (n == 0) return s;
+
+    // 終了位置ごとのノード一覧（CSR 形式のフラット配列で構築し、位置ごとのハッシュ確保を避ける）
+    std::vector<int> end_counts(static_cast<size_t>(n) + 1, 0);
+    size_t total_active = 0;
+    for (int i = 0; i < n; ++i) {
+        for (int index : starting[i]) {
+            const int e = nodes[index].end;
+            if (e > 0 && e <= n) {
+                ++end_counts[e];
+                ++total_active;
+            }
+        }
+    }
+    std::vector<int> end_offsets(static_cast<size_t>(n) + 2, 0);
+    for (int e = 0; e <= n; ++e) end_offsets[e + 1] = end_offsets[e] + end_counts[e];
+    std::vector<int> end_nodes(total_active);
+    std::vector<int> cursor(end_offsets.begin(), end_offsets.begin() + static_cast<ptrdiff_t>(n) + 1);
+    for (int i = 0; i < n; ++i) {
+        for (int index : starting[i]) {
+            const int e = nodes[index].end;
+            if (e > 0 && e <= n) end_nodes[cursor[e]++] = index;
+        }
+    }
+
     // 前から順に、各語について「そこまでのよいつながり方」を kNBest 個ずつ決める。
-    // 次の語とのつながりやすさは右側の品詞だけで決まるので、同じ位置で終わる語は品詞ごとにまとめて覚える
-    std::vector<std::unordered_map<int, Routes>> ending(n + 1);
-    ending[0][kCidBos].insert({0, -1, 0});
+    // 同じ位置で終わる語の品詞ごとの集約にはスタンプ付きフラット配列（rcid ∈ [0, kCidSlots)）を再利用する
+    if (d->ending_slots.size() < kCidSlots) {
+        d->ending_slots.resize(kCidSlots);
+        d->ending_stamp.assign(kCidSlots, 0);
+        d->search_stamp = 0;
+    }
+    auto &slots = d->ending_slots;
+    auto &stamps = d->ending_stamp;
+    auto &active = d->active_rcids;
+
+    auto next_stamp = [&]() -> uint32_t {
+        if (++d->search_stamp == 0) {
+            std::fill(stamps.begin(), stamps.end(), 0);
+            d->search_stamp = 1;
+        }
+        return d->search_stamp;
+    };
+
+    auto gather_ending = [&](int pos) {
+        const uint32_t st = next_stamp();
+        active.clear();
+        if (pos == 0) {
+            stamps[kCidBos] = st;
+            slots[kCidBos].count = 0;
+            slots[kCidBos].insert({0, -1, 0});
+            active.push_back(kCidBos);
+            return;
+        }
+        for (int p = end_offsets[pos]; p < end_offsets[pos + 1]; ++p) {
+            const int index = end_nodes[p];
+            const Routes &mine = s.routes[index];
+            if (mine.size() == 0) continue;
+            const int rcid = nodes[index].word.rcid;
+            if (rcid < 0 || rcid >= kCidSlots) continue;
+            if (stamps[rcid] != st) {
+                stamps[rcid] = st;
+                slots[rcid].count = 0;
+                active.push_back(rcid);
+            }
+            Routes &out_routes = slots[rcid];
+            for (size_t rank = 0; rank < mine.size(); ++rank) {
+                if (!out_routes.accepts(mine[rank].total)) break;
+                out_routes.insert({mine[rank].total, index, static_cast<int>(rank)});
+            }
+        }
+    };
+
     // この位置で終わるつながり方を、品詞の連接コストの行と組にして並べたもの（語ごとに引き直さない）
     struct Group { const std::vector<float> *line; const Routes *routes; };
     std::vector<Group> groups;
     for (int i = 0; i < n; ++i) {
-        if (ending[i].empty()) continue;
+        gather_ending(i);
+        if (active.empty()) continue;
         groups.clear();
-        for (const auto &[rcid, routes] : ending[i]) groups.push_back({d->connection_line(rcid), &routes});
+        for (int rcid : active) groups.push_back({d->connection_line(rcid), &slots[rcid]});
         for (int index : starting[i]) {
             const Node &node = nodes[index];
             Routes &mine = s.routes[index];
@@ -697,18 +845,14 @@ SearchResult search(jpconv_dict *d, const Lattice &L, const std::vector<std::vec
                     mine.insert({r.total + step, r.prev_node, r.prev_rank});
                 }
             }
-            Routes &out_routes = ending[node.end][node.word.rcid];
-            for (size_t rank = 0; rank < mine.size(); ++rank) {
-                if (!out_routes.accepts(mine[rank].total)) break;
-                out_routes.insert({mine[rank].total, index, static_cast<int>(rank)});
-            }
         }
     }
 
     // 最後まで届いたつながり方ごとに1候補。文節どうしの意味のつながりを足して並べる（azooKey の processClauseCandidate）
+    gather_ending(n);
     std::vector<int> path;
-    for (const auto &[rcid, finals] : ending[n]) {
-        (void)rcid;
+    for (int rcid : active) {
+        const Routes &finals = slots[rcid];
         for (size_t k = 0; k < finals.size(); ++k) {
             const Route &last = finals[k];
             route_path(s, last, path);
@@ -746,26 +890,27 @@ SearchResult search(jpconv_dict *d, const Lattice &L) { return search(d, L, L.st
 // そのたびにトライをたどって語を集め直さないよう、最近の読みのぶんを覚えておく。
 // 打ち間違いを直す引き方（位置ごとの候補が毎回違う）は覚えない
 struct CachedLattice {
-    std::string reading;
+    std::string reading;  // 正規化済み（カタカナ統一・制御文字除去）
     Lattice L;
     bool searched = false;
     SearchResult s;
 };
 
-// 覚えておく読みの数。1回の打鍵で使うのは、読み全体と最初の文節の読みの2つ。消して戻ったときのぶんも少し残す
-constexpr size_t kLatticeCache = 4;
+// 覚えておく読みの数。withTypoCorrection（最大 6 候補）で元読みが追い出されないよう 8 とする
+constexpr size_t kLatticeCache = 8;
 
 // reading のラティス。mutex を持って呼ぶ。返したものは、次にこの関数を呼んでも（押し出されても）使える
 std::shared_ptr<CachedLattice> cached_lattice(jpconv_dict *d, const char *reading) {
+    const std::string key = normalize_reading(reading);
     auto &cache = d->lattices;
     for (size_t i = 0; i < cache.size(); ++i) {
-        if (cache[i]->reading != reading) continue;
+        if (cache[i]->reading != key) continue;
         if (i > 0) std::rotate(cache.begin(), cache.begin() + i, cache.begin() + i + 1);
         return cache.front();
     }
     auto c = std::make_shared<CachedLattice>();
-    c->reading = reading;
-    build_lattice(d, reading, c->L);
+    c->reading = key;
+    build_lattice_katakana(d, c->reading, c->L);
     if (cache.size() >= kLatticeCache) cache.pop_back();
     cache.insert(cache.begin(), c);
     return c;
@@ -788,57 +933,44 @@ std::string candidate_text(const Lattice &L, const SearchResult &s, const Ranked
     return text;
 }
 
-// 語の並びから、候補の中身（語ごとの区切りや品詞）を作る
-Candidate from_path(const Lattice &L, const std::vector<int> &path) {
-    Candidate c{};
-    for (int index : path) {
-        const Node &node = L.nodes[index];
-        const Word &w = node.word;
-        c.text.append(w.text);
-        c.ends.push_back(node.end);
-        c.types.push_back(word_type(w.lcid));
-        c.lcids.push_back(w.lcid);
-        c.rcids.push_back(w.rcid);
-        c.words.push_back(w.text);
-        c.kana_fillers.push_back(node.kana_filler);
-        if (node.fixed_reading.empty()) {
-            for (int k = node.start; k < node.end; ++k) append_utf8(c.reading, L.chars[k]);
-        } else {
-            c.reading.append(node.fixed_reading);
-        }
-    }
-    return c;
-}
-
-// 候補の中身（語ごとの区切りや品詞）を作る
-Candidate materialize(const Lattice &L, const SearchResult &s, const Ranked &r) {
+// 候補の読みだけ（打ち間違い訂正の結果を取り出すときに不要な表記や品詞配列を作らない）
+std::string candidate_reading(const Lattice &L, const SearchResult &s, const Ranked &r) {
     std::vector<int> path;
     route_path(s, r.last, path);
-    Candidate c = from_path(L, path);
-    c.score = r.score;
-    c.typos = r.typos;
-    return c;
+    std::string reading;
+    reading.reserve(L.chars.size() * 3);
+    for (int index : path) {
+        const Node &node = L.nodes[index];
+        if (node.fixed_reading.empty()) {
+            for (int k = node.start; k < node.end; ++k) append_utf8(reading, L.chars[k]);
+        } else {
+            reading.append(node.fixed_reading);
+        }
+    }
+    return reading;
 }
 
 // 語の並びの、最初の文節の終わり（読みの文字数）。切れ目がなければ 0。
 // glue_fillers：辞書にないかなを1文字ずつ並べた部分の前後では切らない。変換結果を語の並びとして読んだときは、
 // 辞書にないかなの語（「もふもふ」など）が1文字ずつの並びになるので、その途中を文節の切れ目にしないために使う
-int first_clause_end_of(const Candidate &c, bool glue_fillers) {
-    for (size_t k = 0; k + 1 < c.ends.size(); ++k) {
-        if (!is_clause_boundary(c.rcids[k], c.lcids[k + 1])) continue;
-        if (glue_fillers && (c.kana_fillers[k] || c.kana_fillers[k + 1])) continue;
+int first_clause_end_of(const Lattice &L, const std::vector<int> &path, bool glue_fillers) {
+    for (size_t k = 0; k + 1 < path.size(); ++k) {
+        const Node &cur = L.nodes[path[k]];
+        const Node &nxt = L.nodes[path[k + 1]];
+        if (!is_clause_boundary(cur.word.rcid, nxt.word.lcid)) continue;
+        if (glue_fillers && (cur.kana_filler || nxt.kana_filler)) continue;
         // 「ニューらる|ネット」のように、1文字の語尾のあとにカタカナ語が続く場合は
         // まだ複合語の途中なので、最初の文節として切らない
-        if (utf8_chars(c.words[k]) == 1 && starts_with_katakana(c.words[k + 1])) continue;
+        if (utf8_chars(cur.word.text) == 1 && starts_with_katakana(nxt.word.text)) continue;
         // 「〜はとても」の「とても」は次の述語側なので、助詞の後ろで切る
-        if (k > 0 && is_adverb_surface(c.words[k]) && is_particle_surface(c.words[k - 1])) {
-            return c.ends[k - 1];
+        if (k > 0 && is_adverb_surface(cur.word.text) && is_particle_surface(L.nodes[path[k - 1]].word.text)) {
+            return L.nodes[path[k - 1]].end;
         }
         // 辞書が「はとても」を1語にしている場合は、副詞の文字数ぶん戻す
-        if (const int cut = particle_adverb_suffix_chars(c.words[k]); cut > 0) {
-            return c.ends[k] - cut;
+        if (const int cut = particle_adverb_suffix_chars(cur.word.text); cut > 0) {
+            return cur.end - cut;
         }
-        return c.ends[k];
+        return cur.end;
     }
     return 0;
 }
@@ -858,24 +990,49 @@ std::vector<DictScore> dict_score(jpconv_dict *d, const char *reading, const std
 
     // 「読みの i 文字目まで・候補の off バイト目まで・最後の語の品詞」ごとに、いちばんよい点数を持つ
     struct State { float total; int user_words; };
+    struct AtEntry { size_t off; int rcid; State state; };
     auto key = [](size_t off, int rcid) { return (static_cast<uint64_t>(off) << 16) | static_cast<uint64_t>(rcid); };
+
+    std::vector<AtEntry> entries;
+    std::vector<int> matched;
     for (size_t t = 0; t < texts.size(); ++t) {
-        const std::string &text = texts[t];
+        const std::string_view text = texts[t];
         std::vector<std::unordered_map<uint64_t, State>> at(n + 1);
         at[0][key(0, kCidBos)] = {0, 0};
         for (int i = 0; i < n; ++i) {
+            if (at[i].empty()) continue;
+            // off ごとにグルーピングし、文字列照合（L.starting[i] 全走査）を off につき 1 回だけ行う
+            entries.clear();
+            entries.reserve(at[i].size());
             for (const auto &[k, state] : at[i]) {
-                const size_t off = static_cast<size_t>(k >> 16);
-                const int rcid = static_cast<int>(k & 0xFFFF);
+                entries.push_back({static_cast<size_t>(k >> 16), static_cast<int>(k & 0xFFFF), state});
+            }
+            std::sort(entries.begin(), entries.end(),
+                      [](const AtEntry &a, const AtEntry &b) { return a.off < b.off; });
+            for (size_t g = 0; g < entries.size();) {
+                const size_t off = entries[g].off;
+                size_t g_end = g + 1;
+                while (g_end < entries.size() && entries[g_end].off == off) ++g_end;
+
+                matched.clear();
                 for (int index : L.starting[i]) {
-                    const Node &node = L.nodes[index];
-                    const std::string_view w = node.word.text;
-                    if (text.compare(off, w.size(), w) != 0) continue;
-                    const State next{state.total + d->connection(rcid, node.word.lcid) + node.word.value,
-                                     state.user_words + (node.user ? 1 : 0)};
-                    auto [it, inserted] = at[node.end].try_emplace(key(off + w.size(), node.word.rcid), next);
-                    if (!inserted && next.total > it->second.total) it->second = next;
+                    const std::string_view w = L.nodes[index].word.text;
+                    if (matches_at(text, off, w)) matched.push_back(index);
                 }
+                if (!matched.empty()) {
+                    for (size_t e = g; e < g_end; ++e) {
+                        const auto *line = d->connection_line(entries[e].rcid);
+                        const State &st = entries[e].state;
+                        for (int index : matched) {
+                            const Node &node = L.nodes[index];
+                            const State next{st.total + jpconv_dict::connection_at(line, node.word.lcid) + node.word.value,
+                                             st.user_words + (node.user ? 1 : 0)};
+                            auto [it, inserted] = at[node.end].try_emplace(key(off + node.word.text.size(), node.word.rcid), next);
+                            if (!inserted && next.total > it->second.total) it->second = next;
+                        }
+                    }
+                }
+                g = g_end;
             }
         }
         for (const auto &[k, state] : at[n]) {
@@ -898,19 +1055,24 @@ jpconv_dict *finish_load(jpconv_dict *d, bool opened) {
     ok = ok && std::memcmp(p, "JPDICT1", 8) == 0;
     if (ok) {
         const uint32_t n = read_u32(p + 8);
+        d->files.reserve(n);
         size_t off = 12;
         for (uint32_t i = 0; i < n && ok; ++i) {
             if (off + 2 > d->size) { ok = false; break; }
             const size_t len = read_u16(p + off);
             off += 2;
             if (off + len + 16 > d->size) { ok = false; break; }
-            std::string name(reinterpret_cast<const char *>(p + off), len);
+            std::string_view name(reinterpret_cast<const char *>(p + off), len);
             off += len;
             const uint64_t pos = read_u64(p + off);
             const uint64_t sz = read_u64(p + off + 8);
             off += 16;
             if (pos + sz > d->size) { ok = false; break; }
-            d->files[std::move(name)] = Blob{p + pos, static_cast<size_t>(sz)};
+            d->files.push_back({name, Blob{p + pos, static_cast<size_t>(sz)}});
+        }
+        if (ok) {
+            std::sort(d->files.begin(), d->files.end(),
+                      [](const FileEntry &a, const FileEntry &b) { return a.name < b.name; });
         }
     }
     const Blob chid = ok ? d->file("louds/charID.chid") : Blob{};
@@ -924,7 +1086,7 @@ jpconv_dict *finish_load(jpconv_dict *d, bool opened) {
     size_t pos = 0;
     char32_t cp;
     for (int id = 0; pos < s.size() && id < 256 && next_codepoint(s, pos, cp); ++id) {
-        d->char_ids.emplace(cp, static_cast<uint8_t>(id));
+        d->set_char_id(cp, static_cast<uint8_t>(id));
     }
     return d;
 }
@@ -953,19 +1115,20 @@ int jpconv_dict_set_user_words(jpconv_dict *d, const char *const *readings, cons
     // 登録した語を指しているラティスは使えなくなる
     d->lattices.clear();
     d->user_words.clear();
-    d->user_index.clear();
+    d->user_words.reserve(static_cast<size_t>(n));
     for (int i = 0; i < n; ++i) {
         if (!readings[i] || !words[i]) continue;
         UserWord u;
         u.word = sanitize_field(words[i]);
-        const std::string katakana = hiragana_to_katakana(sanitize_field(readings[i]));
+        const std::string katakana = normalize_reading(readings[i]);
         size_t pos = 0;
         char32_t cp;
         while (pos < katakana.size() && next_codepoint(katakana, pos, cp)) u.reading.push_back(cp);
         if (u.word.empty() || u.reading.empty()) continue;
-        d->user_index.emplace(u.reading[0], d->user_words.size());
         d->user_words.push_back(std::move(u));
     }
+    std::sort(d->user_words.begin(), d->user_words.end(),
+              [](const UserWord &a, const UserWord &b) { return a.reading < b.reading; });
     return static_cast<int>(d->user_words.size());
 }
 
@@ -978,15 +1141,26 @@ int jpconv_dict_correct_reading_ex(jpconv_dict *d, const char *reading,
                                    int use_kana_table,
                                    char *out, int out_size, float *margin) {
     if (!d || !reading || !out || out_size <= 0) return JPCONV_ERR_INVALID;
-    if (n_options > 0 && (!positions || !chars || !weights)) return JPCONV_ERR_INVALID;
+    if (n_options < 0 || (n_options > 0 && (!positions || !chars || !weights))) return JPCONV_ERR_INVALID;
     std::vector<std::vector<TypoOption>> extra;
     for (int k = 0; k < n_options; ++k) {
         if (positions[k] < 0 || positions[k] > 4096) continue;
+        // 0 以下の重みや NaN/Inf は探索爆発を防ぐため無視する
+        if (!std::isfinite(weights[k]) || weights[k] <= 0.0f) continue;
         if (static_cast<size_t>(positions[k]) >= extra.size()) extra.resize(positions[k] + 1);
         char32_t c = chars[k];
         // 辞書の読みはカタカナ
         if (c >= 0x3041 && c <= 0x3096) c += 0x60;
-        extra[positions[k]].push_back({c, weights[k]});
+        auto &slot = extra[positions[k]];
+        bool merged = false;
+        for (TypoOption &o : slot) {
+            if (o.to == c) {
+                if (weights[k] < o.weight) o.weight = weights[k];
+                merged = true;
+                break;
+            }
+        }
+        if (!merged) slot.push_back({c, weights[k]});
     }
     std::lock_guard<std::mutex> lock(d->mutex);
     Lattice L;
@@ -1006,7 +1180,7 @@ int jpconv_dict_correct_reading_ex(jpconv_dict *d, const char *reading,
             break;
         }
     }
-    const std::string fixed = materialize(L, s, s.ranked[0]).reading;
+    const std::string fixed = candidate_reading(L, s, s.ranked[0]);
     if (static_cast<int>(fixed.size()) + 1 > out_size) return JPCONV_ERR_BUFFER;
     std::memcpy(out, fixed.c_str(), fixed.size() + 1);
     return 1;
@@ -1062,19 +1236,22 @@ int jpconv_dict_word_end_at(jpconv_dict *d, const char *reading, int from,
     if (n == 0 || from >= n) return n;
     const SearchResult &best = cached_search(d, *cached);
     if (best.ranked.empty()) return n;
-    const Candidate c = materialize(L, best, best.ranked[0]);
+    std::vector<int> path;
+    route_path(best, best.ranked[0].last, path);
+    const float best_score = best.ranked[0].score;
     size_t i = 0;
-    while (i < c.ends.size() && c.ends[i] <= from) ++i;
-    if (i == c.ends.size()) return n;
+    while (i < path.size() && L.nodes[path[i]].end <= from) ++i;
+    if (i == path.size()) return n;
     // from がちょうど語の切れ目なら、打った読みで語はもう完結している。語までの予測は出さない
-    if (i == 0 ? from == 0 : c.ends[i - 1] == from) return from;
+    if (i == 0 ? from == 0 : L.nodes[path[i - 1]].end == from) return from;
 
     // 辞書には「天気です」「背景には」「ありがとうございます」のようなまとまりも1語で入っている。
     // そこで、語の始まりから見て from 以降の位置のうち、漢字などの内容語で終わり（ひらがなで終わる「背景に」は除く）、
     // 直後に助詞・助動詞などの後ろに付く語が続き、そこで区切っても辞書の点数がほとんど悪くならない最も手前を終わりにする。
     // それが from なら、打った読みで語が完結している（「てんき｜が」）
-    const int start = i == 0 ? 0 : c.ends[i - 1];
-    int end = c.ends[i];
+    const int start = i == 0 ? 0 : L.nodes[path[i - 1]].end;
+    const int orig_end = L.nodes[path[i]].end;
+    int end = orig_end;
     auto has_kanji = [](std::string_view t) {
         size_t pos = 0;
         char32_t cp;
@@ -1111,7 +1288,7 @@ int jpconv_dict_word_end_at(jpconv_dict *d, const char *reading, int from,
     std::sort(shorter.begin(), shorter.end());
     shorter.erase(std::unique(shorter.begin(), shorter.end()), shorter.end());
     for (int e : shorter) {
-        const float loss = c.score - best_with_boundary(e);
+        const float loss = best_score - best_with_boundary(e);
         if (loss <= kWordEndMaxLoss) {
             end = e;
             break;
@@ -1122,14 +1299,15 @@ int jpconv_dict_word_end_at(jpconv_dict *d, const char *reading, int from,
     // 辞書で見ても区切って不自然でなければ、そこで止める（「りょうり｜にん」：zenz は「料理」の次を決めかねていて
     // （0.10）、辞書だけだと「料理人」まで伸びる）。zenz がほとんど決めかねている位置ほど、辞書の点数の悪化を広く許す
     // （「料理｜人」の悪化は約11、「小｜学生」は約10 で、辞書だけでは分けられない。zenz の確信は 0.10 と 0.36 で分かれる）
-    {
+    if (n_cuts > 0) {
         std::vector<std::pair<int, float>> cs;
+        cs.reserve(static_cast<size_t>(n_cuts));
         for (int k = 0; k < n_cuts; ++k) cs.push_back({cuts[k], cut_confidence[k]});
         std::sort(cs.begin(), cs.end());
         for (const auto &[cut, confidence] : cs) {
             if (cut < from || cut >= end || cut <= start || L.chars[cut - 1] == U'ッ') continue;
             const float max_loss = confidence < kSureCutConfidence ? kSureCutMaxLoss : kWordEndMaxLoss;
-            if (c.score - best_with_boundary(cut) <= max_loss) {
+            if (best_score - best_with_boundary(cut) <= max_loss) {
                 end = cut;
                 break;
             }
@@ -1138,12 +1316,14 @@ int jpconv_dict_word_end_at(jpconv_dict *d, const char *reading, int from,
     }
     // 活用の途中で終わる語は、すぐ後ろの短い助詞・助動詞（「変更し｜たい」）や、読みの「て・で・た・だ」まで
     // （「ご連絡さ｜せていただきます」→「ご連絡させて」）を含める
-    if (end == c.ends[i] && ends_mid_inflection(last_word_text(c, i)) && i + 1 < c.ends.size() && c.types[i + 1] == 2) {
-        if (c.ends[i + 1] - end <= 2) {
-            end = c.ends[i + 1];
+    if (end == orig_end && ends_mid_inflection(L.nodes[path[i]].word.text) && i + 1 < path.size() &&
+        word_type(L.nodes[path[i + 1]].word.lcid) == 2) {
+        const int next_end = L.nodes[path[i + 1]].end;
+        if (next_end - end <= 2) {
+            end = next_end;
         } else {
             // 後ろの語が長い（「せていただきます」）ときは、読みの「て・で・た・だ」までを含める
-            for (int k = end; k < std::min(end + 3, c.ends[i + 1]); ++k) {
+            for (int k = end; k < std::min(end + 3, next_end); ++k) {
                 const char32_t ch = L.chars[k];
                 if (ch == U'テ' || ch == U'デ' || ch == U'タ' || ch == U'ダ') { end = k + 1; break; }
             }
@@ -1164,28 +1344,55 @@ namespace {
 // prefix の位置をまたぐ語は使わない（その位置で表記を分けられる読み方だけを見る）。
 // 読み全体が対応付く読み方を優先する。付かないとき（読みにない句読点が末尾に付いている、後ろに辞書にない語がある）は、
 // 先頭 prefix 文字ぶんだけが対応付く読み方のうち、いちばんよいものを使う
-int align_prefix(jpconv_dict *d, const Lattice &L, const std::string &text, int prefix) {
+int align_prefix(jpconv_dict *d, const Lattice &L, std::string_view text, int prefix) {
     const int n = static_cast<int>(L.chars.size());
     if (prefix <= 0 || prefix >= n) return -1;
     // 「読みの i 文字目まで・表記の off バイト目まで・最後の語の品詞」ごとに、いちばんよい点数と、prefix での表記の位置
     struct State { float total; int cut; };
+    struct AtEntry { size_t off; int rcid; State state; };
     auto key = [](size_t off, int rcid) { return (static_cast<uint64_t>(off) << 16) | static_cast<uint64_t>(rcid); };
     std::vector<std::unordered_map<uint64_t, State>> at(n + 1);
     at[0][key(0, kCidBos)] = {0, -1};
+    std::vector<AtEntry> entries;
+    std::vector<int> matched;
     for (int i = 0; i < n; ++i) {
+        // prefix をまたぐ語は禁止しているため、at[prefix] が空なら先頭 prefix 文字の対応自体が不可能
+        if (i == prefix && at[prefix].empty()) return -1;
+        if (at[i].empty()) continue;
+        entries.clear();
+        entries.reserve(at[i].size());
         for (const auto &[k, state] : at[i]) {
-            const size_t off = static_cast<size_t>(k >> 16);
-            const int rcid = static_cast<int>(k & 0xFFFF);
+            entries.push_back({static_cast<size_t>(k >> 16), static_cast<int>(k & 0xFFFF), state});
+        }
+        std::sort(entries.begin(), entries.end(),
+                  [](const AtEntry &a, const AtEntry &b) { return a.off < b.off; });
+        for (size_t g = 0; g < entries.size();) {
+            const size_t off = entries[g].off;
+            size_t g_end = g + 1;
+            while (g_end < entries.size() && entries[g_end].off == off) ++g_end;
+
+            matched.clear();
             for (int index : L.starting[i]) {
                 const Node &node = L.nodes[index];
                 if (node.start < prefix && prefix < node.end) continue;
                 const std::string_view w = node.word.text;
-                if (w.empty() || text.compare(off, w.size(), w) != 0) continue;
-                const State next{state.total + d->connection(rcid, node.word.lcid) + node.word.value,
-                                 node.end == prefix ? static_cast<int>(off + w.size()) : state.cut};
-                auto [it, inserted] = at[node.end].try_emplace(key(off + w.size(), node.word.rcid), next);
-                if (!inserted && next.total > it->second.total) it->second = next;
+                if (!w.empty() && matches_at(text, off, w)) matched.push_back(index);
             }
+            if (!matched.empty()) {
+                for (size_t e = g; e < g_end; ++e) {
+                    const auto *line = d->connection_line(entries[e].rcid);
+                    const State &st = entries[e].state;
+                    for (int index : matched) {
+                        const Node &node = L.nodes[index];
+                        const size_t next_off = off + node.word.text.size();
+                        const State next{st.total + jpconv_dict::connection_at(line, node.word.lcid) + node.word.value,
+                                         node.end == prefix ? static_cast<int>(next_off) : st.cut};
+                        auto [it, inserted] = at[node.end].try_emplace(key(next_off, node.word.rcid), next);
+                        if (!inserted && next.total > it->second.total) it->second = next;
+                    }
+                }
+            }
+            g = g_end;
         }
     }
     int cut = -1;
@@ -1229,7 +1436,9 @@ int jpconv_dict_first_clause_end(jpconv_dict *d, const char *reading) {
     if (n == 0) return 0;
     const SearchResult &s = cached_search(d, *cached);
     if (s.ranked.empty()) return 0;
-    return first_clause_end_of(materialize(L, s, s.ranked[0]), false);
+    std::vector<int> path;
+    route_path(s, s.ranked[0].last, path);
+    return first_clause_end_of(L, path, false);
 }
 
 namespace {
@@ -1253,21 +1462,46 @@ bool align_path(jpconv_dict *d, const Lattice &L, std::string_view text, std::ve
     if (n == 0) return false;
     // 「読みの i 文字目まで・表記の off バイト目まで・最後の語の品詞」ごとに、いちばんよい点数と、そこへ来た語
     struct State { float total; int node; uint64_t prev; };
+    struct AtEntry { size_t off; int rcid; uint64_t raw_key; State state; };
     auto key = [](size_t off, int rcid) { return (static_cast<uint64_t>(off) << 16) | static_cast<uint64_t>(rcid); };
     std::vector<std::unordered_map<uint64_t, State>> at(n + 1);
     at[0][key(0, kCidBos)] = {0, -1, 0};
+    std::vector<AtEntry> entries;
+    std::vector<int> matched;
     for (int i = 0; i < n; ++i) {
+        if (at[i].empty()) continue;
+        entries.clear();
+        entries.reserve(at[i].size());
         for (const auto &[k, state] : at[i]) {
-            const size_t off = static_cast<size_t>(k >> 16);
-            const int rcid = static_cast<int>(k & 0xFFFF);
+            entries.push_back({static_cast<size_t>(k >> 16), static_cast<int>(k & 0xFFFF), k, state});
+        }
+        std::sort(entries.begin(), entries.end(),
+                  [](const AtEntry &a, const AtEntry &b) { return a.off < b.off; });
+        for (size_t g = 0; g < entries.size();) {
+            const size_t off = entries[g].off;
+            size_t g_end = g + 1;
+            while (g_end < entries.size() && entries[g_end].off == off) ++g_end;
+
+            matched.clear();
             for (int index : L.starting[i]) {
-                const Node &node = L.nodes[index];
-                const std::string_view w = node.word.text;
-                if (w.empty() || text.compare(off, w.size(), w) != 0) continue;
-                const State next{state.total + d->connection(rcid, node.word.lcid) + node.word.value, index, k};
-                auto [it, inserted] = at[node.end].try_emplace(key(off + w.size(), node.word.rcid), next);
-                if (!inserted && next.total > it->second.total) it->second = next;
+                const std::string_view w = L.nodes[index].word.text;
+                if (!w.empty() && matches_at(text, off, w)) matched.push_back(index);
             }
+            if (!matched.empty()) {
+                for (size_t e = g; e < g_end; ++e) {
+                    const auto *line = d->connection_line(entries[e].rcid);
+                    const State &st = entries[e].state;
+                    const uint64_t prev_key = entries[e].raw_key;
+                    for (int index : matched) {
+                        const Node &node = L.nodes[index];
+                        const State next{st.total + jpconv_dict::connection_at(line, node.word.lcid) + node.word.value,
+                                         index, prev_key};
+                        auto [it, inserted] = at[node.end].try_emplace(key(off + node.word.text.size(), node.word.rcid), next);
+                        if (!inserted && next.total > it->second.total) it->second = next;
+                    }
+                }
+            }
+            g = g_end;
         }
     }
     const State *best = nullptr;
@@ -1292,7 +1526,7 @@ int jpconv_dict_first_clause_end_of(jpconv_dict *d, const char *reading, const c
     std::vector<int> path;
     if (!align_path(d, L, text, path)) return 0;
     *aligned = 1;
-    return first_clause_end_of(from_path(L, path), true);
+    return first_clause_end_of(L, path, true);
 }
 
 }  // extern "C"

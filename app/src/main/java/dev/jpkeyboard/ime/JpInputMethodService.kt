@@ -127,8 +127,17 @@ class JpInputMethodService : InputMethodService() {
     private var expanded = false
     /** いま出している候補（変換一覧にも使う） */
     private var currentCandidates: List<String> = emptyList()
-    /** 登録した語（よみ to 語） */
+    /** 登録した語（よみ to 語）と事前正規化済みの検索索引 */
     private var userWords: List<Pair<String, String>> = emptyList()
+    private var userWordsVersion: Long = -1L
+    private var pinnedIndex: PinnedWords.Index = PinnedWords.Index(emptyList())
+    /** 文脈除外パッケージ集合のキャッシュ（毎回の Set 演算アロケーションを防ぐ） */
+    private var cachedBrowsers: Set<String> = emptySet()
+    private var cachedAllowedBrowsers: Set<String>? = null
+    private var cachedExtraExcluded: Set<String>? = null
+    private var cachedExcludedPackages: Set<String> = emptySet()
+    /** 英字入力の handleKey 直後に届く onUpdateSelection での二重予測・IPC を抑止する時刻 */
+    private var alphaJustUpdatedAt: Long = 0L
     /** ライブ変換で表示している surface。null ならかなのまま */
     private var liveSurface: String? = null
     /** liveSurface が対応している読み */
@@ -241,13 +250,24 @@ class JpInputMethodService : InputMethodService() {
         prefs.addClipboardHistory(text)
     }
 
+    private fun excludedPackages(): Set<String> {
+        val allowed = prefs.contextAllowedBrowsers
+        val extra = prefs.extraContextExcludedPackages
+        if (allowed == cachedAllowedBrowsers && extra == cachedExtraExcluded) return cachedExcludedPackages
+        val result = (cachedBrowsers - allowed) + extra
+        cachedAllowedBrowsers = allowed
+        cachedExtraExcluded = extra
+        cachedExcludedPackages = result
+        return result
+    }
+
     override fun onCreate() {
         super.onCreate()
         prefs = Prefs(this)
         getSystemService(ClipboardManager::class.java).addPrimaryClipChangedListener(clipListener)
-        val browsers = BrowserPackages.query(this)
+        cachedBrowsers = BrowserPackages.query(this)
         // ブラウザは初めは文脈を使わない（設定で使うようにしたものは除く）
-        tracker = InputContextTracker(excludedPackages = { (browsers - prefs.contextAllowedBrowsers) + prefs.extraContextExcludedPackages })
+        tracker = InputContextTracker(excludedPackages = ::excludedPackages)
         engine = ConversionEngine(this)
         engine.prepare(prefs.engineConfig)
         tagger = TaggerClient(this)
@@ -258,6 +278,8 @@ class JpInputMethodService : InputMethodService() {
                 .onFailure { Log.w(LOG_CONTEXT, "english words not loaded", it) }
                 .getOrNull()
         }, "JpKbd.EnglishWords").start()
+        // 絵文字・顔文字・記号タグ一覧を裏で先に構築しておき、初回オープン時の UI ブロックを防ぐ
+        dev.jpkeyboard.keyboard.SymbolCatalog.preloadAsync(applicationContext)
         OneTimeCodeStore.addListener(codeListener)
         // LFM3 が読み込まれているときだけ、認証コードを LFM3 にも聞く（英字まじりのコードを拾うため）。
         // 読み込まれていなければ読み込ませず、ルールの結果だけを使う
@@ -278,6 +300,11 @@ class JpInputMethodService : InputMethodService() {
         taggerHandler.removeCallbacks(codeExpiry)
         taggerHandler.removeCallbacks(taggerRunnable)
         taggerHandler.removeCallbacks(taggerIdleStop)
+        taggerHandler.removeCallbacks(smsUnwatch)
+        SmsCodeReader.unwatch(this, smsObserver)
+        smsObserver = null
+        GmailImap.stop()
+        fieldUndo.clear()
         dropHeldFinalN()
         tagger.stop()
         engine.release()
@@ -323,7 +350,7 @@ class JpInputMethodService : InputMethodService() {
         val clips = ClipboardPanel(
             this,
             onPick = ::commitClipboardHistory,
-            onRemove = { items -> items.forEach { prefs.removeClipboardHistory(it) } },
+            onRemove = { items -> prefs.removeClipboardHistory(items) },
             confirm = { title, ok -> showKeyboardConfirm(title, onOk = ok) },
             onBackspace = { onKey(KeyAction.Backspace) },
             onClose = { setClipboardPanel(false) },
@@ -451,16 +478,18 @@ class JpInputMethodService : InputMethodService() {
         taggerHandler.removeCallbacks(smsUnwatch)
         // 通知が見えないときのために、最近の SMS も見る（見つかれば OneTimeCodeStore から知らせが来る）
         if (prefs.oneTimeCode && SmsCodeReader.hasPermission(this)) {
-            Thread({ SmsCodeReader.scan(applicationContext) }, "JpKbd.Sms").start()
+            SmsCodeReader.scanAsync(applicationContext)
             // キーボードを出してから 3 分のあいだに届いた SMS も、すぐ読む
             if (smsObserver == null) smsObserver = SmsCodeReader.watch(this)
         }
         // 前に出したコードは、出し直したときにも自動で入れる欄なら入れる
         updateOneTimeCode()
         // Gmail も SMS と同じく、キーボードを出したら見に行く。
-        // コードを頼んでから届くまでキーボードを出したまま待つことが多いので、しばらく新着を見続ける
-        if (prefs.gmailActive) prefs.gmailAccount?.let { GmailImap.watch(it) }
-        updateOneTimeCode()
+        // 初回の Keystore 復号 IPC で UI スレッドを止めないようバックグラウンドで取得してから watch する
+        if (prefs.gmailActive) {
+            val p = prefs
+            Thread({ p.gmailAccount?.let { GmailImap.watch(it) } }, "JpKbd.GmailInit").start()
+        }
         engine.prepare(prefs.engineConfig)
         // モデルをダウンロードした直後や、しばらく閉じていて止めたあとでも、キーボードを出したときに読み込み直す
         if (prefs.lfmNeeded && Lfm3Model.isDownloaded(this)) {
@@ -536,9 +565,15 @@ class JpInputMethodService : InputMethodService() {
             prefs.rerankDelayMs.toLong()
         }
         engine.useDictionary = prefs.useDictionary
-        userWords = prefs.userWords
-        // 変換の辞書には、ひらがなの読みのものだけを渡す（数字などの読みは先頭に出すだけ）
-        engine.userWords = userWords.filter { (reading, _) -> reading.all { it in 'ぁ'..'ゖ' || it == 'ー' } }
+        val words = prefs.userWords
+        val ver = prefs.userWordsVersion
+        if (ver != userWordsVersion) {
+            userWordsVersion = ver
+            userWords = words
+            pinnedIndex = PinnedWords.compile(words)
+            // 変換の辞書には、ひらがなの読みのものだけを渡す（数字などの読みは先頭に出すだけ）
+            engine.userWords = words.filter { (reading, _) -> reading.all { it in 'ぁ'..'ゖ' || it == 'ー' } }
+        }
         engine.typoCorrection = prefs.typoCorrection
     }
 
@@ -589,7 +624,7 @@ class JpInputMethodService : InputMethodService() {
         if (left > 0) taggerHandler.postDelayed(smsUnwatch, left) else smsUnwatch.run()
         super.onFinishInputView(finishingInput)
         taggerHandler.removeCallbacks(taggerIdleStop)
-        if (!prefs.agentResident) taggerHandler.postDelayed(taggerIdleStop, TAGGER_IDLE_STOP_MS)
+        if (!prefs.agentResident || !prefs.lfmNeeded) taggerHandler.postDelayed(taggerIdleStop, TAGGER_IDLE_STOP_MS)
     }
 
     override fun onFinishInput() {
@@ -600,6 +635,7 @@ class JpInputMethodService : InputMethodService() {
         taggerSerial++
         taggerTags = null
         agentPanel?.visibility = View.GONE
+        fieldUndo.clear()
         clearComposer()
         tracker.onFinishInput()
         Log.d(LOG_CONTEXT, "finishInput")
@@ -621,6 +657,11 @@ class JpInputMethodService : InputMethodService() {
         if (selecting && !hadSelection && composer.isEmpty) rememberForUndo()
         hadSelection = selecting
         if (composer.isEmpty) {
+            // 英字モードで handleKey が直前に予測・自動大文字を更新した直後の通知はスキップし、2重 IPC・2重検索を防ぐ
+            if (!selecting && SystemClock.uptimeMillis() - alphaJustUpdatedAt < 120L) {
+                alphaJustUpdatedAt = 0L
+                return
+            }
             updateAutoCaps()
             updateEnglishSuggestions()
             return
@@ -782,6 +823,10 @@ class JpInputMethodService : InputMethodService() {
         if (!prefs.liveConversion) return composer.reading
         val kana = liveKana()
         if (kana.isEmpty()) return composer.reading
+        // 既にワーカーが求めた先頭文節の読みがそのまま使えるなら、UI スレッドから辞書ロックを取らない
+        if (liveReading.length in 1 until kana.length && kana.startsWith(liveReading)) {
+            return composer.readingPrefix(liveReading.length)
+        }
         // 文節境界が取れないときは、最初の語の終わりまでを試す。
         // どちらも取れなければ、保留中のローマ字を含む reading ではなく、確定したかな全体を返す。
         val clause = engine.firstClauseEnd(kana)
@@ -971,6 +1016,7 @@ class JpInputMethodService : InputMethodService() {
                     // カーソルの知らせ（onUpdateSelection）を待たずに予測を出し直す。Chrome などは、日本語を確定したあと
                     // 入力をやり直すことがあり、知らせが来ないまま予測が出ないことがあった
                     updateEnglishSuggestions()
+                    alphaJustUpdatedAt = SystemClock.uptimeMillis()
                 } else if (c.isDigit()) {
                     prepareTyping(armed)
                     composer.typeLiteral(if (prefs.fullWidthDigits && !latinRun.active) CharForms.toFullWidthDigits(c.toString()) else c.toString())
@@ -1191,7 +1237,11 @@ class JpInputMethodService : InputMethodService() {
             ToolbarButton.AGENT -> setAgentPanel(agentPanel?.visibility != View.VISIBLE)
             ToolbarButton.CURSOR_LEFT -> if (composer.isEmpty) sendEditKey(KeyEvent.KEYCODE_DPAD_LEFT) else moveRange(-1)
             ToolbarButton.CURSOR_RIGHT -> if (composer.isEmpty) sendEditKey(KeyEvent.KEYCODE_DPAD_RIGHT) else moveRange(1)
-            ToolbarButton.SELECT_ALL -> { rememberForUndo(); ic.performContextMenuAction(android.R.id.selectAll) }
+            ToolbarButton.SELECT_ALL -> {
+                rememberForUndo()
+                hadSelection = true
+                ic.performContextMenuAction(android.R.id.selectAll)
+            }
             ToolbarButton.CUT -> { rememberForUndo(); ic.performContextMenuAction(android.R.id.cut) }
             ToolbarButton.UNDO -> {
                 if (!composer.isEmpty) commitText(flushText())
@@ -1825,7 +1875,7 @@ class JpInputMethodService : InputMethodService() {
         }
         // 登録した語（読みが英字のもの。「s2k」など数字まじりも）を、英単語の予測より先に出す
         val token = before.takeLastWhile { !it.isWhitespace() }
-        latinPinned = if (token.isEmpty() || userWords.isEmpty()) emptyList() else PinnedWords.match(userWords, token)
+        latinPinned = if (token.isEmpty() || pinnedIndex.isEmpty) emptyList() else pinnedIndex.match(token)
         val word = EnglishWords.currentWord(before)
         val english = if (words == null || !prefs.englishPrediction || word.isEmpty()) emptyList() else completeEnglish(word)
         bar.setSuggestions((latinPinned + english).distinct())
@@ -2321,15 +2371,15 @@ class JpInputMethodService : InputMethodService() {
      */
     private fun updatePinned() {
         val bar = candidateBar ?: return
-        if (composer.isEmpty || activeRange() != null || userWords.isEmpty()) {
+        if (composer.isEmpty || activeRange() != null || pinnedIndex.isEmpty) {
             bar.setPinned(emptyList())
             return
         }
         val input = if (composer.hasPending) composer.kanaWithFinalN else composer.reading
         // 英字の読み（「s2k」など）は、ローマ字の打ちかけ（「s」）のうちから出す。打ったままの文字でも比べる
         val asTyped = composer.display
-        val pinned = PinnedWords.match(userWords, input) +
-            (if (asTyped != input) PinnedWords.match(userWords, asTyped) else emptyList())
+        val pinned = pinnedIndex.match(input) +
+            (if (asTyped != input) pinnedIndex.match(asTyped) else emptyList())
         bar.setPinned(pinned.distinct().take(PinnedWords.MAX))
     }
 

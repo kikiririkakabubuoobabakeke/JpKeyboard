@@ -47,4 +47,39 @@ class EnglishWordsTest {
         assertEquals(false, EnglishWords.continuesWord(""))
         assertEquals(true, EnglishWords.continuesWord("lo"))
     }
+
+    @Test fun handlesMixedCaseAndNonAsciiUtf8Words() {
+        val raw = listOf(
+            "cafe\t180",
+            "café\t200",
+            "Café\t150",
+            "cafeteria\t120",
+            "Éclair\t90",
+            "GitHub\t210",
+            "github\t50",
+            "naïve\t110",
+            "résumé\t130",
+        ).sortedWith(compareBy({ it.substringBefore('\t').lowercase() }, { it.substringBefore('\t') }))
+            .joinToString("\r\n") // CRLF & no trailing newline
+        val d = EnglishWords.load(raw.toByteArray(Charsets.UTF_8).inputStream())
+        assertEquals(9, d.size)
+        assertEquals(listOf("café", "cafe", "Café", "cafeteria"), d.complete("caf", 4))
+        assertEquals(listOf("café"), d.complete("caf", 1))
+        assertEquals(listOf("Café"), d.complete("café", 2))
+        assertEquals(listOf("Éclair"), d.complete("écl", 2))
+        assertEquals(listOf("Éclair"), d.complete("Écl", 2))
+        assertEquals(listOf("GitHub", "github"), d.complete("gith", 2))
+        assertEquals(listOf("GitHub"), d.complete("github", 2))
+        assertEquals(listOf("naïve"), d.complete("naï", 2))
+        assertEquals(listOf("résumé"), d.complete("rés", 2))
+    }
+
+    @Test fun skipsMalformedLinesAndClampsFreq() {
+        val raw = "\n\t10\nbadline\nalpha\t999\nbeta\tbad\ngamma\t100"
+        val d = EnglishWords.load(raw.toByteArray(Charsets.UTF_8).inputStream())
+        assertEquals(3, d.size)
+        assertEquals(listOf("alpha"), d.complete("a", 5))
+        assertEquals(listOf("beta"), d.complete("b", 5))
+        assertEquals(listOf("gamma"), d.complete("g", 5))
+    }
 }

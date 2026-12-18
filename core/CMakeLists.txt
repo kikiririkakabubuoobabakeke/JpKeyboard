@@ -22,6 +22,8 @@ target_include_directories(jpconv_core PUBLIC include PRIVATE src)
 target_link_libraries(jpconv_core PUBLIC llama)
 if(MSVC)
     target_compile_options(jpconv_core PRIVATE /utf-8)
+else()
+    target_compile_options(jpconv_core PRIVATE $<$<CONFIG:Release>:-O3 -fno-math-errno>)
 endif()
 
 if(JPCONV_BUILD_TOOLS)

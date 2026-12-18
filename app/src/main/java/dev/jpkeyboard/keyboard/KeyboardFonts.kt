@@ -1,6 +1,7 @@
 package dev.jpkeyboard.keyboard
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.graphics.Typeface
 import android.graphics.fonts.Font
 import android.graphics.fonts.FontFamily
@@ -32,14 +33,71 @@ enum class KeyboardFont(val label: String) {
 object KeyboardFonts {
     private val cache = HashMap<Triple<KeyboardFont, KeyboardFont, Int>, Typeface>()
 
+    @Volatile private var initialized = false
+    @Volatile private var currentLatin: KeyboardFont = KeyboardFont.DEFAULT_LATIN
+    @Volatile private var currentJapanese: KeyboardFont = KeyboardFont.DEFAULT_JAPANESE
+    @Volatile private var cachedRegular: Typeface? = null
+    @Volatile private var cachedBold: Typeface? = null
+
+    /** フォント設定が変わるたびに増える世代番号（設定画面のフォント適用済み判定に使う） */
+    @Volatile var generation: Int = 0
+        private set
+
+    // SharedPreferences はリスナーを WeakHashMap で保持するため、強参照で握っておく
+    private var prefsListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
+    private var watchedPrefs: SharedPreferences? = null
+
+    private fun ensureInitialized(context: Context) {
+        if (initialized) return
+        synchronized(this) {
+            if (initialized) return
+            val appCtx = context.applicationContext ?: context
+            val sp = appCtx.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
+            currentLatin = KeyboardFont.of(sp.getString(Prefs.KEYBOARD_FONT_LATIN, null), KeyboardFont.DEFAULT_LATIN)
+            currentJapanese = KeyboardFont.of(sp.getString(Prefs.KEYBOARD_FONT_JAPANESE, null), KeyboardFont.DEFAULT_JAPANESE)
+            val listener = SharedPreferences.OnSharedPreferenceChangeListener { shared, key ->
+                if (key == null || key == Prefs.KEYBOARD_FONT_LATIN || key == Prefs.KEYBOARD_FONT_JAPANESE) {
+                    val nextLatin = KeyboardFont.of(shared.getString(Prefs.KEYBOARD_FONT_LATIN, null), KeyboardFont.DEFAULT_LATIN)
+                    val nextJapanese = KeyboardFont.of(shared.getString(Prefs.KEYBOARD_FONT_JAPANESE, null), KeyboardFont.DEFAULT_JAPANESE)
+                    if (nextLatin != currentLatin || nextJapanese != currentJapanese) {
+                        currentLatin = nextLatin
+                        currentJapanese = nextJapanese
+                        cachedRegular = null
+                        cachedBold = null
+                        generation++
+                    }
+                }
+            }
+            prefsListener = listener
+            watchedPrefs = sp
+            sp.registerOnSharedPreferenceChangeListener(listener)
+            initialized = true
+        }
+    }
+
     /** いま設定で選んでいる字 */
-    fun regular(context: Context): Typeface = Prefs(context).let { get(context, it.keyboardFontLatin, it.keyboardFontJapanese, FontStyle.FONT_WEIGHT_NORMAL) }
+    fun regular(context: Context): Typeface {
+        cachedRegular?.let { return it }
+        ensureInitialized(context)
+        val gen = generation
+        val tf = get(context, currentLatin, currentJapanese, FontStyle.FONT_WEIGHT_NORMAL)
+        if (generation == gen) cachedRegular = tf
+        return tf
+    }
 
     /** 太字。太字の字は入れていないので、端末が太らせて描く */
-    fun bold(context: Context): Typeface = Prefs(context).let { get(context, it.keyboardFontLatin, it.keyboardFontJapanese, FontStyle.FONT_WEIGHT_BOLD) }
+    fun bold(context: Context): Typeface {
+        cachedBold?.let { return it }
+        ensureInitialized(context)
+        val gen = generation
+        val tf = get(context, currentLatin, currentJapanese, FontStyle.FONT_WEIGHT_BOLD)
+        if (generation == gen) cachedBold = tf
+        return tf
+    }
 
     fun get(context: Context, latin: KeyboardFont, japanese: KeyboardFont, weight: Int): Typeface = synchronized(cache) {
-        cache.getOrPut(Triple(latin, japanese, weight)) { build(context, latin, japanese, weight) }
+        val appCtx = context.applicationContext ?: context
+        cache.getOrPut(Triple(latin, japanese, weight)) { build(appCtx, latin, japanese, weight) }
     }
 
     private fun build(context: Context, latin: KeyboardFont, japanese: KeyboardFont, weight: Int): Typeface = runCatching {
