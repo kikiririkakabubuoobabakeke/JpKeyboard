@@ -281,6 +281,13 @@ class JpInputMethodService : InputMethodService() {
         // 絵文字・顔文字・記号タグ一覧を裏で先に構築しておき、初回オープン時の UI ブロックを防ぐ
         dev.jpkeyboard.keyboard.SymbolCatalog.preloadAsync(applicationContext)
         OneTimeCodeStore.addListener(codeListener)
+        TypingRecorder.pressEnter = {
+            recordingTyping.also { if (it) {
+                // 挿入中や英字の途中では1回の Enter で確定しきらないので、入力中の文字がなくなるまで押す
+                var n = 0
+                do onKey(KeyAction.Enter) while (!composer.isEmpty && ++n < 4)
+            } }
+        }
         // LFM3 が読み込まれているときだけ、認証コードを LFM3 にも聞く（英字まじりのコードを拾うため）。
         // 読み込まれていなければ読み込ませず、ルールの結果だけを使う
         OneTimeCodeStore.refiner = { text, done ->
@@ -305,6 +312,7 @@ class JpInputMethodService : InputMethodService() {
         smsObserver = null
         GmailImap.stop()
         fieldUndo.clear()
+        TypingRecorder.pressEnter = null
         dropHeldFinalN()
         tagger.stop()
         engine.release()
@@ -396,7 +404,10 @@ class JpInputMethodService : InputMethodService() {
             // キーボードを出す途中は、ナビゲーションバーが一時的に「隠れている」扱いで 0 が届くことがある。
             // そのまま使うと下の段がバーの裏に入り、次に配置し直されるまで下にずれて見えるので、見え方に関係なく高さを取る
             setOnApplyWindowInsetsListener { v, insets ->
-                val nav = insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars())
+                // 最初に出したときは、それでも 0 が届くことがある。そのときは画面のほうから高さを取る
+                val nav = insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()).takeIf { it != android.graphics.Insets.NONE }
+                    ?: getSystemService(android.view.WindowManager::class.java).currentWindowMetrics.windowInsets
+                        .getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars())
                 val cutout = insets.getInsets(WindowInsets.Type.displayCutout())
                 v.setPadding(maxOf(nav.left, cutout.left), 0, maxOf(nav.right, cutout.right), maxOf(nav.bottom, cutout.bottom))
                 insets
@@ -920,8 +931,22 @@ class JpInputMethodService : InputMethodService() {
         if (!ownEditing) tracker.onDeleteBeforeCursor(count)
     }
 
+    /** 設定の「打鍵の記録」の入力欄に打っている（一時的な機能） */
+    private val recordingTyping: Boolean
+        get() = !ownEditing && !searchEditing && currentInputEditorInfo?.let {
+            it.privateImeOptions == TypingRecorder.FIELD && it.packageName == packageName
+        } == true
+
     private fun onKey(action: KeyAction) {
+        val recording = recordingTyping
+        val composing = !composer.isEmpty
+        if (recording) TypingRecorder.record(action, keyboard?.lastTapAlternatives.orEmpty())
         handleKey(action)
+        if (recording) {
+            TypingRecorder.afterKey(composer.display)
+            // 記録中は、1回の Enter で確定して次の文に進む
+            if (action == KeyAction.Enter && composing && composer.isEmpty) performEnter()
+        }
         if (agentPanel?.visibility == View.VISIBLE) {
             // 文字を変えるキーを打ったら、クリップボード等の固定対象ではなく現在の入力を対象にする
             when (action) {
@@ -2270,6 +2295,7 @@ class JpInputMethodService : InputMethodService() {
      * どの読みに対する候補か分からなくなっているときは、確定せずに候補を取り直す。
      */
     private fun selectCandidate(text: String) {
+        if (recordingTyping) TypingRecorder.recordCandidate(text)
         if (latinRun.active && text in latinCandidates) {
             pickLatinWord(text)
             return
