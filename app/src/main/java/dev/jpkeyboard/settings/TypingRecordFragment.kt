@@ -130,6 +130,8 @@ class TypingRecordFragment : Fragment() {
         index = i.coerceIn(0, sentences.size)
         val done = index >= sentences.size
         progress.text = if (done) "${records.size} 文を記録しました" else "${index + 1} / ${sentences.size}"
+        // 1つ前の文の速さも見せる
+        records[index - 1]?.optJSONObject("speed")?.optDouble("keysPerSecond")?.takeIf { it > 0 }?.let { progress.append("　前の文 $it 打/秒") }
         sentence.text = if (done) "おわり" else sentences[index].first
         reading.text = if (done) "" else sentences[index].second
         input.isEnabled = !done
@@ -151,8 +153,16 @@ class TypingRecordFragment : Fragment() {
             .put("id", index + 1).put("text", text).put("reading", kana)
             .put("keys", typed.getString("keys")).put("result", result)
             .put("events", typed.getJSONArray("events"))
+            .also(::addSpeed)
         show(index + 1)
         save(input.context)
+    }
+
+    /** 文ごとの打鍵速度を、1打ずつの時刻から求めて足す（速度を付ける前の記録にも、読み込んだときに付ける） */
+    private fun addSpeed(record: JSONObject) {
+        val events = record.getJSONArray("events")
+        val speed = TypingRecorder.speed((0 until events.length()).map { i -> events.getJSONObject(i).let { it.getString("key") to it.getLong("ms") } })
+        record.put("speed", JSONObject().put("keyCount", speed.keys).put("ms", speed.ms).put("keysPerSecond", speed.keysPerSecond))
     }
 
     private fun recordsJson() = JSONArray().apply { records.values.forEach { put(it) } }
@@ -168,7 +178,7 @@ class TypingRecordFragment : Fragment() {
         runCatching {
             val o = JSONObject(store(ctx).takeIf { it.isFile }?.readText() ?: return)
             val list = o.getJSONArray("records")
-            for (i in 0 until list.length()) list.getJSONObject(i).let { records[it.getInt("id") - 1] = it }
+            for (i in 0 until list.length()) list.getJSONObject(i).let { addSpeed(it); records[it.getInt("id") - 1] = it }
             index = o.getInt("next")
         }
     }

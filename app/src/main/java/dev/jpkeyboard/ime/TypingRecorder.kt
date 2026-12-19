@@ -48,6 +48,18 @@ object TypingRecorder {
         events.lastOrNull()?.reading = reading
     }
 
+    /** 1文の打鍵速度。[ms] は最初の打鍵から最後の打鍵まで（Enter の前まで）、[keys] はその打鍵の数 */
+    class Speed(val keys: Int, val ms: Long) {
+        /** 1秒あたりの打鍵の数。間隔の数で割るので、最初の1打は数えない。測れないときは 0 */
+        val keysPerSecond: Double get() = if (keys < 2 || ms <= 0) 0.0 else Math.round((keys - 1) * 100_000.0 / ms) / 100.0
+    }
+
+    /** 打鍵（キー to 時刻）から速度を求める。消したキーも1打に数え、Enter と候補を選ぶ操作は数えない */
+    fun speed(events: List<Pair<String, Long>>): Speed {
+        val typed = events.filter { (key, _) -> key != "<ENTER>" && !key.startsWith("<PICK:") }
+        return Speed(typed.size, if (typed.isEmpty()) 0 else typed.last().second - typed.first().second)
+    }
+
     /** いままでの打鍵。keys は打った順につないだもの、events は1打ずつの時刻（最初の打鍵から、ミリ秒）と隣のキーの候補 */
     fun toJson(): JSONObject {
         val start = events.firstOrNull()?.at ?: 0L
