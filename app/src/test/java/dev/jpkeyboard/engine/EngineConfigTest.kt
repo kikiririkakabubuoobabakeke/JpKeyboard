@@ -10,7 +10,10 @@ class EngineConfigTest {
         for (p in EngineConfig.Preset.entries) {
             if (p != EngineConfig.Preset.CUSTOM) assertNotNull(p.name, p.config)
         }
-        assertEquals(EngineConfig.DEFAULT, EngineConfig.Preset.XSMALL_SMALL.config)
+        assertEquals(EngineConfig.DEFAULT, EngineConfig.Preset.LOOP_MATQUANT.config)
+        assertEquals(true, EngineConfig.DEFAULT.useLoopModel)
+        assertEquals(emptySet<ZenzModel>(), EngineConfig.DEFAULT.models)
+        assertEquals(EngineConfig.ZENZ_DEFAULT, EngineConfig.Preset.XSMALL_SMALL.config)
     }
 
     @Test fun liteDoesNotLoadXsmall() {

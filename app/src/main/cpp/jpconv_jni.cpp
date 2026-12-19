@@ -700,6 +700,8 @@ Java_dev_jpkeyboard_engine_NativeLoopConverter_generate(JNIEnv *env, jobject, jl
                                                       jstring left, jstring reading,
                                                       jobjectArray entrySurfaces, jobjectArray entryReadings,
                                                       jobjectArray entryClasses, jintArray entrySlots,
+                                                      jintArray softPositions, jobjectArray softChars,
+                                                      jfloatArray softWeights,
                                                       jboolean isPrefix, jint beamSize, jint maxTokens,
                                                       jfloatArray scoresOut) {
     if (!h || !reading || !scoresOut) return nullptr;
@@ -745,6 +747,46 @@ Java_dev_jpkeyboard_engine_NativeLoopConverter_generate(JNIEnv *env, jobject, jl
         }
     }
 
+    // Optional soft keystroke alternatives (3 entries per position in softChars / softWeights)
+    std::vector<std::string> s_strs;
+    std::vector<kkc_loop_soft_char> soft_vec;
+    if (softPositions && softChars && softWeights) {
+        const jsize n_pos = env->GetArrayLength(softPositions);
+        const jsize n_ch = env->GetArrayLength(softChars);
+        const jsize n_w = env->GetArrayLength(softWeights);
+        const jsize ns = std::min({n_pos, n_ch / 3, n_w / 3});
+        if (ns > 0) {
+            std::vector<jint> pos_buf(static_cast<size_t>(ns));
+            std::vector<jfloat> w_buf(static_cast<size_t>(ns) * 3);
+            env->GetIntArrayRegion(softPositions, 0, ns, pos_buf.data());
+            env->GetFloatArrayRegion(softWeights, 0, ns * 3, w_buf.data());
+            if (env->ExceptionCheck()) return nullptr;
+            s_strs.resize(static_cast<size_t>(ns) * 3);
+            soft_vec.reserve(static_cast<size_t>(ns));
+            for (jsize i = 0; i < ns; ++i) {
+                kkc_loop_soft_char sc{};
+                sc.char_pos = pos_buf[static_cast<size_t>(i)];
+                int nc = 0;
+                for (int j = 0; j < 3; ++j) {
+                    const size_t idx = static_cast<size_t>(i) * 3 + static_cast<size_t>(j);
+                    auto jc = static_cast<jstring>(env->GetObjectArrayElement(softChars, static_cast<jsize>(idx)));
+                    if (env->ExceptionCheck()) return nullptr;
+                    s_strs[idx] = to_utf8(env, jc);
+                    if (jc) env->DeleteLocalRef(jc);
+                    if (!s_strs[idx].empty() && w_buf[idx] > 0.0f) {
+                        sc.chars[nc] = s_strs[idx].c_str();
+                        sc.weights[nc] = w_buf[idx];
+                        ++nc;
+                    }
+                }
+                if (nc > 0) {
+                    sc.n_cands = nc;
+                    soft_vec.push_back(sc);
+                }
+            }
+        }
+    }
+
     jpconv_conditions cond{};
     cond.left_context = l.c_str();
     const int max_cands = env->GetArrayLength(scoresOut);
@@ -756,7 +798,7 @@ Java_dev_jpkeyboard_engine_NativeLoopConverter_generate(JNIEnv *env, jobject, jl
         const int rc = jpconv_loop_generate(
             loop_handle(h), &cond, rd.c_str(),
             entries.empty() ? nullptr : entries.data(), static_cast<int>(entries.size()),
-            nullptr, 0,
+            soft_vec.empty() ? nullptr : soft_vec.data(), static_cast<int>(soft_vec.size()),
             isPrefix ? 1 : 0, beamSize, maxTokens,
             out_buf, out_size, scores.data(), max_cands, nullptr);
         return rc == KKC_LOOP_ERR_BUFFER ? JPCONV_ERR_BUFFER : rc;

@@ -22,16 +22,24 @@ enum class Drafter(val model: ZenzModel?) {
  * @param rewriter 下書きと確かめ直しが食い違ったとき、その位置からの続きを書くモデル。
  *   verifier と同じなら検証役が自分で書く（xsmall を読み込まずに済む）
  */
-data class EngineConfig(val drafter: Drafter, val verifier: ZenzModel?, val rewriter: ZenzModel) {
+data class EngineConfig(
+    val drafter: Drafter,
+    val verifier: ZenzModel?,
+    val rewriter: ZenzModel,
+    /** true のときは zenz GGUF の代わりに同梱の Looped Transformer v2.1 MatQuant (.kkcl) を使う */
+    val useLoopModel: Boolean = false,
+) {
 
-    /** 読み込むモデル */
+    /** 読み込む zenz GGUF モデル（Looped KKC モード時は不要） */
     val models: Set<ZenzModel>
-        get() = setOfNotNull(drafter.model, verifier, rewriter.takeIf { verifier != null })
+        get() = if (useLoopModel) emptySet() else setOfNotNull(drafter.model, verifier, rewriter.takeIf { verifier != null })
 
     /** 設定画面の「変換の構成」で選べる組み合わせ。値は preferences.xml の engine_config と同じ */
     enum class Preset(val config: EngineConfig?) {
+        /** Looped Transformer 25M v2.1 MatQuant（単一23MBモデルで入力途中 [2,2,2] → 確定 [4,4,4] を動的切替） */
+        LOOP_MATQUANT(LOOP_DEFAULT),
         /** xsmall が下書きを書き、small が確かめ直す。最初に出る候補の質が高い */
-        XSMALL_SMALL(DEFAULT),
+        XSMALL_SMALL(ZENZ_DEFAULT),
         /** 辞書が下書き、食い違ったら xsmall が書き直し、small が確かめ直す。確かめ直しまでの合計が最も速い（「速さ重視」） */
         DICT_SMALL(EngineConfig(Drafter.DICTIONARY, ZenzModel.SMALL, ZenzModel.XSMALL)),
         /** 辞書が下書き、small が確かめ直して自分で書き直す。xsmall を読み込まないのでメモリが少なくて済む（「メモリ節約」） */
@@ -42,6 +50,8 @@ data class EngineConfig(val drafter: Drafter, val verifier: ZenzModel?, val rewr
 
     companion object {
         // Preset から参照するので、Preset を使わずに作る（Preset から先に読み込まれると、循環して null になる）
-        val DEFAULT = EngineConfig(Drafter.XSMALL, ZenzModel.SMALL, ZenzModel.XSMALL)
+        val LOOP_DEFAULT = EngineConfig(Drafter.DICTIONARY, null, ZenzModel.XSMALL, useLoopModel = true)
+        val ZENZ_DEFAULT = EngineConfig(Drafter.XSMALL, ZenzModel.SMALL, ZenzModel.XSMALL)
+        val DEFAULT = LOOP_DEFAULT
     }
 }

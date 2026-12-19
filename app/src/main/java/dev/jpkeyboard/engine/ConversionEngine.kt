@@ -192,6 +192,7 @@ class ConversionEngine(private val context: Context) {
     private var pendingRerank: ScheduledFuture<*>? = null
     private var pendingChunkCancel: Runnable? = null
     private val handles = ConcurrentHashMap<ZenzModel, Long>()
+    @Volatile private var loopHandle: Long = 0L
     /**
      * 打鍵のすき間の確かめ直し（[runChunk]）に使う、同じモデルの重みを共有した別コンテキスト（[NativeConverter.fork]）。
      * 文全体の確かめ直しと同じコンテキストを使うと、前の打鍵の計算結果（プロンプトの使い回し）を文節の計算で上書きしてしまい、
@@ -210,12 +211,19 @@ class ConversionEngine(private val context: Context) {
         worker.execute {
             val needed = newConfig.models
             val gpu = useGpu
-            if (needed == handles.keys && gpu == loadedWithGpu && newConfig == config && isReady) return@execute
+            val loopAlreadyReady = newConfig.useLoopModel && loopHandle != 0L && handles.isEmpty()
+            val zenzAlreadyReady = !newConfig.useLoopModel && loopHandle == 0L && needed == handles.keys && gpu == loadedWithGpu
+            if ((loopAlreadyReady || zenzAlreadyReady) && newConfig == config && isReady) return@execute
             isReady = false
             val toFree = ArrayList<Long>()
+            var loopToFree = 0L
             synchronized(handleLock) {
                 toFree.addAll(chunkHandles.values)
                 chunkHandles.clear()
+                if (!newConfig.useLoopModel && loopHandle != 0L) {
+                    loopToFree = loopHandle
+                    loopHandle = 0L
+                }
                 val it = handles.entries.iterator()
                 while (it.hasNext()) {
                     val (model, h) = it.next()
@@ -228,28 +236,54 @@ class ConversionEngine(private val context: Context) {
             }
             // ロック外で解放（cancel() は handleLock 内でマップ参照するため UAF が起きない）
             for (h in toFree) NativeConverter.free(h)
+            if (loopToFree != 0L) NativeLoopConverter.free(loopToFree)
             var allDirect = true
             try {
-                for (model in needed) {
-                    if (handles.containsKey(model)) continue
-                    val t0 = SystemClock.elapsedRealtime()
-                    val layers = if (gpu) GPU_LAYERS else 0
-                    // APK の中のモデルを直接読む。読めなければ、書き出したファイルを使う
-                    val direct = ModelFiles.withAsset(context, model.assetName) { fd, offset, _ ->
-                        NativeConverter.loadFd(fd, offset, threads, SEQ_MAX, N_CTX, layers, MAIN_N_OUTPUTS_MAX)
-                    } ?: 0L
-                    if (direct == 0L) allDirect = false
-                    val h = if (direct != 0L) {
-                        direct
-                    } else {
-                        NativeConverter.load(
-                            ModelFiles.ensure(context, model).absolutePath,
-                            threads, SEQ_MAX, N_CTX, layers, MAIN_N_OUTPUTS_MAX,
-                        )
+                if (newConfig.useLoopModel) {
+                    if (loopHandle == 0L) {
+                        val t0 = SystemClock.elapsedRealtime()
+                        val direct = ModelFiles.withAsset(context, ModelFiles.LOOP_MODEL_ASSET) { fd, offset, length ->
+                            NativeLoopConverter.loadFd(
+                                fd, offset, length, threads, N_CTX,
+                                fp16Kv = true, prefixBits = LOOP_PREFIX_BITS, finalBits = LOOP_FINAL_BITS,
+                            )
+                        } ?: 0L
+                        if (direct == 0L) allDirect = false
+                        val h = if (direct != 0L) {
+                            direct
+                        } else {
+                            NativeLoopConverter.load(
+                                ModelFiles.ensureLoopModel(context).absolutePath,
+                                threads, N_CTX,
+                                fp16Kv = true, prefixBits = LOOP_PREFIX_BITS, finalBits = LOOP_FINAL_BITS,
+                            )
+                        }
+                        check(h != 0L) { "failed to load ${ModelFiles.LOOP_MODEL_ASSET}" }
+                        synchronized(handleLock) { loopHandle = h }
+                        Log.i(TAG, "loaded LOOP_MATQUANT (${ModelFiles.LOOP_MODEL_ASSET}) in ${SystemClock.elapsedRealtime() - t0}ms direct=${direct != 0L} threads=$threads")
                     }
-                    check(h != 0L) { "failed to load ${model.name}" }
-                    synchronized(handleLock) { handles[model] = h }
-                    Log.i(TAG, "loaded ${model.name} in ${SystemClock.elapsedRealtime() - t0}ms gpu=$gpu direct=${direct != 0L}")
+                } else {
+                    for (model in needed) {
+                        if (handles.containsKey(model)) continue
+                        val t0 = SystemClock.elapsedRealtime()
+                        val layers = if (gpu) GPU_LAYERS else 0
+                        // APK の中のモデルを直接読む。読めなければ、書き出したファイルを使う
+                        val direct = ModelFiles.withAsset(context, model.assetName) { fd, offset, _ ->
+                            NativeConverter.loadFd(fd, offset, threads, SEQ_MAX, N_CTX, layers, MAIN_N_OUTPUTS_MAX)
+                        } ?: 0L
+                        if (direct == 0L) allDirect = false
+                        val h = if (direct != 0L) {
+                            direct
+                        } else {
+                            NativeConverter.load(
+                                ModelFiles.ensure(context, model).absolutePath,
+                                threads, SEQ_MAX, N_CTX, layers, MAIN_N_OUTPUTS_MAX,
+                            )
+                        }
+                        check(h != 0L) { "failed to load ${model.name}" }
+                        synchronized(handleLock) { handles[model] = h }
+                        Log.i(TAG, "loaded ${model.name} in ${SystemClock.elapsedRealtime() - t0}ms gpu=$gpu direct=${direct != 0L}")
+                    }
                 }
                 loadedWithGpu = gpu
                 config = newConfig
@@ -331,6 +365,13 @@ class ConversionEngine(private val context: Context) {
         worker.execute {
             if (latest.get() != id) return@execute
             val cfg = config
+            if (cfg.useLoopModel) {
+                runLoopRequest(
+                    id, requestedAt, key, reading, leftContext, branches, dictionaryFirst,
+                    clauseOf, immediate, keyTypos, draftForVerifierOnly, onResult,
+                )
+                return@execute
+            }
             val maxTokens = (reading.length * 2 + 8).coerceAtMost(64)
             val topic = tags?.topic.orEmpty()
             val style = tags?.style.orEmpty()
@@ -504,7 +545,10 @@ class ConversionEngine(private val context: Context) {
         val id = latest.get()
         worker.execute {
             if (latest.get() != id) return@execute
-            val scorer = handles[config.verifier ?: return@execute] ?: return@execute
+            val isLoop = config.useLoopModel
+            val lh = loopHandle
+            val scorer = if (isLoop) 0L else (handles[config.verifier ?: return@execute] ?: return@execute)
+            if (isLoop && lh == 0L) return@execute
             val dict = dictionary
             val extra = if (addDictionary && dict != 0L && useDictionary && hasSystemDictionary) {
                 NativeConverter.dictConvert(dict, reading, DICTIONARY_LISTED, null)?.filter { it !in candidates }.orEmpty()
@@ -515,24 +559,29 @@ class ConversionEngine(private val context: Context) {
             val pool = (candidates + extra).take(RANK_MAX)
             val scores = FloatArray(pool.size)
             val t0 = SystemClock.elapsedRealtime()
-            val promptEst = minOf(left.length, 40) + minOf(right.length, 40) + reading.length + 24
-            val tokenBudget = (N_CTX - promptEst - 16).coerceAtLeast(32)
-            var start = 0
-            while (start < pool.size) {
-                if (latest.get() != id) return@execute
-                var end = start
-                var used = 0
-                while (end < pool.size && end - start < SEQ_MAX) {
-                    // UTF-8 やトークン分割の余裕を見て文字数+4で安全側に見積もる
-                    val est = pool[end].length + 4
-                    if (end > start && used + est > tokenBudget) break
-                    used += est
-                    end++
+            if (isLoop) {
+                val part = NativeLoopConverter.score(lh, left, reading, pool.toTypedArray()) ?: return@execute
+                part.copyInto(scores, 0, 0, minOf(part.size, scores.size))
+            } else {
+                val promptEst = minOf(left.length, 40) + minOf(right.length, 40) + reading.length + 24
+                val tokenBudget = (N_CTX - promptEst - 16).coerceAtLeast(32)
+                var start = 0
+                while (start < pool.size) {
+                    if (latest.get() != id) return@execute
+                    var end = start
+                    var used = 0
+                    while (end < pool.size && end - start < SEQ_MAX) {
+                        // UTF-8 やトークン分割の余裕を見て文字数+4で安全側に見積もる
+                        val est = pool[end].length + 4
+                        if (end > start && used + est > tokenBudget) break
+                        used += est
+                        end++
+                    }
+                    val chunk = pool.subList(start, end)
+                    val part = NativeConverter.score(scorer, "", left, right, reading, chunk.toTypedArray()) ?: return@execute
+                    part.copyInto(scores, start)
+                    start = end
                 }
-                val chunk = pool.subList(start, end)
-                val part = NativeConverter.score(scorer, "", left, right, reading, chunk.toTypedArray()) ?: return@execute
-                part.copyInto(scores, start)
-                start = end
             }
             val best = scores.max()
             val original = candidates.toHashSet()
@@ -567,6 +616,7 @@ class ConversionEngine(private val context: Context) {
         synchronized(handleLock) {
             for (h in handles.values) NativeConverter.cancel(h)
             for (h in chunkHandles.values) NativeConverter.cancel(h)
+            if (loopHandle != 0L) NativeLoopConverter.cancel(loopHandle)
         }
         return id
     }
@@ -576,18 +626,163 @@ class ConversionEngine(private val context: Context) {
         worker.execute {
             isReady = false
             val toFree = ArrayList<Long>()
+            var loopToFree = 0L
             synchronized(handleLock) {
                 // 子コンテキストを先にリストへ詰める（shared_ptr により順序は任意だが明示的に片付ける）
                 toFree.addAll(chunkHandles.values)
                 chunkHandles.clear()
                 toFree.addAll(handles.values)
                 handles.clear()
+                loopToFree = loopHandle
+                loopHandle = 0L
             }
             for (h in toFree) NativeConverter.free(h)
+            if (loopToFree != 0L) NativeLoopConverter.free(loopToFree)
             if (dictionary != 0L) NativeConverter.dictFree(dictionary)
             dictionary = 0
         }
         worker.shutdown()
+    }
+
+    /**
+     * Looped Transformer v2.1 MatQuant による変換：
+     * 1. 打鍵直後：軽量ビットスケジュール [2,2,2] + <prefix> で下書き候補を即時生成（KV キャッシュ再利用）
+     * 2. 指が止まったら（または immediate）：高精度 [4,4,4] + <final> ビーム探索で確定候補を生成
+     * 登録語（userWords）は <ent> スロットとして、2D タッチ近傍候補（keyTypos）は soft keystroke 分布としてそのまま渡す。
+     */
+    private fun runLoopRequest(
+        id: Long,
+        requestedAt: Long,
+        key: RequestKey,
+        reading: String,
+        leftContext: String,
+        branches: Int,
+        dictionaryFirst: Boolean,
+        clauseOf: String?,
+        immediate: Boolean,
+        keyTypos: KeyTypos?,
+        draftForVerifierOnly: Boolean,
+        onResult: (Result) -> Unit,
+    ) {
+        val lh = loopHandle
+        if (lh == 0L || latest.get() != id) return
+        val maxTokens = (reading.length * 2 + 8).coerceAtMost(64)
+        val dict = dictionary
+        val systemDict = useDictionary && hasSystemDictionary
+        val dictScores = FloatArray(DICTIONARY_LISTED)
+        val allFromDict = if (dict != 0L && (systemDict || userWords.isNotEmpty())) {
+            NativeConverter.dictConvert(dict, reading, DICTIONARY_LISTED, dictScores)?.toList().orEmpty()
+        } else {
+            emptyList()
+        }
+        val listedDict = if (allFromDict.isNotEmpty()) dictListed(allFromDict, dictScores) else emptyList()
+
+        // 登録語のうち、今回の読みに含まれるものを <ent> スロット（最大16件）に詰める
+        val matchedEntries = userWords.filter { (yomi, surf) ->
+            yomi.isNotEmpty() && surf.isNotEmpty() && reading.contains(yomi)
+        }.take(16)
+        val entrySurfaces = if (matchedEntries.isEmpty()) null else Array(matchedEntries.size) { matchedEntries[it].second }
+        val entryReadings = if (matchedEntries.isEmpty()) null else Array(matchedEntries.size) { matchedEntries[it].first }
+        val entryClasses = if (matchedEntries.isEmpty()) null else Array(matchedEntries.size) { "その他" }
+        val entrySlots = if (matchedEntries.isEmpty()) null else IntArray(matchedEntries.size) { it }
+
+        // 2D タッチ近傍キー（KeyTypos）を soft keystroke 分布（位置ごと最大3候補）へ変換
+        var softPositions: IntArray? = null
+        var softChars: Array<String>? = null
+        var softWeights: FloatArray? = null
+        if (typoCorrection && keyTypos != null && keyTypos.positions.isNotEmpty()) {
+            val byPos = LinkedHashMap<Int, ArrayList<Pair<Char, Float>>>()
+            for (i in keyTypos.positions.indices) {
+                val pos = keyTypos.positions[i]
+                val cost = keyTypos.costs[i]
+                if (pos !in reading.indices || cost > KeyTypos.MAX_KEY_COST) continue
+                val altCh = keyTypos.chars[i].toChar()
+                if (altCh == reading[pos]) continue
+                byPos.getOrPut(pos) { ArrayList(3) }.add(altCh to cost)
+            }
+            if (byPos.isNotEmpty()) {
+                val nSoft = byPos.size
+                val posArr = IntArray(nSoft)
+                val chArr = Array(nSoft * 3) { "" }
+                val wArr = FloatArray(nSoft * 3)
+                var si = 0
+                for ((pos, alts) in byPos) {
+                    alts.sortBy { it.second }
+                    posArr[si] = pos
+                    chArr[si * 3] = reading[pos].toString()
+                    wArr[si * 3] = 1.0f
+                    var j = 1
+                    for ((ch, cost) in alts) {
+                        if (j >= 3) break
+                        chArr[si * 3 + j] = ch.toString()
+                        wArr[si * 3 + j] = kotlin.math.exp(-cost * 0.5f)
+                        j++
+                    }
+                    si++
+                }
+                softPositions = posArr
+                softChars = chArr
+                softWeights = wArr
+            }
+        }
+
+        // 1. 下書き（高速 [2,2,2] prefix）。immediate / ライブ変換の下書き非表示時は省く
+        if (!immediate && !draftForVerifierOnly) {
+            val t0 = SystemClock.elapsedRealtime()
+            val draftScores = FloatArray(MAX_CANDIDATES)
+            val raw = NativeLoopConverter.generate(
+                lh, leftContext, reading,
+                entrySurfaces, entryReadings, entryClasses, entrySlots,
+                softPositions, softChars, softWeights,
+                isPrefix = true, beamSize = 1, maxTokens = maxTokens, scoresOut = draftScores,
+            ) ?: return
+            if (latest.get() != id) return
+            val best = if (raw.isEmpty()) 0f else draftScores.take(raw.size).max()
+            val kept = raw.filterIndexed { i, _ -> draftScores[i] >= best - DROP_MARGIN }
+            val draftCands = when {
+                dictionaryFirst && listedDict.isNotEmpty() -> (listedDict.take(DICTIONARY_FIRST_CANDIDATES) + kept).distinct()
+                kept.isNotEmpty() -> kept
+                else -> listedDict.ifEmpty { listOf(reading) }
+            }
+            Log.d(TAG, "loop draft [2,2,2] ${SystemClock.elapsedRealtime() - t0}ms len=${reading.length} ctx=${leftContext.length} soft=${softPositions?.size ?: 0} ent=${matchedEntries.size} n=${draftCands.size}")
+            deliver(id, Result(reading, draftCands, reranked = false), onResult)
+        }
+
+        // 2. 確定変換（高精度 [4,4,4] final ビーム探索）
+        val wait = if (immediate) 0L else (rerankDelayMs - (SystemClock.elapsedRealtime() - requestedAt)).coerceAtLeast(0L)
+        val future = worker.schedule({
+            if (latest.get() != id) return@schedule
+            val curLh = loopHandle
+            if (curLh == 0L) return@schedule
+            val t1 = SystemClock.elapsedRealtime()
+            val finalBeam = if (branches > BRANCHES) 4 else 2
+            val finalScores = FloatArray(MAX_CANDIDATES)
+            val raw = NativeLoopConverter.generate(
+                curLh, leftContext, reading,
+                entrySurfaces, entryReadings, entryClasses, entrySlots,
+                softPositions, softChars, softWeights,
+                isPrefix = false, beamSize = finalBeam, maxTokens = maxTokens, scoresOut = finalScores,
+            ) ?: return@schedule
+            if (latest.get() != id) return@schedule
+            val best = if (raw.isEmpty()) 0f else finalScores.take(raw.size).max()
+            val kept = raw.filterIndexed { i, _ -> finalScores[i] >= best - DROP_MARGIN }
+            val candidates = if (dictionaryFirst && listedDict.isNotEmpty()) {
+                (listedDict.take(DICTIONARY_FIRST_CANDIDATES) + kept).distinct()
+            } else {
+                (kept + if (systemDict) listedDict else emptyList()).ifEmpty { listOf(reading) }.distinct()
+            }
+            Log.d(TAG, "loop final [4,4,4] beam=$finalBeam ${SystemClock.elapsedRealtime() - t1}ms len=${reading.length} ctx=${leftContext.length} n=${candidates.size}")
+            val refinedClause = liveClause(dict, clauseOf, reading, kept.ifEmpty { candidates })
+            deliver(id, Result(reading, candidates, reranked = true, clause = refinedClause), onResult, key)
+        }, wait, TimeUnit.MILLISECONDS)
+        synchronized(timerLock) {
+            if (latest.get() == id) {
+                pendingRerank?.cancel(false)
+                pendingRerank = future
+            } else {
+                future.cancel(false)
+            }
+        }
     }
 
     /**
@@ -927,5 +1122,8 @@ class ConversionEngine(private val context: Context) {
         private const val RANK_ADD_MARGIN = 6f
         /** [rankCandidates] で採点する候補の数の上限（推論3回ぶん） */
         private const val RANK_MAX = 3 * SEQ_MAX
+        /** Looped MatQuant の入力途中（prefix）と確定変換（final）のビットスケジュール */
+        private val LOOP_PREFIX_BITS = intArrayOf(2, 2, 2)
+        private val LOOP_FINAL_BITS = intArrayOf(4, 4, 4)
     }
 }

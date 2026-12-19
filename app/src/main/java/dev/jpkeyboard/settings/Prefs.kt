@@ -309,7 +309,7 @@ class Prefs internal constructor(
             migrateEngineConfig()
             val preset = sp.getString(ENGINE_CONFIG, null)
                 ?.let { runCatching { EngineConfig.Preset.valueOf(it) }.getOrNull() }
-                ?: EngineConfig.Preset.XSMALL_SMALL
+                ?: EngineConfig.Preset.LOOP_MATQUANT
             preset.config?.let { return it }
             val drafter = sp.getString(ENGINE_DRAFTER, null)
                 ?.let { runCatching { Drafter.valueOf(it) }.getOrNull() }
@@ -354,7 +354,7 @@ class Prefs internal constructor(
     var enginePresetName: String
         get() {
             migrateEngineConfig()
-            return sp.getString(ENGINE_CONFIG, EngineConfig.Preset.XSMALL_SMALL.name) ?: EngineConfig.Preset.XSMALL_SMALL.name
+            return sp.getString(ENGINE_CONFIG, EngineConfig.Preset.LOOP_MATQUANT.name) ?: EngineConfig.Preset.LOOP_MATQUANT.name
         }
         set(v) = sp.edit().putString(ENGINE_CONFIG, v).apply()
 

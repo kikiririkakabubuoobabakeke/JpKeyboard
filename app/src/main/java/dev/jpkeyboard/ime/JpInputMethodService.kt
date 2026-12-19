@@ -2525,7 +2525,7 @@ class JpInputMethodService : InputMethodService() {
         val (left, right) = conversionContext()
         val reading = requestReading()
         val live = prefs.liveConversion && activeRange() == null
-        val hasVerifier = prefs.engineConfig.verifier != null
+        val hasVerifier = prefs.engineConfig.verifier != null || prefs.engineConfig.useLoopModel
         // ライブ変換では、最初の文節（辞書で見た切れ目まで）の候補も一緒に求める。辞書を引くのは推論のスレッド
         val immediate = deleted || refineNow
         deleted = false

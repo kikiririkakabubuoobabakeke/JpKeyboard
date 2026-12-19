@@ -1,12 +1,14 @@
 <resources>
     <!-- engine/EngineConfig.kt の Preset と同じ並び -->
     <string-array name="engine_config_labels">
-        <item>精度重視</item>
-        <item>速さ重視</item>
-        <item>メモリ節約</item>
-        <item>カスタム</item>
+        <item>Looped v2.1 (MatQuant)</item>
+        <item>精度重視 (zenz)</item>
+        <item>速さ重視 (zenz)</item>
+        <item>メモリ節約 (zenz)</item>
+        <item>カスタム (zenz)</item>
     </string-array>
     <string-array name="engine_config_values">
+        <item>LOOP_MATQUANT</item>
         <item>XSMALL_SMALL</item>
         <item>DICT_SMALL</item>
         <item>DICT_SMALL_LITE</item>

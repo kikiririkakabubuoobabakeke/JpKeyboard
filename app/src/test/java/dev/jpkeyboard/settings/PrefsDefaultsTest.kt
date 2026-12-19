@@ -37,7 +37,7 @@ class PrefsDefaultsTest {
     @Test fun engineConfigDoesNotThrowWhenUnset() {
         val sp = FakeSharedPreferences()
         val prefs = Prefs(sp, tempFolder.newFolder("store_engine"))
-        assertEquals(EngineConfig.Preset.XSMALL_SMALL.config, prefs.engineConfig)
+        assertEquals(EngineConfig.Preset.LOOP_MATQUANT.config, prefs.engineConfig)
         // CUSTOM で drafter 未保存でも NPE にならない
         sp.edit().putString(Prefs.ENGINE_CONFIG, EngineConfig.Preset.CUSTOM.name).apply()
         assertEquals(Drafter.XSMALL, prefs.engineConfig.drafter)
