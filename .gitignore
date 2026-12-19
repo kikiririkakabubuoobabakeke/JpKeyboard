@@ -6,7 +6,7 @@ local.properties
 *.iml
 .cxx/
 captures/
-models/
+/models/
 core/build-pc/
 core/build-linux/
 
