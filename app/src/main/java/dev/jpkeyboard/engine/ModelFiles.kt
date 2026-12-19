@@ -15,8 +15,8 @@ internal object ModelFiles {
     /** azooKey の辞書を1つにまとめたファイル（tools/pack_dictionary.py で作る）。入れていなければ辞書なしで動く */
     const val DICTIONARY_ASSET = "azookey-dict.jpdict"
 
-    /** 同梱 Looped Transformer v2.1 MatQuant モデル（23.4MB、無圧縮 APK mmap 対応） */
-    const val LOOP_MODEL_ASSET = "kkc_loop_25m_v21_matquant.kkcl"
+    /** 同梱 Looped Transformer v3 MatQuant モデル（29.7MB、Exact+Hash 16M Engram + 6-bit ng_table、無圧縮 APK mmap 対応） */
+    const val LOOP_MODEL_ASSET = "kkc_loop_25m_v3_matquant.kkcl"
 
     /**
      * APK の中の assetName を開いて、block に（fd、APK の中での始まりの位置、長さ）を渡す。fd は block の間だけ使える。
@@ -36,7 +36,9 @@ internal object ModelFiles {
     fun removeExtracted(context: Context): Int {
         val dir = File(context.noBackupFilesDir, "models")
         val names = ZenzModel.entries.map { it.assetName } + DICTIONARY_ASSET + LOOP_MODEL_ASSET
-        val stale = dir.listFiles()?.filter { f -> names.any { f.name == it || f.name == "$it.tmp" } }.orEmpty()
+        val stale = dir.listFiles()?.filter { f ->
+            names.any { f.name == it || f.name == "$it.tmp" } || f.name.endsWith(".kkcl") || f.name.endsWith(".kkcl.tmp")
+        }.orEmpty()
         return stale.count { it.delete() }
     }
 
