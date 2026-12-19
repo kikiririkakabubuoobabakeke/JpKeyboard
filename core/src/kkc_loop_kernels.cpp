@@ -1,6 +1,7 @@
 #include "kkc_loop_kernels.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 
@@ -350,20 +351,26 @@ void fp32_to_fp16_vec(const float *src, uint16_t *dst, int n) {
 
 // ------------------------------------------------------------------ ThreadPool (Lock-free fast path!)
 
+namespace {
+// 次の仕事を寝ずに待つ時間。1回の変換の中では行列積が数十µs以内に続くので、その間は寝ない
+// （寝て起きるほうが高くつく）。変換が終われば、すぐ寝て電池を使わない
+constexpr auto kWorkerSpin = std::chrono::microseconds(100);
+constexpr int kMainSpins = 2000;
+}  // namespace
+
 ThreadPool::ThreadPool(int n_threads)
     : n_threads_(std::max(1, n_threads)) {
     init_kernels();
     workers_.reserve(static_cast<size_t>(n_threads_ - 1));
     for (int t = 1; t < n_threads_; ++t) {
-        workers_.emplace_back(&ThreadPool::worker_loop, this, t);
+        workers_.emplace_back(&ThreadPool::worker_loop, this);
     }
 }
 
 ThreadPool::~ThreadPool() {
-    stop_.store(true, std::memory_order_seq_cst);
     {
         std::lock_guard<std::mutex> lk(mtx_);
-        epoch_.fetch_add(1, std::memory_order_seq_cst);
+        stop_.store(true, std::memory_order_seq_cst);
     }
     cv_start_.notify_all();
     for (auto &w : workers_) {
@@ -371,68 +378,63 @@ ThreadPool::~ThreadPool() {
     }
 }
 
-void ThreadPool::dispatch(int active, const std::function<void(int)> &task) {
-#if defined(__ANDROID__)
-    constexpr int kMainSpinLimit = 600;
-#else
-    constexpr int kMainSpinLimit = 4000;
-#endif
-    current_task_ = &task;
-    active_workers_.store(active, std::memory_order_relaxed);
-    remaining_.store(active - 1, std::memory_order_release);
+uint32_t ThreadPool::run_chunks() {
+    uint64_t s = state_.load(std::memory_order_acquire);
+    for (;;) {
+        const uint32_t next = static_cast<uint32_t>((s >> 16) & 0xFFFFu);
+        const uint32_t count = static_cast<uint32_t>(s & 0xFFFFu);
+        if (next >= count) return static_cast<uint32_t>(s >> 32);
+        if (!state_.compare_exchange_weak(s, s + (1ull << 16), std::memory_order_acq_rel, std::memory_order_acquire)) continue;
+        (*task_)(static_cast<int>(next));
+        done_.fetch_add(1, std::memory_order_release);
+        s = state_.load(std::memory_order_acquire);
+    }
+}
 
-    // Lock-free wake: only lock mutex & syscall if at least one worker is asleep!
-    epoch_.fetch_add(1, std::memory_order_seq_cst);
+void ThreadPool::dispatch(int n_chunks, const std::function<void(int)> &task) {
+    task_ = &task;
+    done_.store(0, std::memory_order_relaxed);
+    const uint64_t id = (state_.load(std::memory_order_relaxed) >> 32) + 1;
+    state_.store((id << 32) | static_cast<uint64_t>(n_chunks), std::memory_order_seq_cst);
     if (sleeping_.load(std::memory_order_seq_cst) > 0) {
-        std::lock_guard<std::mutex> lk(mtx_);
+        { std::lock_guard<std::mutex> lk(mtx_); }
         cv_start_.notify_all();
     }
 
-    task(0);
+    run_chunks();
 
+    // ほかのスレッドが取った塊が終わるのだけを待つ
     int spins = 0;
-    while (remaining_.load(std::memory_order_acquire) > 0) {
-        if (++spins < kMainSpinLimit) {
+    while (done_.load(std::memory_order_acquire) < n_chunks) {
+        if (++spins < kMainSpins) {
             cpu_relax();
         } else {
             std::this_thread::yield();
         }
     }
-    current_task_ = nullptr;
 }
 
-void ThreadPool::worker_loop(int tid) {
-#if defined(__ANDROID__)
-    constexpr int kWorkerSpinLimit = 1000;
-#else
-    constexpr int kWorkerSpinLimit = 8000;
-#endif
-    uint64_t seen = 0;
-    for (;;) {
-        int spins = 0;
-        while (epoch_.load(std::memory_order_acquire) == seen && !stop_.load(std::memory_order_relaxed)) {
-            if (++spins < kWorkerSpinLimit) {
+void ThreadPool::worker_loop() {
+    uint32_t seen = 0;
+    const auto has_new = [&] { return static_cast<uint32_t>(state_.load(std::memory_order_seq_cst) >> 32) != seen; };
+    while (!stop_.load(std::memory_order_acquire)) {
+        if (has_new()) {
+            seen = run_chunks();
+            continue;
+        }
+        const auto until = std::chrono::steady_clock::now() + kWorkerSpin;
+        bool found = false;
+        while (!found && std::chrono::steady_clock::now() < until) {
+            for (int i = 0; i < 64 && !found; ++i) {
                 cpu_relax();
-            } else {
-                sleeping_.fetch_add(1, std::memory_order_seq_cst);
-                {
-                    std::unique_lock<std::mutex> lk(mtx_);
-                    cv_start_.wait(lk, [&] {
-                        return epoch_.load(std::memory_order_seq_cst) != seen ||
-                               stop_.load(std::memory_order_seq_cst);
-                    });
-                }
-                sleeping_.fetch_sub(1, std::memory_order_release);
-                break;
+                found = has_new();
             }
         }
-        if (stop_.load(std::memory_order_acquire)) return;
-        seen = epoch_.load(std::memory_order_acquire);
-        const int active = active_workers_.load(std::memory_order_relaxed);
-        if (tid < active && current_task_ != nullptr) {
-            (*current_task_)(tid);
-            remaining_.fetch_sub(1, std::memory_order_release);
-        }
+        if (found) continue;
+        std::unique_lock<std::mutex> lk(mtx_);
+        sleeping_.fetch_add(1, std::memory_order_seq_cst);
+        cv_start_.wait(lk, [&] { return has_new() || stop_.load(std::memory_order_seq_cst); });
+        sleeping_.fetch_sub(1, std::memory_order_seq_cst);
     }
 }
 
@@ -1664,7 +1666,10 @@ void linear_forward(ThreadPool &pool,
                     int active_bits) {
     const size_t R = w.rows();
     const size_t D = w.cols();
-    constexpr size_t kGrain = 32;
+    // 1つの塊が小さすぎると受け渡しのほうが高くつくので、掛け算の回数で下限を決める
+    constexpr size_t kMinChunkMacs = 48 * 1024;
+    const size_t row_macs = std::max<size_t>(1, D * static_cast<size_t>(M));
+    const size_t kGrain = std::max<size_t>(16, (kMinChunkMacs + row_macs - 1) / row_macs);
 
     if (w.dtype == KKCL_DTYPE_F32) {
         const float *wf = reinterpret_cast<const float *>(w.data);
