@@ -21,6 +21,9 @@ object TypingRecorder {
 
     private val events = ArrayList<Event>()
 
+    /** 画面の「確定」ボタンから、キーボードの Enter を押したのと同じにする。記録の欄に打っていなければ false */
+    var pressEnter: (() -> Boolean)? = null
+
     fun clear() = events.clear()
 
     fun record(action: KeyAction, near: List<KeyAlt>) {
@@ -60,7 +63,18 @@ object TypingRecorder {
         return Speed(typed.size, if (typed.isEmpty()) 0 else typed.last().second - typed.first().second)
     }
 
-    /** いままでの打鍵。keys は打った順につないだもの、events は1打ずつの時刻（最初の打鍵から、ミリ秒）と隣のキーの候補 */
+    /** 最後の Enter は打鍵に入れない（最後の打鍵から Enter までの時間を残さない） */
+    fun withoutLastEnter(record: JSONObject): JSONObject {
+        val list = record.getJSONArray("events")
+        var keys = record.getString("keys")
+        while (list.length() > 0 && list.getJSONObject(list.length() - 1).getString("key") == "<ENTER>") {
+            list.remove(list.length() - 1)
+            keys = keys.removeSuffix("<ENTER>")
+        }
+        return record.put("keys", keys)
+    }
+
+    /** いままでの打鍵。押したキーそのままで、打ち間違いの補正は入らない。keys は打った順につないだもの、events は1打ずつの時刻（最初の打鍵から、ミリ秒）と隣のキーの候補 */
     fun toJson(): JSONObject {
         val start = events.firstOrNull()?.at ?: 0L
         val list = JSONArray()
@@ -73,6 +87,6 @@ object TypingRecorder {
             }
             list.put(o)
         }
-        return JSONObject().put("keys", events.joinToString("") { it.key }).put("events", list)
+        return withoutLastEnter(JSONObject().put("keys", events.joinToString("") { it.key }).put("events", list))
     }
 }

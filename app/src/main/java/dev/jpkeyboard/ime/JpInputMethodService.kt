@@ -281,6 +281,13 @@ class JpInputMethodService : InputMethodService() {
         // 絵文字・顔文字・記号タグ一覧を裏で先に構築しておき、初回オープン時の UI ブロックを防ぐ
         dev.jpkeyboard.keyboard.SymbolCatalog.preloadAsync(applicationContext)
         OneTimeCodeStore.addListener(codeListener)
+        TypingRecorder.pressEnter = {
+            recordingTyping.also { if (it) {
+                // 挿入中や英字の途中では1回の Enter で確定しきらないので、入力中の文字がなくなるまで押す
+                var n = 0
+                do onKey(KeyAction.Enter) while (!composer.isEmpty && ++n < 4)
+            } }
+        }
         // LFM3 が読み込まれているときだけ、認証コードを LFM3 にも聞く（英字まじりのコードを拾うため）。
         // 読み込まれていなければ読み込ませず、ルールの結果だけを使う
         OneTimeCodeStore.refiner = { text, done ->
@@ -305,6 +312,7 @@ class JpInputMethodService : InputMethodService() {
         smsObserver = null
         GmailImap.stop()
         fieldUndo.clear()
+        TypingRecorder.pressEnter = null
         dropHeldFinalN()
         tagger.stop()
         engine.release()

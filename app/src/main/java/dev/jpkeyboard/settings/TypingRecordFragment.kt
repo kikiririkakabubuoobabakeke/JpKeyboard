@@ -77,7 +77,7 @@ class TypingRecordFragment : Fragment() {
                         addView(LinearLayout(ctx).apply {
                             addView(button(ctx, "前へ") { show(index - 1) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                             addView(button(ctx, "打ち直す") { show(index) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                            addView(button(ctx, "飛ばす") { show(index + 1) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                            addView(button(ctx, "確定") { if (TypingRecorder.pressEnter?.invoke() != true) finishSentence() }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                         })
                     })
                 },
@@ -146,7 +146,12 @@ class TypingRecordFragment : Fragment() {
     /** Enter：お題と違っていても、打ったとおりに記録して次へ進む */
     private fun finishSentence() {
         val result = input.text.toString()
-        if (index >= sentences.size || result.isBlank()) return
+        if (index >= sentences.size) return
+        if (result.isBlank()) {
+            // 「前へ」で戻った文は、打ち直さなければ前の記録のまま次へ進む
+            if (index in records) show(index + 1)
+            return
+        }
         val (text, kana) = sentences[index]
         val typed = TypingRecorder.toJson()
         records[index] = JSONObject()
@@ -178,7 +183,7 @@ class TypingRecordFragment : Fragment() {
         runCatching {
             val o = JSONObject(store(ctx).takeIf { it.isFile }?.readText() ?: return)
             val list = o.getJSONArray("records")
-            for (i in 0 until list.length()) list.getJSONObject(i).let { addSpeed(it); records[it.getInt("id") - 1] = it }
+            for (i in 0 until list.length()) list.getJSONObject(i).let { addSpeed(TypingRecorder.withoutLastEnter(it)); records[it.getInt("id") - 1] = it }
             index = o.getInt("next")
         }
     }
