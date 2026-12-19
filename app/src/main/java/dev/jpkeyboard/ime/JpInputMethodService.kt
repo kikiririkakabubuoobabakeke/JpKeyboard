@@ -396,7 +396,10 @@ class JpInputMethodService : InputMethodService() {
             // キーボードを出す途中は、ナビゲーションバーが一時的に「隠れている」扱いで 0 が届くことがある。
             // そのまま使うと下の段がバーの裏に入り、次に配置し直されるまで下にずれて見えるので、見え方に関係なく高さを取る
             setOnApplyWindowInsetsListener { v, insets ->
-                val nav = insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars())
+                // 最初に出したときは、それでも 0 が届くことがある。そのときは画面のほうから高さを取る
+                val nav = insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()).takeIf { it != android.graphics.Insets.NONE }
+                    ?: getSystemService(android.view.WindowManager::class.java).currentWindowMetrics.windowInsets
+                        .getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars())
                 val cutout = insets.getInsets(WindowInsets.Type.displayCutout())
                 v.setPadding(maxOf(nav.left, cutout.left), 0, maxOf(nav.right, cutout.right), maxOf(nav.bottom, cutout.bottom))
                 insets
