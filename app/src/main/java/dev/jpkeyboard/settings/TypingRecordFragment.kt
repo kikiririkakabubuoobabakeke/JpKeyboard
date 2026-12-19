@@ -173,7 +173,7 @@ class TypingRecordFragment : Fragment() {
     private fun recordsJson() = JSONArray().apply { records.values.forEach { put(it) } }
 
     private fun save(ctx: Context) {
-        runCatching { store(ctx).writeText(JSONObject().put("next", index).put("records", recordsJson()).toString()) }
+        runCatching { store(ctx).writeText(JSONObject().put("records", recordsJson()).toString()) }
             .onFailure { Toast.makeText(ctx, "記録を保存できませんでした", Toast.LENGTH_LONG).show() }
     }
 
@@ -183,8 +183,16 @@ class TypingRecordFragment : Fragment() {
         runCatching {
             val o = JSONObject(store(ctx).takeIf { it.isFile }?.readText() ?: return)
             val list = o.getJSONArray("records")
-            for (i in 0 until list.length()) list.getJSONObject(i).let { addSpeed(TypingRecorder.withoutLastEnter(it)); records[it.getInt("id") - 1] = it }
-            index = o.getInt("next")
+            // お題は足したり外したりするので、番号ではなく文で合わせる。外した文の記録は読まない
+            val numbers = sentences.withIndex().associate { (i, s) -> s.first to i }
+            for (i in 0 until list.length()) {
+                val record = list.getJSONObject(i)
+                val at = numbers[record.getString("text")] ?: continue
+                addSpeed(TypingRecorder.withoutLastEnter(record))
+                records[at] = record.put("id", at + 1).put("reading", sentences[at].second)
+            }
+            // 最後に打った文の次から続ける
+            index = if (records.isEmpty()) 0 else records.lastKey() + 1
         }
     }
 
