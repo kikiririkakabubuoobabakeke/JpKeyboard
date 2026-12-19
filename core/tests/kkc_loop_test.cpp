@@ -150,6 +150,16 @@ void test_quant_kernels() {
         }
     }
 
+    // 1トークンずつ計算しても、まとめて計算しても同じ値になる（命令の使い分けで丸めが変わらない）
+    for (int bits : {2, 3, 4}) {
+        std::vector<float> batch(static_cast<size_t>(M) * R), single(R);
+        kkcloop::linear_forward(pool1, tv, x.data(), M, batch.data(), bits);
+        for (int m = 0; m < M; ++m) {
+            kkcloop::linear_forward(pool1, tv, x.data() + static_cast<size_t>(m) * D, 1, single.data(), bits);
+            for (size_t r = 0; r < R; ++r) EXPECT_NEAR(single[r], batch[static_cast<size_t>(m) * R + r], 1e-6f);
+        }
+    }
+
     // 展開した重みでも、ビット面から読んだときと同じ結果になる
     std::vector<uint8_t> flat(kkcloop::matquant_unpacked_size(tv));
     EXPECT_TRUE(flat.size() == R * D);
@@ -266,7 +276,7 @@ void test_model_integration(const char *model_path) {
     // 1. Verify prefix KV reuse gives EXACT same output & score as fresh computation!
     const char *seq[] = {"きょうはいしゃ", "きょうはいしゃに", "きょうはいしゃにいく"};
     char buf1[4096], buf2[4096];
-    float sc1[4], sc2[4];
+    float sc1[16], sc2[16];
     for (int k = 0; k < 3; ++k) {
         kkc_loop_request req{};
         req.left_context = "歯が痛いので、";
@@ -358,7 +368,8 @@ void test_model_integration(const char *model_path) {
         int n16 = kkc_loop_convert(s_f16, &req, &dp, buf2, sizeof(buf2), sc2, 2, nullptr);
         EXPECT_TRUE(n32 >= 1 && n16 >= 1);
         EXPECT_TRUE(std::string(buf1) == std::string(buf2));
-        EXPECT_NEAR(sc1[0], sc2[0], 0.02f);
+        // 活性を8ビットに丸めるので、KV のわずかな差でも点数は 0.1 近く揺れることがある（文字列の一致は上で見ている）
+        EXPECT_NEAR(sc1[0], sc2[0], 0.1f);
         std::printf("  FP16 KV test: %s (f32=%.3f vs f16=%.3f)\n", buf2, sc1[0], sc2[0]);
         kkc_loop_session_free(s_f32);
         kkc_loop_session_free(s_f16);
@@ -409,6 +420,42 @@ void test_model_integration(const char *model_path) {
         }
         std::printf("  refine test: top1=%s (%.3f, ref=%.3f, cands=%d, accepted=%d/%d, total=%.1fms)\n",
                     ptrs[0], sc2[0], ref_sc[0], nr1, rt.draft_tokens_accepted, rt.total_output_tokens, rt.total_ms);
+
+        // 4b. 候補をまとめて木で計算しても1つずつの採点と一致し、文脈の空きが足りず分けて計算しても結果が変わらない
+        {
+            char wbuf[4096], tbuf[4096];
+            float wsc[16], tsc[16];
+            const char *many[] = {"今日歯医者に行く", "今日は医者に行く", "京は医者に行く", "今日歯医者に逝く",
+                                  "きょうはいしゃにいく", "キョウハイシャニイク"};
+            kkc_loop_refine_timing wide{};
+            const int nw = kkc_loop_refine(sg, nullptr, &req, many, 6, &rp, wbuf, sizeof(wbuf), wsc, 16, &wide);
+            EXPECT_TRUE(nw >= 6);
+            std::vector<std::string> texts;
+            for (int i = 0, off = 0; i < nw; ++i) {
+                texts.emplace_back(wbuf + off);
+                off += static_cast<int>(texts.back().size()) + 1;
+            }
+            std::vector<const char *> tp;
+            for (const auto &t : texts) tp.push_back(t.c_str());
+            std::vector<float> one(texts.size());
+            EXPECT_TRUE(kkc_loop_score(sv, &req, tp.data(), nw, one.data()) == KKC_LOOP_OK);
+            for (int i = 0; i < nw; ++i) EXPECT_NEAR(wsc[i], one[static_cast<size_t>(i)], 1e-3f);
+
+            kkc_loop_session *tight = kkc_loop_session_create_ex(m, wide.prompt_tokens + 14, 1);
+            kkc_loop_refine_params trp = rp;
+            trp.max_tokens = 14;
+            kkc_loop_refine_timing narrow{};
+            const int nt = kkc_loop_refine(tight, nullptr, &req, many, 6, &trp, tbuf, sizeof(tbuf), tsc, 16, &narrow);
+            EXPECT_TRUE(nt == nw);
+            EXPECT_TRUE(narrow.verify_tokens_fed > wide.verify_tokens_fed);
+            for (int i = 0, off = 0; i < std::min(nt, nw); ++i) {
+                EXPECT_TRUE(texts[static_cast<size_t>(i)] == tbuf + off);
+                EXPECT_NEAR(wsc[i], tsc[i], 1e-3f);
+                off += static_cast<int>(std::strlen(tbuf + off)) + 1;
+            }
+            std::printf("  tree refine test: cands=%d, fed=%d (tight ctx: %d)\n", nw, wide.verify_tokens_fed, narrow.verify_tokens_fed);
+            kkc_loop_session_free(tight);
+        }
 
         // 5. Verify v3 features: unprompted punctuation suppression, <hyp> prompt & KV reuse,
         //    shared-KV dict N-best reranking, and reading-filtered <ent>
