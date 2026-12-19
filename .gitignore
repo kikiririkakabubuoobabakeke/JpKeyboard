@@ -8,6 +8,7 @@ local.properties
 captures/
 models/
 core/build-pc/
+core/build-linux/
 
 # generated / local
 .DS_Store
