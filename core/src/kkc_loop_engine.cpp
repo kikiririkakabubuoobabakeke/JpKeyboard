@@ -127,6 +127,23 @@ struct LogitsStats {
     float lse;
 };
 
+// Bitmask of tracked sentence-level punctuation characters: 、。！？!?
+uint8_t punct_mask_of_str(std::string_view s) {
+    uint8_t mask = 0;
+    size_t pos = 0;
+    char32_t cp = 0;
+    while (pos < s.size()) {
+        if (!next_codepoint(s, pos, cp)) continue;
+        if (cp == U'、') mask |= (1u << 0);
+        else if (cp == U'。') mask |= (1u << 1);
+        else if (cp == U'！') mask |= (1u << 2);
+        else if (cp == U'？') mask |= (1u << 3);
+        else if (cp == U'!') mask |= (1u << 4);
+        else if (cp == U'?') mask |= (1u << 5);
+    }
+    return mask;
+}
+
 LogitsStats analyze_logits(const float *logits, int n) {
     int best = 0;
     float mx = logits[0];
@@ -136,14 +153,36 @@ LogitsStats analyze_logits(const float *logits, int n) {
     return {static_cast<int32_t>(best), mx, log_sum_exp_with_max(logits, n, mx)};
 }
 
-// 2-pass zero-alloc top-k + pruned log-sum-exp (mirroring jpconv.cpp)
-float analyze_logits_topk(const float *logits, int n, int k, int *top_out, int &top_count) {
+// Same as analyze_logits, but forbids choosing any token matching `forbid_mask` while preserving exact model LSE
+LogitsStats analyze_logits_masked(const float *logits, int n, const uint8_t *tok_punct, uint8_t forbid_mask) {
+    if (forbid_mask == 0 || !tok_punct) return analyze_logits(logits, n);
+    float raw_mx = logits[0];
+    int best = -1;
+    float best_val = -std::numeric_limits<float>::infinity();
+    for (int i = 0; i < n; ++i) {
+        const float v = logits[i];
+        if (v > raw_mx) raw_mx = v;
+        if ((tok_punct[i] & forbid_mask) == 0 && v > best_val) {
+            best_val = v;
+            best = i;
+        }
+    }
+    if (best < 0) { best = 0; best_val = logits[0]; }
+    return {static_cast<int32_t>(best), best_val, log_sum_exp_with_max(logits, n, raw_mx)};
+}
+
+// 2-pass zero-alloc top-k + pruned log-sum-exp (mirroring jpconv.cpp), optionally masking forbidden punct tokens
+float analyze_logits_topk_masked(const float *logits, int n, int k, int *top_out, int &top_count,
+                                 const uint8_t *tok_punct, uint8_t forbid_mask) {
     k = std::min(k, n);
     top_count = 0;
     if (k <= 0) return -std::numeric_limits<float>::infinity();
+    float raw_mx = -std::numeric_limits<float>::infinity();
     float thresh = -std::numeric_limits<float>::infinity();
     for (int i = 0; i < n; ++i) {
         const float v = logits[i];
+        if (v > raw_mx) raw_mx = v;
+        if (forbid_mask && tok_punct && (tok_punct[i] & forbid_mask) != 0) continue;
         if (top_count == k && !(v > thresh)) continue;
         int pos = top_count;
         while (pos > 0 && logits[top_out[pos - 1]] < v) --pos;
@@ -153,7 +192,17 @@ float analyze_logits_topk(const float *logits, int n, int k, int *top_out, int &
         if (top_count < k) ++top_count;
         if (top_count == k) thresh = logits[top_out[k - 1]];
     }
-    return log_sum_exp_with_max(logits, n, logits[top_out[0]]);
+    return log_sum_exp_with_max(logits, n, raw_mx);
+}
+
+int32_t argmax_masked(const float *logits, int n, const uint8_t *tok_punct, uint8_t forbid_mask) {
+    int best = -1;
+    float best_val = -std::numeric_limits<float>::infinity();
+    for (int i = 0; i < n; ++i) {
+        if (forbid_mask && tok_punct && (tok_punct[i] & forbid_mask) != 0) continue;
+        if (logits[i] > best_val) { best_val = logits[i]; best = i; }
+    }
+    return static_cast<int32_t>(best < 0 ? 0 : best);
 }
 
 float log_sum_exp(const float *logits, int n) {
@@ -226,6 +275,7 @@ struct ModelCfg {
 struct Tokenizer {
     std::vector<std::string> tokens;
     std::vector<std::string> types;  // special, byte, char, word
+    std::vector<uint8_t> tok_punct_mask;  // per-token bitmask of 、。！？!?
     std::unordered_map<std::string, int32_t> char2id;
     std::unordered_map<std::string, int32_t> word2id;
     std::unordered_map<std::string, int32_t> cls2id;
@@ -684,6 +734,22 @@ bool parse_header(const JsonValue &root, kkc_loop_model *m) {
 
     for (const auto &kv : jt["cls_ids"].as_obj()) {
         tk.cls2id[kv.first] = kv.second.as_int();
+    }
+
+    // Precompute per-token punctuation bitmask (、。！？!?) for unprompted punctuation suppression
+    tk.tok_punct_mask.assign(static_cast<size_t>(std::max<int>(c.vocab_size, static_cast<int>(tk.tokens.size()))), 0);
+    for (size_t i = 0; i < tk.tokens.size(); ++i) {
+        if (tk.types[i] != "special" && tk.types[i] != "byte") {
+            tk.tok_punct_mask[i] = punct_mask_of_str(tk.tokens[i]);
+        }
+    }
+    if (tk.byte0 >= 0) {
+        if (static_cast<size_t>(tk.byte0 + 0x21) < tk.tok_punct_mask.size()) {
+            tk.tok_punct_mask[static_cast<size_t>(tk.byte0 + 0x21)] |= (1u << 4);  // '!'
+        }
+        if (static_cast<size_t>(tk.byte0 + 0x3F) < tk.tok_punct_mask.size()) {
+            tk.tok_punct_mask[static_cast<size_t>(tk.byte0 + 0x3F)] |= (1u << 5);  // '?'
+        }
     }
 
     // RoPE inverse frequencies
@@ -1416,18 +1482,43 @@ EncodedPrompt encode_request(const kkc_loop_model *m, const kkc_loop_request *re
     // <s>
     push_tok(tk.bos, KKC_SEG_HEAD);
 
+    const std::string reading_kata = req->reading ? hiragana_to_katakana(req->reading) : "";
+    const auto rchars = split_utf8_chars(reading_kata);
+
+    auto entry_matches_reading = [&](const std::string &yomi_kata) -> bool {
+        if (yomi_kata.empty() || reading_kata.empty()) return false;
+        if (reading_kata.find(yomi_kata) != std::string::npos) return true;
+        if (req->is_prefix) {
+            // While composing, match if a >=2-char suffix of reading is a prefix of entry's reading
+            const auto ychars = split_utf8_chars(yomi_kata);
+            if (ychars.size() >= 2 && rchars.size() >= 2) {
+                const size_t max_len = std::min(rchars.size(), ychars.size() - 1);
+                for (size_t len = max_len; len >= 2; --len) {
+                    bool ok = true;
+                    for (size_t i = 0; i < len; ++i) {
+                        if (rchars[rchars.size() - len + i] != ychars[i]) { ok = false; break; }
+                    }
+                    if (ok) return true;
+                }
+            }
+        }
+        return false;
+    };
+
     // Entries: <ent> <Ek> surface <yomi> reading [<sub> s1 、 s2] [<ex> ex] [<cls:...>]
     if (req->entries && req->n_entries > 0) {
         for (int ei = 0; ei < req->n_entries; ++ei) {
             const kkc_loop_entry &e = req->entries[ei];
             if (!e.surface || !e.reading || e.slot < 0 || e.slot >= 16) continue;
+            const std::string yomi_kata = hiragana_to_katakana(e.reading);
+            if (req->filter_entries_by_reading && !entry_matches_reading(yomi_kata)) continue;
             p.slot_surfaces[e.slot] = e.surface;
             std::vector<int32_t> tmp;
             tmp.push_back(tk.sp_ent);
             tmp.push_back(tk.slot_ids[static_cast<size_t>(e.slot)]);
             tk.encode_chars(e.surface, tmp);
             tmp.push_back(tk.sp_yomi);
-            tk.encode_chars(hiragana_to_katakana(e.reading), tmp);
+            tk.encode_chars(yomi_kata, tmp);
             if (e.subs && e.n_subs > 0) {
                 tmp.push_back(tk.sp_sub);
                 for (int j = 0; j < e.n_subs; ++j) {
@@ -1471,8 +1562,6 @@ EncodedPrompt encode_request(const kkc_loop_model *m, const kkc_loop_request *re
             soft_map[req->soft_chars[i].char_pos] = &req->soft_chars[i];
         }
     }
-    const std::string reading_kata = req->reading ? hiragana_to_katakana(req->reading) : "";
-    const auto rchars = split_utf8_chars(reading_kata);
     for (size_t k = 0; k < rchars.size(); ++k) {
         std::vector<int32_t> cids;
         tk.encode_chars(rchars[k], cids);
@@ -1988,6 +2077,10 @@ int kkc_loop_convert(kkc_loop_session *session,
 
     const int prompt_len = session->len;
     const int32_t eos = m->tok.eos;
+    const uint8_t forbid_punct = req->allow_unprompted_punct
+        ? 0u
+        : static_cast<uint8_t>(0x3Fu & ~kkcloop::punct_mask_of_str(req->reading ? req->reading : ""));
+    const uint8_t *tok_punct = m->tok.tok_punct_mask.data();
     const auto t_dec0 = std::chrono::steady_clock::now();
     int total_gen_steps = 0;
 
@@ -2003,18 +2096,13 @@ int kkc_loop_convert(kkc_loop_session *session,
         float score = 0.0f;
         const float *cur_lg = first_logits.data();
         for (int step = 0; step < max_tokens; ++step) {
-            float lse = kkcloop::log_sum_exp(cur_lg, V);
-            int best_id = 0;
-            float best_val = cur_lg[0];
-            for (int v = 1; v < V; ++v) {
-                if (cur_lg[v] > best_val) { best_val = cur_lg[v]; best_id = v; }
-            }
-            score += (best_val - lse);
-            if (best_id == eos) break;
-            toks.push_back(best_id);
+            const kkcloop::LogitsStats st = kkcloop::analyze_logits_masked(cur_lg, V, tok_punct, forbid_punct);
+            score += (st.max_val - st.lse);
+            if (st.argmax == eos) break;
+            toks.push_back(st.argmax);
             ++total_gen_steps;
             if (step + 1 == max_tokens) break;
-            int32_t a_id[3] = {best_id, 0, 0};
+            int32_t a_id[3] = {st.argmax, 0, 0};
             float a_w[3] = {1.0f, 0.0f, 0.0f};
             int8_t sg = KKC_SEG_OUT;
             rc = kkcloop::run_forward_step_locked(session, a_id, a_w, &sg, 1,
@@ -2058,7 +2146,8 @@ int kkc_loop_convert(kkc_loop_session *session,
             for (size_t b = 0; b < beams.size(); ++b) {
                 const float *lg = beams[b].logits.data();
                 int top_count = 0;
-                const float lse = kkcloop::analyze_logits_topk(lg, V, topk_per_beam, top_ptr, top_count);
+                const float lse = kkcloop::analyze_logits_topk_masked(
+                    lg, V, topk_per_beam, top_ptr, top_count, tok_punct, forbid_punct);
                 for (int k = 0; k < top_count; ++k) {
                     int t = top_ptr[k];
                     cands.push_back({static_cast<int>(b), t, beams[b].score + (lg[t] - lse)});
@@ -2557,16 +2646,21 @@ int kkc_loop_refine(kkc_loop_session *verifier_session,
         return 1;
     };
 
+    const uint8_t forbid_punct = req->allow_unprompted_punct
+        ? 0u
+        : static_cast<uint8_t>(0x3Fu & ~kkcloop::punct_mask_of_str(req->reading ? req->reading : ""));
+    const uint8_t *tok_punct = m->tok.tok_punct_mask.data();
+
     auto observe = [&](const float *lg) -> int32_t {
         int32_t g = 0;
         float lse = 0.0f;
         int top4[4];
         int top_count = 0;
         if (n_alts > 0) {
-            lse = kkcloop::analyze_logits_topk(lg, V, 4, top4, top_count);
-            g = static_cast<int32_t>(top4[0]);
+            lse = kkcloop::analyze_logits_topk_masked(lg, V, 4, top4, top_count, tok_punct, forbid_punct);
+            g = top_count > 0 ? static_cast<int32_t>(top4[0]) : eos;
         } else {
-            const kkcloop::LogitsStats st = kkcloop::analyze_logits(lg, V);
+            const kkcloop::LogitsStats st = kkcloop::analyze_logits_masked(lg, V, tok_punct, forbid_punct);
             g = st.argmax;
             lse = st.lse;
         }
@@ -2628,11 +2722,8 @@ int kkc_loop_refine(kkc_loop_session *verifier_session,
             const auto td0 = std::chrono::steady_clock::now();
             draft = accepted;
             bool d_ended = false;
-            int rc = d_track->extend(draft, max_tokens, max_chars, d_ended, [V](const float *lg) -> int32_t {
-                int best = 0;
-                float mx = lg[0];
-                for (int i = 1; i < V; ++i) if (lg[i] > mx) { mx = lg[i]; best = i; }
-                return static_cast<int32_t>(best);
+            int rc = d_track->extend(draft, max_tokens, max_chars, d_ended, [V, tok_punct, forbid_punct](const float *lg) -> int32_t {
+                return kkcloop::argmax_masked(lg, V, tok_punct, forbid_punct);
             });
             draft_ms += kkcloop::ms_since(td0);
             if (rc != KKC_LOOP_OK) {
@@ -2717,6 +2808,9 @@ int kkc_loop_refine(kkc_loop_session *verifier_session,
 
     if (params.score_extra_drafts && !first_logits.empty()) {
         for (int i = 0; i < n_drafts; ++i) {
+            if (drafts[i] && forbid_punct && (kkcloop::punct_mask_of_str(drafts[i]) & forbid_punct) != 0) {
+                continue;
+            }
             std::vector<int32_t> dt;
             if (i == 0) {
                 dt = std::move(first_draft_tokens);
@@ -2750,11 +2844,8 @@ int kkc_loop_refine(kkc_loop_session *verifier_session,
                 ++taken;
             } else {
                 bool ended = false;
-                int rc = writer.extend(a.tokens, max_tokens, max_chars, ended, [V](const float *lg) -> int32_t {
-                    int best = 0;
-                    float mx = lg[0];
-                    for (int i = 1; i < V; ++i) if (lg[i] > mx) { mx = lg[i]; best = i; }
-                    return static_cast<int32_t>(best);
+                int rc = writer.extend(a.tokens, max_tokens, max_chars, ended, [V, tok_punct, forbid_punct](const float *lg) -> int32_t {
+                    return kkcloop::argmax_masked(lg, V, tok_punct, forbid_punct);
                 });
                 if (rc != KKC_LOOP_OK) {
                     v_track.finish_prompt_only();

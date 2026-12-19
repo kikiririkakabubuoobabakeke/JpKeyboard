@@ -564,7 +564,7 @@ class ConversionEngine(private val context: Context) {
             val scores = FloatArray(pool.size)
             val t0 = SystemClock.elapsedRealtime()
             if (isLoop) {
-                val part = NativeLoopConverter.score(lh, left, reading, pool.toTypedArray()) ?: return@execute
+                val part = NativeLoopConverter.score(lh, left, reading, "", pool.toTypedArray()) ?: return@execute
                 part.copyInto(scores, 0, 0, minOf(part.size, scores.size))
             } else {
                 val promptEst = minOf(left.length, 40) + minOf(right.length, 40) + reading.length + 24
@@ -649,10 +649,12 @@ class ConversionEngine(private val context: Context) {
     }
 
     /**
-     * Looped Transformer v2.1 MatQuant による変換：
-     * 1. 打鍵直後：軽量ビットスケジュール [2,2,2] + <prefix> で下書き候補を即時生成（KV キャッシュ再利用）
-     * 2. 指が止まったら（または immediate）：高精度 [4,4,4] + <final> ビーム探索で確定候補を生成
-     * 登録語（userWords）は <ent> スロットとして、2D タッチ近傍候補（keyTypos）は soft keystroke 分布としてそのまま渡す。
+     * Looped Transformer MatQuant（v2.1 / v3 辞書協調対応）による変換：
+     * 1. 打鍵直後：軽量ビットスケジュール [2,2,2] + <prefix>（<hyp> 省略で <lctx>+<in> KV 再利用を最大化）
+     * 2. 指が止まったら（または immediate）：高精度 [4,4,4] + <final> + <hyp>（辞書 1-best）＋
+     *    共有 KV による辞書 N-best 一括採点・再ランク（v3 辞書協調）
+     * 登録語（userWords）は読み一致のものだけに絞り <ent> スロットとして、2D タッチ近傍候補（keyTypos）は
+     * soft keystroke 分布として渡す。
      */
     private fun runLoopRequest(
         id: Long,
@@ -681,14 +683,20 @@ class ConversionEngine(private val context: Context) {
         }
         val listedDict = if (allFromDict.isNotEmpty()) dictListed(allFromDict, dictScores) else emptyList()
 
-        // 登録語のうち、今回の読みに含まれるものを <ent> スロット（最大16件）に詰める
-        val matchedEntries = userWords.filter { (yomi, surf) ->
-            yomi.isNotEmpty() && surf.isNotEmpty() && reading.contains(yomi)
-        }.take(16)
-        val entrySurfaces = if (matchedEntries.isEmpty()) null else Array(matchedEntries.size) { matchedEntries[it].second }
-        val entryReadings = if (matchedEntries.isEmpty()) null else Array(matchedEntries.size) { matchedEntries[it].first }
-        val entryClasses = if (matchedEntries.isEmpty()) null else Array(matchedEntries.size) { "その他" }
-        val entrySlots = if (matchedEntries.isEmpty()) null else IntArray(matchedEntries.size) { it }
+        // 登録語のうち、今回の読みに一致するものだけを <ent> スロットに詰める（v3 reading_filter_ent 相当）
+        val prefixEntries = filterLoopEntries(userWords, reading, isPrefix = true)
+        val finalEntries = filterLoopEntries(userWords, reading, isPrefix = false)
+        fun packEntries(entries: List<Pair<String, String>>): Array<Any?> {
+            if (entries.isEmpty()) return arrayOf(null, null, null, null)
+            return arrayOf(
+                Array(entries.size) { entries[it].second },
+                Array(entries.size) { entries[it].first },
+                Array(entries.size) { "その他" },
+                IntArray(entries.size) { it },
+            )
+        }
+        val packedPrefix = packEntries(prefixEntries)
+        val packedFinal = packEntries(finalEntries)
 
         // 2D タッチ近傍キー（KeyTypos）を soft keystroke 分布（位置ごと最大3候補）へ変換
         var softPositions: IntArray? = null
@@ -738,18 +746,20 @@ class ConversionEngine(private val context: Context) {
         } else {
             null
         }
-        val dictDrafts = allFromDict.take(DICTIONARY_CANDIDATES)
+        val dictHyp = allFromDict.firstOrNull().orEmpty()
 
-        // 1. 下書き（高速 [2,2,2] prefix、専用 prefix_session で KV キャッシュ維持）。
+        // 1. 下書き（高速 [2,2,2] prefix、専用 prefix_session で <hyp> なし KV キャッシュ維持）。
         //    immediate / ライブ変換の下書き非表示時は省き、zenz の DICT_SMALL_LITE と同じく辞書/直前結果を下書きに使う
         var stage1Top: String? = null
         if (!immediate && !draftForVerifierOnly) {
             val t0 = SystemClock.elapsedRealtime()
             val draftScores = FloatArray(MAX_CANDIDATES)
-            val initDrafts = listOfNotNull(prevDraft).ifEmpty { dictDrafts.take(1) }
+            val initDrafts = listOfNotNull(prevDraft).ifEmpty { allFromDict.take(1) }
+            @Suppress("UNCHECKED_CAST")
             val raw = NativeLoopConverter.refine(
-                lh, leftContext, reading,
-                entrySurfaces, entryReadings, entryClasses, entrySlots,
+                lh, leftContext, reading, "",
+                packedPrefix[0] as Array<String>?, packedPrefix[1] as Array<String>?,
+                packedPrefix[2] as Array<String>?, packedPrefix[3] as IntArray?,
                 softPositions, softChars, softWeights,
                 drafts = if (initDrafts.isEmpty()) null else initDrafts.toTypedArray(),
                 isPrefix = true, nAlternatives = 0, maxTokens = maxTokens, scoresOut = draftScores,
@@ -768,11 +778,11 @@ class ConversionEngine(private val context: Context) {
                 kept.isNotEmpty() -> kept
                 else -> listedDict.ifEmpty { listOf(reading) }
             }
-            Log.d(TAG, "loop draft [2,2,2] ${SystemClock.elapsedRealtime() - t0}ms len=${reading.length} ctx=${leftContext.length} soft=${softPositions?.size ?: 0} ent=${matchedEntries.size} n=${draftCands.size}")
+            Log.d(TAG, "loop draft [2,2,2] ${SystemClock.elapsedRealtime() - t0}ms len=${reading.length} ctx=${leftContext.length} soft=${softPositions?.size ?: 0} ent=${prefixEntries.size} n=${draftCands.size}")
             deliver(id, Result(reading, draftCands, reranked = false), onResult)
         }
 
-        // 2. 確定変換（zenz の DICT_SMALL_LITE と同じ投機的下書き検証＋一括別候補抽出 @ [4,4,4]）
+        // 2. 確定変換（辞書 1-best を <hyp> へ注入し、辞書 N-best＋ニューラル候補を共有 KV 上で一括検証・再ランク @ [4,4,4]）
         val wait = if (immediate) 0L else (rerankDelayMs - (SystemClock.elapsedRealtime() - requestedAt)).coerceAtLeast(0L)
         val future = worker.schedule({
             if (latest.get() != id) return@schedule
@@ -780,15 +790,13 @@ class ConversionEngine(private val context: Context) {
             if (curLh == 0L) return@schedule
             val t1 = SystemClock.elapsedRealtime()
             val nAlts = if (branches > BRANCHES) 6 else ALTERNATIVES
-            val refineDrafts = buildList {
-                if (stage1Top != null) add(stage1Top)
-                addAll(dictDrafts)
-                if (prevDraft != null) add(prevDraft)
-            }.distinct()
+            val refineDrafts = buildLoopDictRerankDrafts(reading, allFromDict, stage1Top, prevDraft)
             val finalScores = FloatArray(MAX_CANDIDATES)
+            @Suppress("UNCHECKED_CAST")
             val raw = NativeLoopConverter.refine(
-                curLh, leftContext, reading,
-                entrySurfaces, entryReadings, entryClasses, entrySlots,
+                curLh, leftContext, reading, dictHyp,
+                packedFinal[0] as Array<String>?, packedFinal[1] as Array<String>?,
+                packedFinal[2] as Array<String>?, packedFinal[3] as IntArray?,
                 softPositions, softChars, softWeights,
                 drafts = if (refineDrafts.isEmpty()) null else refineDrafts.toTypedArray(),
                 isPrefix = false, nAlternatives = nAlts, maxTokens = maxTokens, scoresOut = finalScores,
@@ -806,7 +814,7 @@ class ConversionEngine(private val context: Context) {
             } else {
                 (kept + if (systemDict) listedDict else emptyList()).ifEmpty { listOf(reading) }.distinct()
             }
-            Log.d(TAG, "loop refine [4,4,4] alts=$nAlts drafts=${refineDrafts.size} ${SystemClock.elapsedRealtime() - t1}ms len=${reading.length} ctx=${leftContext.length} n=${candidates.size}")
+            Log.d(TAG, "loop refine [4,4,4] hyp=${dictHyp.length} alts=$nAlts drafts=${refineDrafts.size} ent=${finalEntries.size} ${SystemClock.elapsedRealtime() - t1}ms len=${reading.length} ctx=${leftContext.length} n=${candidates.size}")
             val refinedClause = liveClause(dict, clauseOf, reading, kept.ifEmpty { candidates })
             deliver(id, Result(reading, candidates, reranked = true, clause = refinedClause), onResult, key)
         }, wait, TimeUnit.MILLISECONDS)
@@ -1160,5 +1168,94 @@ class ConversionEngine(private val context: Context) {
         /** Looped MatQuant の入力途中（prefix）と確定変換（final）のビットスケジュール */
         private val LOOP_PREFIX_BITS = intArrayOf(2, 2, 2)
         private val LOOP_FINAL_BITS = intArrayOf(4, 4, 4)
+        /** Looped v3 の <ent> スロット上限（読み一致のみ注入するため通常 0〜3 件） */
+        internal const val LOOP_MAX_ENTRIES = 8
+        /** Looped v3 の共有 KV 一括再ランクへ渡す候補上限（辞書 N-best＋フォールバック） */
+        internal const val LOOP_DICT_RERANK_CANDS = 6
+
+        internal fun normalizeKanaToHiragana(s: String): String {
+            val sb = StringBuilder(s.length)
+            for (ch in s) {
+                sb.append(if (ch in '\u30A1'..'\u30F6') (ch.code - 0x60).toChar() else ch)
+            }
+            return sb.toString()
+        }
+
+        internal fun hiraganaToKatakana(s: String): String {
+            val sb = StringBuilder(s.length)
+            for (ch in s) {
+                sb.append(if (ch in '\u3041'..'\u3096') (ch.code + 0x60).toChar() else ch)
+            }
+            return sb.toString()
+        }
+
+        /**
+         * v3 `reading_filter_ent=True` 相当のユーザー辞書フィルタ。
+         * - 読みが `<in>` の部分文字列として一致する語を最優先（priority 0）
+         * - 入力途中（`isPrefix=true`）では、`<in>` 末尾 2 文字以上が登録語の読みの前方一致になる語も候補に含める（priority 1）
+         */
+        internal fun filterLoopEntries(
+            userWords: List<Pair<String, String>>,
+            reading: String,
+            isPrefix: Boolean,
+            limit: Int = LOOP_MAX_ENTRIES,
+        ): List<Pair<String, String>> {
+            if (userWords.isEmpty() || reading.isEmpty() || limit <= 0) return emptyList()
+            val normReading = normalizeKanaToHiragana(reading)
+            val matched = ArrayList<Triple<Int, Int, Pair<String, String>>>()
+            for (pair in userWords) {
+                val (yomi, surf) = pair
+                if (yomi.isEmpty() || surf.isEmpty()) continue
+                val normYomi = normalizeKanaToHiragana(yomi)
+                if (normReading.contains(normYomi)) {
+                    matched.add(Triple(0, -normYomi.length, pair))
+                } else if (isPrefix && normYomi.length >= 2 && normReading.length >= 2) {
+                    val maxLen = minOf(normReading.length, normYomi.length)
+                    var hit = false
+                    for (len in maxLen downTo 2) {
+                        if (normReading.regionMatches(normReading.length - len, normYomi, 0, len)) {
+                            hit = true
+                            break
+                        }
+                    }
+                    if (hit) matched.add(Triple(1, -normYomi.length, pair))
+                }
+            }
+            if (matched.isEmpty()) return emptyList()
+            matched.sortWith(compareBy<Triple<Int, Int, Pair<String, String>>> { it.first }.thenBy { it.second })
+            return matched.take(limit).map { it.third }
+        }
+
+        /**
+         * 確定変換の共有 KV 再ランク（`NativeLoopConverter.refine`）へ渡す候補リストを組み立てる。
+         * 先頭候補（[stage1Top] または辞書 1-best）を投機的検証ドラフトとし、上位の多様な辞書 N-best、
+         * 直前結果、純ひらがな／カタカナフォールバックを重複排除して [maxDrafts] 件まで収める。
+         */
+        internal fun buildLoopDictRerankDrafts(
+            reading: String,
+            dictCandidates: List<String>,
+            stage1Top: String?,
+            prevDraft: String?,
+            maxDrafts: Int = LOOP_DICT_RERANK_CANDS,
+        ): List<String> {
+            if (maxDrafts <= 0) return emptyList()
+            val out = LinkedHashSet<String>(maxDrafts + 2)
+            fun tryAdd(s: String?) {
+                if (!s.isNullOrEmpty() && out.size < maxDrafts) out.add(s)
+            }
+            tryAdd(stage1Top)
+            // 辞書 N-best 上位（多様な同音異義語・複合語を確実に共有 KV 採点へ載せる）
+            val dictCap = minOf(dictCandidates.size, maxOf(4, maxDrafts - 1))
+            for (i in 0 until dictCap) {
+                tryAdd(dictCandidates[i])
+            }
+            tryAdd(prevDraft)
+            if (reading.isNotEmpty()) {
+                tryAdd(reading)
+                val kata = hiraganaToKatakana(reading)
+                if (kata != reading) tryAdd(kata)
+            }
+            return out.toList()
+        }
     }
 }

@@ -45,6 +45,7 @@ internal object NativeLoopConverter {
         handle: Long,
         left: String,
         reading: String,
+        hyp: String = "",
         entrySurfaces: Array<String>? = null,
         entryReadings: Array<String>? = null,
         entryClasses: Array<String>? = null,
@@ -59,14 +60,15 @@ internal object NativeLoopConverter {
     ): Array<String>?
 
     /**
-     * zenz の jpconv_refine にならった投機的下書き検証＋一括別候補抽出：
-     * 辞書候補または直前打鍵結果（[drafts]）を1回のバッチ順伝播で検証し、
-     * 迷った位置から [nAlternatives] 個の別候補を抽出・採点して対数確率順に返す。
+     * zenz の jpconv_refine にならった投機的下書き検証＋一括別候補抽出（v3 <hyp> 辞書協調対応）：
+     * 辞書 1-best（[hyp]）をプロンプトへ注入しつつ、辞書 N-best や直前打鍵結果（[drafts]）を
+     * 共有 KV 上で一括検証・採点し、ニューラル生成候補と対数確率順に統合して返す。
      */
     external fun refine(
         handle: Long,
         left: String,
         reading: String,
+        hyp: String = "",
         entrySurfaces: Array<String>? = null,
         entryReadings: Array<String>? = null,
         entryClasses: Array<String>? = null,
@@ -85,6 +87,7 @@ internal object NativeLoopConverter {
         handle: Long,
         left: String,
         reading: String,
+        hyp: String = "",
         candidates: Array<String>,
     ): FloatArray?
 }

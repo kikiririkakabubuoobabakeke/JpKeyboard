@@ -161,7 +161,59 @@ void test_quant_kernels() {
             }
         }
     }
-    std::printf("[PASS] test_quant_kernels (MATQUANT_BP4 2/3/4b, Q4, Q5, Q6, 1 vs 4 threads)\n");
+
+    // Verify QASYM_6 with group_size=32 (v3 6-bit ng_table row layout: 28B = 4B f16[scale,xmin] + 16B lo_hi + 8B hi2)
+    {
+        const size_t R32 = 16;
+        const size_t D32 = 32;  // 1 group of 32 (exact ng_table dim)
+        std::vector<uint8_t> qb(R32 * 28, 0);
+        std::vector<float> expected(R32 * D32, 0.0f);
+        for (size_t r = 0; r < R32; ++r) {
+            uint8_t *gp = qb.data() + r * 28;
+            const float sc_f = 0.0125f + 0.002f * static_cast<float>(r % 4);
+            const float xm_f = -0.35f + 0.03f * static_cast<float>(r % 5);
+            uint16_t sc = f32_to_f16(sc_f);
+            uint16_t xm = f32_to_f16(xm_f);
+            std::memcpy(gp, &sc, 2);
+            std::memcpy(gp + 2, &xm, 2);
+            const float sc_q = kkcloop::fp16_to_fp32(sc);
+            const float xm_q = kkcloop::fp16_to_fp32(xm);
+            uint8_t qvals[32];
+            for (int j = 0; j < 32; ++j) {
+                qvals[j] = static_cast<uint8_t>(rng() & 63u);
+                expected[r * D32 + static_cast<size_t>(j)] = xm_q + static_cast<float>(qvals[j]) * sc_q;
+            }
+            // Pack low 4 bits into gp[4..19]
+            for (int j = 0; j < 16; ++j) {
+                gp[4 + j] = static_cast<uint8_t>((qvals[j] & 0xFu) | ((qvals[j + 16] & 0xFu) << 4));
+            }
+            // Pack high 2 bits into gp[20..27] (4 values per byte: j, j+8, j+16, j+24)
+            for (int j = 0; j < 8; ++j) {
+                uint8_t b = static_cast<uint8_t>(
+                    ((qvals[j] >> 4) & 3u) |
+                    (((qvals[j + 8] >> 4) & 3u) << 2) |
+                    (((qvals[j + 16] >> 4) & 3u) << 4) |
+                    (((qvals[j + 24] >> 4) & 3u) << 6));
+                gp[20 + j] = b;
+            }
+        }
+        kkcloop::TensorView tv32;
+        tv32.data = qb.data();
+        tv32.data_bytes = qb.size();
+        tv32.dtype = kkcloop::KKCL_DTYPE_QASYM_6;
+        tv32.ndim = 2;
+        tv32.shape[0] = R32;
+        tv32.shape[1] = D32;
+        tv32.group_size = 32;
+        std::vector<float> got(D32);
+        for (size_t r = 0; r < R32; ++r) {
+            kkcloop::dequant_row(tv32, r, got.data());
+            for (size_t j = 0; j < D32; ++j) {
+                EXPECT_NEAR(got[j], expected[r * D32 + j], 1e-6f);
+            }
+        }
+    }
+    std::printf("[PASS] test_quant_kernels (MATQUANT_BP4 2/3/4b, Q4, Q5, Q6 g64/g32, 1 vs 4 threads)\n");
 }
 
 void test_model_integration(const char *model_path) {
@@ -221,7 +273,7 @@ void test_model_integration(const char *model_path) {
         ent.example = "Zorblax9を買った";
 
         kkc_loop_timing tm{};
-        int n = jpconv_loop_generate(eng, &cond, "ぞーぶらっくすないんをかった", &ent, 1, nullptr, 0,
+        int n = jpconv_loop_generate(eng, &cond, "ぞーぶらっくすないんをかった", nullptr, &ent, 1, nullptr, 0,
                                      0, 2, 32, buf1, sizeof(buf1), sc1, 4, &tm);
         EXPECT_TRUE(n >= 1);
         std::printf("  adapter entry test: %s (score=%.2f, %.1fms)\n", buf1, sc1[0], tm.total_ms);
@@ -230,14 +282,24 @@ void test_model_integration(const char *model_path) {
         jpconv_conditions c2{};
         c2.left_context = "歯が痛いので、";
         float scores[2] = {}, scores_repeat[2] = {};
-        int src = jpconv_loop_score(eng, &c2, "きょうはいしゃにいく", nullptr, 0, cands, 2, scores);
-        int src2 = jpconv_loop_score(eng, &c2, "きょうはいしゃにいく", nullptr, 0, cands, 2, scores_repeat);
+        int src = jpconv_loop_score(eng, &c2, "きょうはいしゃにいく", nullptr, nullptr, 0, cands, 2, scores);
+        int src2 = jpconv_loop_score(eng, &c2, "きょうはいしゃにいく", nullptr, nullptr, 0, cands, 2, scores_repeat);
         EXPECT_TRUE(src == KKC_LOOP_OK && src2 == KKC_LOOP_OK);
         EXPECT_TRUE(std::isfinite(scores[0]) && scores[0] < 0.0f);
         EXPECT_TRUE(std::isfinite(scores[1]) && scores[1] < 0.0f);
         EXPECT_NEAR(scores[0], scores_repeat[0], 1e-4f);
         EXPECT_NEAR(scores[1], scores_repeat[1], 1e-4f);
         std::printf("  adapter score test: 歯医者=%.2f vs 医者=%.2f\n", scores[0], scores[1]);
+
+        // Verify v3 adapter refine with <hyp> + diverse dictionary N-best drafts
+        const char *dict_nbest[] = {"背景", "拝啓", "配景", "はいけい", "ハイケイ"};
+        jpconv_conditions c_empty{};
+        kkc_loop_refine_timing rtm{};
+        int nref = jpconv_loop_refine(eng, &c_empty, "はいけい", "背景", nullptr, 0, nullptr, 0,
+                                      dict_nbest, 5, 0, 4, 32, buf1, sizeof(buf1), sc1, 8, &rtm);
+        EXPECT_TRUE(nref >= 2);
+        std::printf("  adapter hyp+refine test: top1=%s (%.2f, cands=%d, %.1fms)\n",
+                    buf1, sc1[0], nref, rtm.total_ms);
 
         jpconv_loop_free(eng);
     }
@@ -311,6 +373,114 @@ void test_model_integration(const char *model_path) {
         }
         std::printf("  refine test: top1=%s (%.3f, ref=%.3f, cands=%d, accepted=%d/%d, total=%.1fms)\n",
                     ptrs[0], sc2[0], ref_sc[0], nr1, rt.draft_tokens_accepted, rt.total_output_tokens, rt.total_ms);
+
+        // 5. Verify v3 features: unprompted punctuation suppression, <hyp> prompt & KV reuse,
+        //    shared-KV dict N-best reranking, and reading-filtered <ent>
+        {
+            auto has_forbidden_punct = [](const std::string &s) {
+                return s.find("。") != std::string::npos || s.find("、") != std::string::npos ||
+                       s.find("！") != std::string::npos || s.find("？") != std::string::npos ||
+                       s.find('!') != std::string::npos || s.find('?') != std::string::npos;
+            };
+            // 5a. Punctuation suppression: reading without punct must forbid punct in convert + refine (incl. punct drafts!)
+            kkc_loop_request preq{};
+            preq.reading = "はいけい";
+            preq.hyp = "背景";
+            preq.step_bits[0] = 4; preq.step_bits[1] = 4; preq.step_bits[2] = 4;
+            preq.n_step_bits = 3;
+            preq.reuse_prefix_kv = 1;
+            preq.allow_unprompted_punct = 0;
+
+            kkc_loop_decode_params bdp{4, 32, 4};
+            char pbuf1[4096], pbuf2[4096];
+            float psc1[8], psc2[12];
+            int npb = kkc_loop_convert(sg, &preq, &bdp, pbuf1, sizeof(pbuf1), psc1, 4, nullptr);
+            EXPECT_TRUE(npb >= 1);
+            for (int i = 0, off = 0; i < npb; ++i) {
+                std::string cand(pbuf1 + off);
+                EXPECT_TRUE(!has_forbidden_punct(cand));
+                off += static_cast<int>(cand.size()) + 1;
+            }
+
+            // Refine with drafts containing spurious punctuation ("背景。", "はいけい、") + clean dict N-best
+            const char *mixed_drafts[] = {"背景。", "背景", "拝啓", "はいけい、", "はいけい", "ハイケイ"};
+            kkc_loop_refine_params rpv3 = kkc_loop_refine_default_params();
+            rpv3.n_alternatives = 4;
+            int npr = kkc_loop_refine(sv, sd, &preq, mixed_drafts, 6, &rpv3, pbuf2, sizeof(pbuf2), psc2, 12, &rt);
+            EXPECT_TRUE(npr >= 3);
+            bool saw_haikei1 = false, saw_haikei2 = false;
+            std::vector<const char *> v3_ptrs;
+            for (int i = 0, off = 0; i < npr; ++i) {
+                std::string cand(pbuf2 + off);
+                EXPECT_TRUE(!has_forbidden_punct(cand));
+                if (cand == "背景") saw_haikei1 = true;
+                if (cand == "拝啓") saw_haikei2 = true;
+                v3_ptrs.push_back(pbuf2 + off);
+                off += static_cast<int>(cand.size()) + 1;
+            }
+            EXPECT_TRUE(saw_haikei1 && saw_haikei2);
+            const std::string v3_top1(v3_ptrs[0]);
+            // Scores from refine must match kkc_loop_score with same <hyp> prompt!
+            std::vector<float> v3_ref(static_cast<size_t>(npr));
+            EXPECT_TRUE(kkc_loop_score(sg, &preq, v3_ptrs.data(), npr, v3_ref.data()) == KKC_LOOP_OK);
+            for (int i = 0; i < npr; ++i) {
+                EXPECT_NEAR(psc2[i], v3_ref[static_cast<size_t>(i)], 1e-3f);
+            }
+
+            // 5b. Punctuation explicitly present in reading IS allowed!
+            kkc_loop_request preq_dot = preq;
+            preq_dot.reading = "はいけい。";
+            preq_dot.hyp = "背景。";
+            const char *dot_drafts[] = {"背景。", "拝啓。"};
+            int npd = kkc_loop_refine(sv, sd, &preq_dot, dot_drafts, 2, &rpv3, pbuf2, sizeof(pbuf2), psc2, 8, &rt);
+            EXPECT_TRUE(npd >= 1);
+            bool saw_dot = false;
+            for (int i = 0, off = 0; i < npd; ++i) {
+                std::string cand(pbuf2 + off);
+                if (cand.find("。") != std::string::npos) saw_dot = true;
+                off += static_cast<int>(cand.size()) + 1;
+            }
+            EXPECT_TRUE(saw_dot);
+            std::printf("  v3 punct-mask + hyp + shared-KV rerank test: clean_cands=%d (top1=%s), dot_allowed=%d\n",
+                        npr, v3_top1.c_str(), saw_dot ? 1 : 0);
+
+            // 5c. Reading-filtered <ent>: 6 entries, only 1 matches substring, 1 matches composing prefix
+            kkc_loop_entry ents[6]{};
+            ents[0] = {"Zorblax9", "ぞーぶらっくすないん", "製品", 0, nullptr, 0, nullptr};
+            ents[1] = {"佐々木太郎", "ささきたろう", "人名", 1, nullptr, 0, nullptr};
+            ents[2] = {"京都大学", "きょうとだいがく", "組織", 2, nullptr, 0, nullptr};
+            ents[3] = {"山田花子", "やまだはなこ", "人名", 3, nullptr, 0, nullptr};
+            ents[4] = {"大阪駅", "おおさかえき", "地名", 4, nullptr, 0, nullptr};
+            ents[5] = {"新幹線", "しんかんせん", "名詞", 5, nullptr, 0, nullptr};
+
+            kkc_loop_request ereq{};
+            ereq.reading = "ぞーぶらっくすないんをきょうと";
+            ereq.entries = ents;
+            ereq.n_entries = 6;
+            ereq.step_bits[0] = 4; ereq.step_bits[1] = 4; ereq.step_bits[2] = 4;
+            ereq.n_step_bits = 3;
+            ereq.reuse_prefix_kv = 0;
+
+            kkc_loop_decode_params gdp{1, 32, 1};
+            kkc_loop_timing t_unfilt{}, t_filt_final{}, t_filt_prefix{};
+
+            ereq.filter_entries_by_reading = 0;
+            ereq.is_prefix = 0;
+            EXPECT_TRUE(kkc_loop_convert(sg, &ereq, &gdp, pbuf1, sizeof(pbuf1), psc1, 1, &t_unfilt) == 1);
+
+            ereq.filter_entries_by_reading = 1;
+            ereq.is_prefix = 0;  // Only ents[0] ("ぞーぶらっくすないん") matches substring!
+            EXPECT_TRUE(kkc_loop_convert(sg, &ereq, &gdp, pbuf2, sizeof(pbuf2), psc2, 1, &t_filt_final) == 1);
+
+            ereq.filter_entries_by_reading = 1;
+            ereq.is_prefix = 1;  // Both ents[0] (substring) AND ents[2] ("きょうと" prefix of "きょうとだいがく") match!
+            EXPECT_TRUE(kkc_loop_convert(sg, &ereq, &gdp, pbuf1, sizeof(pbuf1), psc1, 1, &t_filt_prefix) == 1);
+
+            EXPECT_TRUE(t_filt_final.prompt_tokens < t_filt_prefix.prompt_tokens);
+            EXPECT_TRUE(t_filt_prefix.prompt_tokens < t_unfilt.prompt_tokens);
+            std::printf("  v3 reading-filter <ent> test: prompt_tokens unfilt=%d > prefix=%d > final=%d (out=%s)\n",
+                        t_unfilt.prompt_tokens, t_filt_prefix.prompt_tokens, t_filt_final.prompt_tokens, pbuf2);
+        }
 
         kkc_loop_session_free(sv);
         kkc_loop_session_free(sd);

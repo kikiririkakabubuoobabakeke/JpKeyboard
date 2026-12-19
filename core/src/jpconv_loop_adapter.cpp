@@ -100,6 +100,7 @@ static void fill_request_bits(const jpconv_loop_engine *engine, int is_prefix, k
 int jpconv_loop_generate(jpconv_loop_engine *engine,
                          const jpconv_conditions *cond,
                          const char *reading,
+                         const char *hyp,
                          const kkc_loop_entry *entries, int n_entries,
                          const kkc_loop_soft_char *soft_chars, int n_soft_chars,
                          int is_prefix,
@@ -114,6 +115,7 @@ int jpconv_loop_generate(jpconv_loop_engine *engine,
     kkc_loop_request req{};
     req.left_context = (cond && cond->left_context) ? cond->left_context : "";
     req.reading = reading;
+    req.hyp = (hyp && *hyp) ? hyp : nullptr;
     req.entries = entries;
     req.n_entries = n_entries;
     req.soft_chars = soft_chars;
@@ -121,6 +123,8 @@ int jpconv_loop_generate(jpconv_loop_engine *engine,
     req.is_prefix = is_prefix ? 1 : 0;
     req.reuse_prefix_kv = 1;
     req.reuse_kv_across_bits = 0;
+    req.allow_unprompted_punct = 0;
+    req.filter_entries_by_reading = 1;
     fill_request_bits(engine, is_prefix, req);
 
     kkc_loop_decode_params dp = kkc_loop_decode_default_params();
@@ -135,6 +139,7 @@ int jpconv_loop_generate(jpconv_loop_engine *engine,
 int jpconv_loop_refine(jpconv_loop_engine *engine,
                        const jpconv_conditions *cond,
                        const char *reading,
+                       const char *hyp,
                        const kkc_loop_entry *entries, int n_entries,
                        const kkc_loop_soft_char *soft_chars, int n_soft_chars,
                        const char *const *drafts, int n_drafts,
@@ -150,6 +155,7 @@ int jpconv_loop_refine(jpconv_loop_engine *engine,
     kkc_loop_request req{};
     req.left_context = (cond && cond->left_context) ? cond->left_context : "";
     req.reading = reading;
+    req.hyp = (hyp && *hyp) ? hyp : nullptr;
     req.entries = entries;
     req.n_entries = n_entries;
     req.soft_chars = soft_chars;
@@ -157,6 +163,8 @@ int jpconv_loop_refine(jpconv_loop_engine *engine,
     req.is_prefix = is_prefix ? 1 : 0;
     req.reuse_prefix_kv = 1;
     req.reuse_kv_across_bits = 0;
+    req.allow_unprompted_punct = 0;
+    req.filter_entries_by_reading = 1;
     fill_request_bits(engine, is_prefix, req);
 
     kkc_loop_refine_params rp = kkc_loop_refine_default_params();
@@ -174,6 +182,7 @@ int jpconv_loop_refine(jpconv_loop_engine *engine,
 int jpconv_loop_score(jpconv_loop_engine *engine,
                       const jpconv_conditions *cond,
                       const char *reading,
+                      const char *hyp,
                       const kkc_loop_entry *entries, int n_entries,
                       const char *const *candidates, int n_candidates,
                       float *scores) {
@@ -183,10 +192,12 @@ int jpconv_loop_score(jpconv_loop_engine *engine,
     kkc_loop_request req{};
     req.left_context = (cond && cond->left_context) ? cond->left_context : "";
     req.reading = reading;
+    req.hyp = (hyp && *hyp) ? hyp : nullptr;
     req.entries = entries;
     req.n_entries = n_entries;
     req.is_prefix = 0;
     req.reuse_prefix_kv = 1;
+    req.filter_entries_by_reading = 1;
     fill_request_bits(engine, 0, req);
     return kkc_loop_score(engine->session, &req, candidates, n_candidates, scores);
 }

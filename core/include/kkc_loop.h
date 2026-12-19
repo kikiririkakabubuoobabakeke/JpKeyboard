@@ -81,6 +81,8 @@ typedef struct {
     int n_step_bits;                    /* 0 = use model default [4,4,...] */
     int reuse_prefix_kv;                /* 1 = reuse cached prompt KV prefix when compatible */
     int reuse_kv_across_bits;           /* 0 = require matching step_bits to reuse KV; 1 = reuse even across bits */
+    int allow_unprompted_punct;         /* 0 = suppress 、。！？!? absent from reading (default); 1 = allow */
+    int filter_entries_by_reading;      /* 0 = pass all entries verbatim (default); 1 = filter to reading match */
 } kkc_loop_request;
 
 typedef struct {

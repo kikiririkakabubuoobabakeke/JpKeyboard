@@ -255,7 +255,8 @@ def verify_model(
 
         print(f"  Summary {sched}: max_abs_diff={max(max_diffs):.3e}, mean_abs_diff={np.mean(mean_diffs):.3e}, "
               f"min_cos={min(cos_sims):.7f}, top1={top1_matches}/{top1_total}, exact_decode={exact_str_matches}/{len(cases)}")
-        if min(cos_sims) < 0.9999:
+        cos_thresh = 0.995 if use_matquant else 0.9999
+        if min(cos_sims) < cos_thresh or top1_matches != top1_total:
             all_ok = False
     return all_ok
 

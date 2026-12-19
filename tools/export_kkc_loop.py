@@ -128,23 +128,25 @@ def pack_qasym_5(w: np.ndarray, group_size: int = 64) -> tuple[bytes, int]:
 
 
 def pack_qasym_6(w: np.ndarray, group_size: int = 64) -> tuple[bytes, int]:
-    assert group_size == 64
+    assert group_size in (32, 64), f"Unsupported QASYM_6 group_size: {group_size}"
     q, sc, xm, g = quantize_asym_groups(w, 6, group_size)
-    assert g == 64
+    assert g == group_size
     R, NG, _ = q.shape
     n = R * NG
-    qf = q.reshape(n, 64)
-    lo_hi = (qf[:, :32] & 0x0F) | ((qf[:, 32:] & 0x0F) << 4)  # [n, 32]
-    h = (qf >> 4) & 0x03                                       # [n, 64]
+    qf = q.reshape(n, g)
+    half = g // 2
+    qtr = g // 4
+    lo_hi = (qf[:, :half] & 0x0F) | ((qf[:, half:] & 0x0F) << 4)  # [n, g/2]
+    h = (qf >> 4) & 0x03                                           # [n, g]
     hi2 = (
-        (h[:, 0:16])
-        | (h[:, 16:32] << 2)
-        | (h[:, 32:48] << 4)
-        | (h[:, 48:64] << 6)
-    ).astype(np.uint8)                                         # [n, 16]
+        (h[:, 0:qtr])
+        | (h[:, qtr : 2 * qtr] << 2)
+        | (h[:, 2 * qtr : 3 * qtr] << 4)
+        | (h[:, 3 * qtr : g] << 6)
+    ).astype(np.uint8)                                             # [n, g/4]
     sc_b = sc.reshape(n, 1).view(np.uint8)
     xm_b = xm.reshape(n, 1).view(np.uint8)
-    packed = np.concatenate([sc_b, xm_b, lo_hi, hi2], axis=1)
+    packed = np.concatenate([sc_b, xm_b, lo_hi, hi2], axis=1)      # G=64: 52B, G=32: 28B
     return packed.tobytes(), g
 
 
@@ -211,6 +213,7 @@ def export_model(
     qat_meta_json: Path | None = None,
     group_size: int = 64,
     ng_group_size: int = 32,
+    ng_bits: int = 0,
 ):
     cfg = json.loads(config_json.read_text(encoding="utf-8"))
     tok = json.loads(tokenizer_json.read_text(encoding="utf-8"))
@@ -225,11 +228,20 @@ def export_model(
         else:
             mode = "fp16"
 
+    if ng_bits <= 0:
+        # Match qat.py MATQUANT_NONLOOP_BITS["ng_table"] = 6 unless qat_meta overrides
+        if qat_meta and isinstance(qat_meta.get("ng_quant_bits"), int):
+            ng_bits = int(qat_meta["ng_quant_bits"])
+        else:
+            ng_bits = 6
+
     sd = torch.load(model_pt, map_location="cpu", weights_only=False)
     if isinstance(sd, dict) and "model" in sd:
         sd = sd["model"]
 
     # Normalize derived config fields so C++ never has to guess
+    if "embed.weight" in sd:
+        cfg["vocab_size"] = int(sd["embed.weight"].shape[0])
     d_model = int(cfg["d_model"])
     ffn_hidden = int(cfg.get("ffn_hidden", 0))
     if ffn_hidden == 0:
@@ -312,6 +324,7 @@ def export_model(
         "quant_mode": mode,
         "group_size": group_size,
         "ng_group_size": ng_group_size,
+        "ng_bits": ng_bits,
         "config": cfg,
         "tokenizer": {
             "tokens": tokens,
@@ -367,13 +380,18 @@ def export_model(
                 blob, g = pack_qasym_4(w_np, group_size=group_size)
                 dt = DTYPE_QASYM_4
             elif role == "ng_table":
-                blob, g = pack_qasym_8(w_np, group_size=ng_group_size)
-                dt = DTYPE_QASYM_8
+                if ng_bits == 6 and ng_group_size in (32, 64):
+                    blob, g = pack_qasym_6(w_np, group_size=ng_group_size)
+                    dt = DTYPE_QASYM_6
+                else:
+                    blob, g = pack_qasym_8(w_np, group_size=ng_group_size)
+                    dt = DTYPE_QASYM_8
             else:
                 arr = np.ascontiguousarray(w_np, dtype=np.float32)
                 blob, g, dt = arr.tobytes(), 0, DTYPE_F32
             tensor_blobs.append((name, dt, shape, g, blob))
-            key = f"{role}_{DTYPE_NAMES[dt]}"
+            dt_tag = f"q6_g{g}" if dt == DTYPE_QASYM_6 else DTYPE_NAMES[dt]
+            key = f"{role}_{dt_tag}"
             stats_bytes[key] = stats_bytes.get(key, 0) + len(blob)
         else:
             raise ValueError(f"Unsupported mode: {mode}")
@@ -462,6 +480,8 @@ def main():
     ap.add_argument("--mode", choices=["auto", "fp32", "fp16", "matquant"], default="auto")
     ap.add_argument("--group-size", type=int, default=64)
     ap.add_argument("--ng-group-size", type=int, default=32)
+    ap.add_argument("--ng-bits", type=int, choices=[0, 6, 8], default=0,
+                    help="ng_table quantization bits in matquant mode (0=auto: 6-bit per MATQUANT_NONLOOP_BITS)")
     args = ap.parse_args()
 
     model_pt = args.model_pt or (args.ckpt_dir / "model.pt" if args.ckpt_dir else None)
@@ -479,6 +499,7 @@ def main():
         qat_meta_json=qat_meta,
         group_size=args.group_size,
         ng_group_size=args.ng_group_size,
+        ng_bits=args.ng_bits,
     )
 
 

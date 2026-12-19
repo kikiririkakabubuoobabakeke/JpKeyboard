@@ -884,8 +884,75 @@ void dequant_row(const TensorView &w, size_t row, float *out, int active_bits) {
             return;
         }
         case KKCL_DTYPE_QASYM_6: {
-            const size_t G = 64;
+            const size_t G = (w.group_size == 32u) ? 32u : 64u;
             const size_t NG = (D + G - 1) / G;
+            if (G == 32u) {
+                // Packed 6-bit G=32 layout (28B/group = 4B meta + 16B lo_hi + 8B hi2) used by v3 ng_table
+                const size_t gbytes = 28;
+                const uint8_t *rp = w.data + row * NG * gbytes;
+                for (size_t g = 0; g < NG; ++g) {
+                    const uint8_t *gp = rp + g * gbytes;
+                    const float sc = fp16_to_fp32(load_u16(gp));
+                    const float xm = fp16_to_fp32(load_u16(gp + 2));
+                    const uint8_t *lh = gp + 4;
+                    const uint8_t *h2 = gp + 20;
+                    const size_t base = g * 32;
+                    const size_t lim = std::min<size_t>(32, D - base);
+#if defined(__AVX512F__)
+                    if (lim == 32) {
+                        const __m128i mask0f = _mm_set1_epi8(0x0F);
+                        const __m128i mask30 = _mm_set1_epi8(0x30);
+                        __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i *>(lh));
+                        __m128i hv8 = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(h2));
+                        __m128i h_lo = _mm_unpacklo_epi64(
+                            _mm_and_si128(_mm_slli_epi16(hv8, 4), mask30),
+                            _mm_and_si128(_mm_slli_epi16(hv8, 2), mask30));
+                        __m128i h_hi = _mm_unpacklo_epi64(
+                            _mm_and_si128(hv8, mask30),
+                            _mm_and_si128(_mm_srli_epi16(hv8, 2), mask30));
+                        __m128i q0 = _mm_or_si128(_mm_and_si128(b, mask0f), h_lo);
+                        __m128i q1 = _mm_or_si128(_mm_and_si128(_mm_srli_epi16(b, 4), mask0f), h_hi);
+                        __m512 vsc = _mm512_set1_ps(sc);
+                        __m512 vxm = _mm512_set1_ps(xm);
+                        _mm512_storeu_ps(out + base, _mm512_fmadd_ps(_mm512_cvtepi32_ps(_mm512_cvtepu8_epi32(q0)), vsc, vxm));
+                        _mm512_storeu_ps(out + base + 16, _mm512_fmadd_ps(_mm512_cvtepi32_ps(_mm512_cvtepu8_epi32(q1)), vsc, vxm));
+                        continue;
+                    }
+#elif defined(KKC_USE_NEON)
+                    if (lim == 32) {
+                        const uint8x16_t mask0f = vdupq_n_u8(0x0F);
+                        const uint8x8_t mask30_8 = vdup_n_u8(0x30);
+                        uint8x16_t b = vld1q_u8(lh);
+                        uint8x8_t hv8 = vld1_u8(h2);
+                        uint8x16_t h_lo = vcombine_u8(vand_u8(vshl_n_u8(hv8, 4), mask30_8),
+                                                      vand_u8(vshl_n_u8(hv8, 2), mask30_8));
+                        uint8x16_t h_hi = vcombine_u8(vand_u8(hv8, mask30_8),
+                                                      vand_u8(vshr_n_u8(hv8, 2), mask30_8));
+                        uint8x16_t q[2] = {
+                            vorrq_u8(vandq_u8(b, mask0f), h_lo),
+                            vorrq_u8(vshrq_n_u8(b, 4), h_hi),
+                        };
+                        float32x4_t vxm = vdupq_n_f32(xm);
+                        for (int blk = 0; blk < 2; ++blk) {
+                            uint16x8_t lo = vmovl_u8(vget_low_u8(q[blk]));
+                            uint16x8_t hi = vmovl_u8(vget_high_u8(q[blk]));
+                            vst1q_f32(out + base + blk * 16 + 0, vfmaq_n_f32(vxm, vcvtq_f32_u32(vmovl_u16(vget_low_u16(lo))), sc));
+                            vst1q_f32(out + base + blk * 16 + 4, vfmaq_n_f32(vxm, vcvtq_f32_u32(vmovl_u16(vget_high_u16(lo))), sc));
+                            vst1q_f32(out + base + blk * 16 + 8, vfmaq_n_f32(vxm, vcvtq_f32_u32(vmovl_u16(vget_low_u16(hi))), sc));
+                            vst1q_f32(out + base + blk * 16 + 12, vfmaq_n_f32(vxm, vcvtq_f32_u32(vmovl_u16(vget_high_u16(hi))), sc));
+                        }
+                        continue;
+                    }
+#endif
+                    for (size_t j = 0; j < lim; ++j) {
+                        uint32_t lo = (j < 16) ? (lh[j] & 0x0Fu) : (lh[j - 16] >> 4);
+                        uint32_t hi = (h2[j & 7] >> ((j >> 3) * 2)) & 0x03u;
+                        uint32_t q = lo | (hi << 4);
+                        out[base + j] = static_cast<float>(q) * sc + xm;
+                    }
+                }
+                return;
+            }
             const size_t gbytes = 52;
             const uint8_t *rp = w.data + row * NG * gbytes;
             for (size_t g = 0; g < NG; ++g) {
