@@ -76,8 +76,12 @@ private:
 // Initialize FP16 lookup table (idempotent, thread-safe)
 void init_kernels();
 
-// Fast FP16 -> FP32 scalar conversion
+// Fast FP16 <-> FP32 scalar & vector conversions
 float fp16_to_fp32(uint16_t h);
+uint16_t fp32_to_fp16(float f);
+void fp32_to_fp16_vec(const float *src, uint16_t *dst, int n);
+float dot_f32_f16(const float *a_f32, const uint16_t *b_f16, int n);
+void axpy_f32_f16(float *dst_f32, const uint16_t *src_f16, float scale, int n);
 
 // Dequantize a single row [cols] of a 2D TensorView (F32, F16, QASYM_4/5/6/8, MATQUANT_BP4) into out[cols]
 void dequant_row(const TensorView &w, size_t row, float *out, int active_bits = 4);

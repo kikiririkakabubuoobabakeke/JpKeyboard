@@ -23,6 +23,7 @@ typedef struct {
     int n_threads;
     int max_ctx;
     int use_mmap;
+    int fp16_kv;        /* 1 = store KV cache in FP16 (halves RAM, default on Android), 0 = FP32 */
     int prefix_bits[8];
     int n_prefix_bits;
     int final_bits[8];
@@ -32,6 +33,7 @@ typedef struct {
 jpconv_loop_params jpconv_loop_default_params(void);
 
 jpconv_loop_engine *jpconv_loop_load(const char *kkcl_path, const jpconv_loop_params *params);
+jpconv_loop_engine *jpconv_loop_load_fd(int fd, int64_t offset, int64_t length, const jpconv_loop_params *params);
 void jpconv_loop_free(jpconv_loop_engine *engine);
 void jpconv_loop_cancel(jpconv_loop_engine *engine);
 void jpconv_loop_reset_context(jpconv_loop_engine *engine);

@@ -19,8 +19,10 @@ target_include_directories(kkc_loop_core PUBLIC include PRIVATE src)
 target_link_libraries(kkc_loop_core PUBLIC Threads::Threads)
 if(MSVC)
     target_compile_options(kkc_loop_core PRIVATE /utf-8 /O2)
-elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-    target_compile_options(kkc_loop_core PRIVATE -O3)
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64" OR ANDROID_ABI STREQUAL "arm64-v8a")
+    target_compile_options(kkc_loop_core PRIVATE -O3 -fno-math-errno -march=armv8.2-a+dotprod+fp16+i8mm)
+else()
+    target_compile_options(kkc_loop_core PRIVATE -O3 -fno-math-errno)
 endif()
 
 # llama.cpp は静的リンク。例やサーバーは作らない

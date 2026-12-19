@@ -331,6 +331,8 @@ struct AttnResWeights {
 
 struct kkc_loop_model {
     // Backing memory (mmap or heap buffer)
+    void *mmap_raw = nullptr;
+    size_t mmap_raw_size = 0;
     uint8_t *mapped_base = nullptr;
     size_t mapped_size = 0;
     bool is_mmap = false;
@@ -374,8 +376,8 @@ struct kkc_loop_model {
 
     ~kkc_loop_model() {
 #if !defined(_WIN32)
-        if (is_mmap && mapped_base) {
-            munmap(mapped_base, mapped_size);
+        if (is_mmap && mmap_raw) {
+            munmap(mmap_raw, mmap_raw_size);
         }
         if (mmap_fd >= 0) {
             close(mmap_fd);
@@ -388,10 +390,13 @@ struct kkc_loop_session {
     kkc_loop_model *model = nullptr;
     int max_ctx = 512;
     int len = 0;
+    bool fp16_kv = false;
 
-    // KV caches: [n_kv_slots][max_ctx * n_kv_heads * head_dim]
+    // KV caches: either FP32 (k_cache/v_cache) or FP16 (k_cache_f16/v_cache_f16)
     std::vector<std::vector<float>> k_cache;
     std::vector<std::vector<float>> v_cache;
+    std::vector<std::vector<uint16_t>> k_cache_f16;
+    std::vector<std::vector<uint16_t>> v_cache_f16;
 
     // Per-scheduled-layer causal conv histories: [n_sched][max_ctx * d_model] (empty if unused)
     std::vector<std::vector<float>> hist_canon_a;
@@ -1147,8 +1152,10 @@ int run_forward_step_locked(kkc_loop_session *s,
             linear_forward(*m->pool, bw.qkv_w, attn_in, M, s->buf_qkv.data(), active_bits);
 
             const int slot = c.slot_of_sched[si];
-            float *ck = s->k_cache[static_cast<size_t>(slot)].data();
-            float *cv = s->v_cache[static_cast<size_t>(slot)].data();
+            float *ck = s->fp16_kv ? nullptr : s->k_cache[static_cast<size_t>(slot)].data();
+            float *cv = s->fp16_kv ? nullptr : s->v_cache[static_cast<size_t>(slot)].data();
+            uint16_t *ck16 = s->fp16_kv ? s->k_cache_f16[static_cast<size_t>(slot)].data() : nullptr;
+            uint16_t *cv16 = s->fp16_kv ? s->v_cache_f16[static_cast<size_t>(slot)].data() : nullptr;
             const size_t kv_stride = static_cast<size_t>(Hk) * hd;
 
             // Optional QK-norm, RoPE, and KV cache write
@@ -1165,14 +1172,17 @@ int run_forward_step_locked(kkc_loop_session *s,
                     if (c.rot_dim > 0) apply_rope_vec(qh, cp, sp, c.rot_dim);
                 }
                 const size_t wpos = static_cast<size_t>(std::min(cur_len + t, s->max_ctx - 1));
-                float *ck_t = ck + wpos * kv_stride;
-                float *cv_t = cv + wpos * kv_stride;
                 for (int kh = 0; kh < Hk; ++kh) {
                     float *k_vec = k_base + kh * hd;
                     if (bw.k_norm_w) rms_norm_vec(k_vec, bw.k_norm_w, nullptr, c.norm_eps, hd, k_vec);
                     if (c.rot_dim > 0) apply_rope_vec(k_vec, cp, sp, c.rot_dim);
-                    std::memcpy(ck_t + kh * hd, k_vec, static_cast<size_t>(hd) * sizeof(float));
-                    std::memcpy(cv_t + kh * hd, v_base + kh * hd, static_cast<size_t>(hd) * sizeof(float));
+                    if (s->fp16_kv) {
+                        fp32_to_fp16_vec(k_vec, ck16 + wpos * kv_stride + kh * hd, hd);
+                        fp32_to_fp16_vec(v_base + kh * hd, cv16 + wpos * kv_stride + kh * hd, hd);
+                    } else {
+                        std::memcpy(ck + wpos * kv_stride + kh * hd, k_vec, static_cast<size_t>(hd) * sizeof(float));
+                        std::memcpy(cv + wpos * kv_stride + kh * hd, v_base + kh * hd, static_cast<size_t>(hd) * sizeof(float));
+                    }
                 }
             }
 
@@ -1200,8 +1210,9 @@ int run_forward_step_locked(kkc_loop_session *s,
                             continue;
                         }
                     }
-                    const float *k_kv = ck + static_cast<size_t>(kv) * kv_stride + kh * hd;
-                    float sc = dot_f32(qh, k_kv, hd) * inv_sqrt_hd;
+                    float sc = s->fp16_kv
+                        ? dot_f32_f16(qh, ck16 + static_cast<size_t>(kv) * kv_stride + kh * hd, hd) * inv_sqrt_hd
+                        : dot_f32(qh, ck + static_cast<size_t>(kv) * kv_stride + kh * hd, hd) * inv_sqrt_hd;
                     sc_local[static_cast<size_t>(kv)] = sc;
                     if (sc > mx) mx = sc;
                 }
@@ -1220,8 +1231,11 @@ int run_forward_step_locked(kkc_loop_session *s,
                 for (int kv = t_start; kv <= p; ++kv) {
                     float w = sc_local[static_cast<size_t>(kv)] * inv;
                     if (w != 0.0f) {
-                        const float *v_kv = cv + static_cast<size_t>(kv) * kv_stride + kh * hd;
-                        axpy_f32(oh, v_kv, w, hd);
+                        if (s->fp16_kv) {
+                            axpy_f32_f16(oh, cv16 + static_cast<size_t>(kv) * kv_stride + kh * hd, w, hd);
+                        } else {
+                            axpy_f32(oh, cv + static_cast<size_t>(kv) * kv_stride + kh * hd, w, hd);
+                        }
                     }
                 }
             };
@@ -1466,6 +1480,8 @@ struct BeamSnapshot {
     int len = 0;
     std::vector<std::vector<float>> k_suf;
     std::vector<std::vector<float>> v_suf;
+    std::vector<std::vector<uint16_t>> k16_suf;
+    std::vector<std::vector<uint16_t>> v16_suf;
     std::vector<std::vector<float>> ca_suf;
     std::vector<std::vector<float>> cc_suf;
     std::vector<std::vector<float>> eg_suf;
@@ -1480,13 +1496,24 @@ void save_suffix(const kkc_loop_session *s, int prompt_len, BeamSnapshot &snap) 
     const size_t kv_step = static_cast<size_t>(c.n_kv_heads) * c.head_dim;
     const size_t d = static_cast<size_t>(c.d_model);
 
-    snap.k_suf.resize(s->k_cache.size());
-    snap.v_suf.resize(s->v_cache.size());
-    for (size_t sl = 0; sl < s->k_cache.size(); ++sl) {
-        snap.k_suf[sl].assign(s->k_cache[sl].begin() + static_cast<ptrdiff_t>(prompt_len * kv_step),
-                              s->k_cache[sl].begin() + static_cast<ptrdiff_t>(s->len * kv_step));
-        snap.v_suf[sl].assign(s->v_cache[sl].begin() + static_cast<ptrdiff_t>(prompt_len * kv_step),
-                              s->v_cache[sl].begin() + static_cast<ptrdiff_t>(s->len * kv_step));
+    if (s->fp16_kv) {
+        snap.k16_suf.resize(s->k_cache_f16.size());
+        snap.v16_suf.resize(s->v_cache_f16.size());
+        for (size_t sl = 0; sl < s->k_cache_f16.size(); ++sl) {
+            snap.k16_suf[sl].assign(s->k_cache_f16[sl].begin() + static_cast<ptrdiff_t>(prompt_len * kv_step),
+                                    s->k_cache_f16[sl].begin() + static_cast<ptrdiff_t>(s->len * kv_step));
+            snap.v16_suf[sl].assign(s->v_cache_f16[sl].begin() + static_cast<ptrdiff_t>(prompt_len * kv_step),
+                                    s->v_cache_f16[sl].begin() + static_cast<ptrdiff_t>(s->len * kv_step));
+        }
+    } else {
+        snap.k_suf.resize(s->k_cache.size());
+        snap.v_suf.resize(s->v_cache.size());
+        for (size_t sl = 0; sl < s->k_cache.size(); ++sl) {
+            snap.k_suf[sl].assign(s->k_cache[sl].begin() + static_cast<ptrdiff_t>(prompt_len * kv_step),
+                                  s->k_cache[sl].begin() + static_cast<ptrdiff_t>(s->len * kv_step));
+            snap.v_suf[sl].assign(s->v_cache[sl].begin() + static_cast<ptrdiff_t>(prompt_len * kv_step),
+                                  s->v_cache[sl].begin() + static_cast<ptrdiff_t>(s->len * kv_step));
+        }
     }
     auto copy_hist = [&](const std::vector<std::vector<float>> &src, std::vector<std::vector<float>> &dst) {
         dst.resize(src.size());
@@ -1509,10 +1536,19 @@ void restore_suffix(kkc_loop_session *s, int prompt_len, const BeamSnapshot &sna
     const size_t kv_step = static_cast<size_t>(c.n_kv_heads) * c.head_dim;
     const size_t d = static_cast<size_t>(c.d_model);
     s->len = snap.len;
-    for (size_t sl = 0; sl < snap.k_suf.size(); ++sl) {
-        if (!snap.k_suf[sl].empty()) {
-            std::memcpy(s->k_cache[sl].data() + prompt_len * kv_step, snap.k_suf[sl].data(), snap.k_suf[sl].size() * sizeof(float));
-            std::memcpy(s->v_cache[sl].data() + prompt_len * kv_step, snap.v_suf[sl].data(), snap.v_suf[sl].size() * sizeof(float));
+    if (s->fp16_kv) {
+        for (size_t sl = 0; sl < snap.k16_suf.size(); ++sl) {
+            if (!snap.k16_suf[sl].empty()) {
+                std::memcpy(s->k_cache_f16[sl].data() + prompt_len * kv_step, snap.k16_suf[sl].data(), snap.k16_suf[sl].size() * sizeof(uint16_t));
+                std::memcpy(s->v_cache_f16[sl].data() + prompt_len * kv_step, snap.v16_suf[sl].data(), snap.v16_suf[sl].size() * sizeof(uint16_t));
+            }
+        }
+    } else {
+        for (size_t sl = 0; sl < snap.k_suf.size(); ++sl) {
+            if (!snap.k_suf[sl].empty()) {
+                std::memcpy(s->k_cache[sl].data() + prompt_len * kv_step, snap.k_suf[sl].data(), snap.k_suf[sl].size() * sizeof(float));
+                std::memcpy(s->v_cache[sl].data() + prompt_len * kv_step, snap.v_suf[sl].data(), snap.v_suf[sl].size() * sizeof(float));
+            }
         }
     }
     auto put_hist = [&](const std::vector<std::vector<float>> &src, std::vector<std::vector<float>> &dst) {
@@ -1554,48 +1590,7 @@ kkc_loop_decode_params kkc_loop_decode_default_params(void) {
     return p;
 }
 
-kkc_loop_model *kkc_loop_model_load(const char *kkcl_path, const kkc_loop_model_params *params) {
-    if (!kkcl_path || !*kkcl_path) return nullptr;
-    kkcloop::init_kernels();
-
-    const int n_threads = (params && params->n_threads > 0) ? params->n_threads : 4;
-    const bool want_mmap = params ? (params->use_mmap != 0) : true;
-
-    auto m = std::make_unique<kkc_loop_model>();
-
-#if !defined(_WIN32)
-    if (want_mmap) {
-        int fd = open(kkcl_path, O_RDONLY);
-        if (fd < 0) return nullptr;
-        struct stat st {};
-        if (fstat(fd, &st) != 0 || st.st_size < static_cast<off_t>(sizeof(kkcloop::KkclFileHeader))) {
-            close(fd);
-            return nullptr;
-        }
-        void *ptr = mmap(nullptr, static_cast<size_t>(st.st_size), PROT_READ, MAP_PRIVATE, fd, 0);
-        if (ptr == MAP_FAILED) {
-            close(fd);
-            return nullptr;
-        }
-        m->mmap_fd = fd;
-        m->mapped_base = static_cast<uint8_t *>(ptr);
-        m->mapped_size = static_cast<size_t>(st.st_size);
-        m->is_mmap = true;
-    } else
-#endif
-    {
-        std::ifstream f(kkcl_path, std::ios::binary | std::ios::ate);
-        if (!f) return nullptr;
-        const auto sz = f.tellg();
-        if (sz < static_cast<std::streamoff>(sizeof(kkcloop::KkclFileHeader))) return nullptr;
-        m->heap_buf.resize(static_cast<size_t>(sz));
-        f.seekg(0, std::ios::beg);
-        if (!f.read(reinterpret_cast<char *>(m->heap_buf.data()), sz)) return nullptr;
-        m->mapped_base = m->heap_buf.data();
-        m->mapped_size = m->heap_buf.size();
-        m->is_mmap = false;
-    }
-
+static kkc_loop_model *finish_model_init(std::unique_ptr<kkc_loop_model> m, int n_threads) {
     kkcloop::KkclFileHeader hdr {};
     std::memcpy(&hdr, m->mapped_base, sizeof(hdr));
     if (std::memcmp(hdr.magic, kkcloop::kKkclMagic, 8) != 0 || hdr.version != kkcloop::kKkclVersion) {
@@ -1636,6 +1631,104 @@ kkc_loop_model *kkc_loop_model_load(const char *kkcl_path, const kkc_loop_model_
     return m.release();
 }
 
+kkc_loop_model *kkc_loop_model_load(const char *kkcl_path, const kkc_loop_model_params *params) {
+    if (!kkcl_path || !*kkcl_path) return nullptr;
+    kkcloop::init_kernels();
+
+    const int n_threads = (params && params->n_threads > 0) ? params->n_threads : 4;
+    const bool want_mmap = params ? (params->use_mmap != 0) : true;
+
+    auto m = std::make_unique<kkc_loop_model>();
+
+#if !defined(_WIN32)
+    if (want_mmap) {
+        int fd = open(kkcl_path, O_RDONLY);
+        if (fd < 0) return nullptr;
+        struct stat st {};
+        if (fstat(fd, &st) != 0 || st.st_size < static_cast<off_t>(sizeof(kkcloop::KkclFileHeader))) {
+            close(fd);
+            return nullptr;
+        }
+        void *ptr = mmap(nullptr, static_cast<size_t>(st.st_size), PROT_READ, MAP_PRIVATE, fd, 0);
+        if (ptr == MAP_FAILED) {
+            close(fd);
+            return nullptr;
+        }
+        m->mmap_fd = fd;
+        m->mmap_raw = ptr;
+        m->mmap_raw_size = static_cast<size_t>(st.st_size);
+        m->mapped_base = static_cast<uint8_t *>(ptr);
+        m->mapped_size = static_cast<size_t>(st.st_size);
+        m->is_mmap = true;
+    } else
+#endif
+    {
+        std::ifstream f(kkcl_path, std::ios::binary | std::ios::ate);
+        if (!f) return nullptr;
+        const auto sz = f.tellg();
+        if (sz < static_cast<std::streamoff>(sizeof(kkcloop::KkclFileHeader))) return nullptr;
+        m->heap_buf.resize(static_cast<size_t>(sz));
+        f.seekg(0, std::ios::beg);
+        if (!f.read(reinterpret_cast<char *>(m->heap_buf.data()), sz)) return nullptr;
+        m->mapped_base = m->heap_buf.data();
+        m->mapped_size = m->heap_buf.size();
+        m->is_mmap = false;
+    }
+    return finish_model_init(std::move(m), n_threads);
+}
+
+kkc_loop_model *kkc_loop_model_load_fd(int fd, int64_t offset, int64_t length, const kkc_loop_model_params *params) {
+#if defined(_WIN32)
+    (void)fd; (void)offset; (void)length; (void)params;
+    return nullptr;
+#else
+    if (fd < 0 || offset < 0 || length < 0) return nullptr;
+    kkcloop::init_kernels();
+
+    struct stat st {};
+    if (fstat(fd, &st) != 0) return nullptr;
+    const int64_t file_size = static_cast<int64_t>(st.st_size);
+    if (offset >= file_size) return nullptr;
+    const int64_t avail = file_size - offset;
+    const int64_t use_len = (length > 0 && length <= avail) ? length : avail;
+    if (use_len < static_cast<int64_t>(sizeof(kkcloop::KkclFileHeader))) return nullptr;
+
+    const int n_threads = (params && params->n_threads > 0) ? params->n_threads : 4;
+    const bool want_mmap = params ? (params->use_mmap != 0) : true;
+
+    auto m = std::make_unique<kkc_loop_model>();
+    if (want_mmap) {
+        const long ps = sysconf(_SC_PAGESIZE);
+        const int64_t page_sz = (ps > 0) ? static_cast<int64_t>(ps) : 4096;
+        const int64_t map_off = (offset / page_sz) * page_sz;
+        const size_t delta = static_cast<size_t>(offset - map_off);
+        const size_t map_len = delta + static_cast<size_t>(use_len);
+        void *raw = mmap(nullptr, map_len, PROT_READ, MAP_PRIVATE, fd, static_cast<off_t>(map_off));
+        if (raw == MAP_FAILED) return nullptr;
+        // Caller owns fd; mmap remains valid even after caller closes fd
+        m->mmap_fd = -1;
+        m->mmap_raw = raw;
+        m->mmap_raw_size = map_len;
+        m->mapped_base = static_cast<uint8_t *>(raw) + delta;
+        m->mapped_size = static_cast<size_t>(use_len);
+        m->is_mmap = true;
+    } else {
+        m->heap_buf.resize(static_cast<size_t>(use_len));
+        size_t done = 0;
+        while (done < static_cast<size_t>(use_len)) {
+            ssize_t r = pread(fd, m->heap_buf.data() + done, static_cast<size_t>(use_len) - done,
+                              static_cast<off_t>(offset) + static_cast<off_t>(done));
+            if (r <= 0) return nullptr;
+            done += static_cast<size_t>(r);
+        }
+        m->mapped_base = m->heap_buf.data();
+        m->mapped_size = m->heap_buf.size();
+        m->is_mmap = false;
+    }
+    return finish_model_init(std::move(m), n_threads);
+#endif
+}
+
 void kkc_loop_model_free(kkc_loop_model *model) {
     if (!model) return;
     kkc_loop_cancel(model);
@@ -1657,20 +1750,34 @@ int kkc_loop_model_loop_T(const kkc_loop_model *model) { return model ? model->c
 const char *kkc_loop_model_quant_mode(const kkc_loop_model *model) { return model ? model->quant_mode.c_str() : ""; }
 
 kkc_loop_session *kkc_loop_session_create(kkc_loop_model *model, int max_ctx) {
+    return kkc_loop_session_create_ex(model, max_ctx, 0);
+}
+
+kkc_loop_session *kkc_loop_session_create_ex(kkc_loop_model *model, int max_ctx, int fp16_kv) {
     if (!model) return nullptr;
     if (max_ctx <= 0) max_ctx = 512;
     auto s = std::make_unique<kkc_loop_session>();
     s->model = model;
     s->max_ctx = max_ctx;
     s->len = 0;
+    s->fp16_kv = (fp16_kv != 0);
 
     const kkcloop::ModelCfg &c = model->cfg;
     const size_t kv_sz = static_cast<size_t>(max_ctx) * c.n_kv_heads * c.head_dim;
-    s->k_cache.resize(static_cast<size_t>(c.n_kv_slots));
-    s->v_cache.resize(static_cast<size_t>(c.n_kv_slots));
-    for (int sl = 0; sl < c.n_kv_slots; ++sl) {
-        s->k_cache[static_cast<size_t>(sl)].assign(kv_sz, 0.0f);
-        s->v_cache[static_cast<size_t>(sl)].assign(kv_sz, 0.0f);
+    if (s->fp16_kv) {
+        s->k_cache_f16.resize(static_cast<size_t>(c.n_kv_slots));
+        s->v_cache_f16.resize(static_cast<size_t>(c.n_kv_slots));
+        for (int sl = 0; sl < c.n_kv_slots; ++sl) {
+            s->k_cache_f16[static_cast<size_t>(sl)].assign(kv_sz, 0);
+            s->v_cache_f16[static_cast<size_t>(sl)].assign(kv_sz, 0);
+        }
+    } else {
+        s->k_cache.resize(static_cast<size_t>(c.n_kv_slots));
+        s->v_cache.resize(static_cast<size_t>(c.n_kv_slots));
+        for (int sl = 0; sl < c.n_kv_slots; ++sl) {
+            s->k_cache[static_cast<size_t>(sl)].assign(kv_sz, 0.0f);
+            s->v_cache[static_cast<size_t>(sl)].assign(kv_sz, 0.0f);
+        }
     }
 
     const size_t n_sched = c.sched.size();

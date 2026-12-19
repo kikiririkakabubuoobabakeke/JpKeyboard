@@ -104,6 +104,13 @@ kkc_loop_decode_params kkc_loop_decode_default_params(void);
 
 /* Model lifecycle */
 kkc_loop_model *kkc_loop_model_load(const char *kkcl_path, const kkc_loop_model_params *params);
+/*
+ * Load model from an open POSIX file descriptor starting at `offset` (bytes) with length `length` (0 = to EOF).
+ * Ideal for Android APK uncompressed assets (AssetFileDescriptor) without extracting to disk.
+ * Automatically aligns mmap to sysconf(_SC_PAGESIZE) (4 KB and Android 15+ 16 KB pages).
+ * Caller retains ownership of `fd` and may close it after this call returns.
+ */
+kkc_loop_model *kkc_loop_model_load_fd(int fd, int64_t offset, int64_t length, const kkc_loop_model_params *params);
 void kkc_loop_model_free(kkc_loop_model *model);
 void kkc_loop_cancel(kkc_loop_model *model);
 
@@ -117,6 +124,8 @@ const char *kkc_loop_model_quant_mode(const kkc_loop_model *model);
 
 /* Session (holds KV cache, Canon/Engram causal histories, and prefix cache) */
 kkc_loop_session *kkc_loop_session_create(kkc_loop_model *model, int max_ctx);
+/* Create session with explicit KV cache dtype: fp16_kv != 0 halves KV RAM & attention memory bandwidth (ideal for mobile). */
+kkc_loop_session *kkc_loop_session_create_ex(kkc_loop_model *model, int max_ctx, int fp16_kv);
 void kkc_loop_session_free(kkc_loop_session *session);
 void kkc_loop_session_reset(kkc_loop_session *session);
 int kkc_loop_session_len(const kkc_loop_session *session);

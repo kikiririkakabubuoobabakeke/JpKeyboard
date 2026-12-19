@@ -54,6 +54,7 @@ android {
         // モデルと辞書は圧縮せずに入れる（書き出しを速くする）
         noCompress += "gguf"
         noCompress += "jpdict"
+        noCompress += "kkcl"
     }
 
     buildTypes {

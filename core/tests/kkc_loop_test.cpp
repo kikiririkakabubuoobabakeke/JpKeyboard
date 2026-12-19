@@ -3,9 +3,15 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <random>
 #include <string>
 #include <vector>
+
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #include "jpconv_loop_adapter.h"
 #include "kkc_loop.h"
@@ -237,6 +243,74 @@ void test_model_integration(const char *model_path) {
 
     kkc_loop_session_free(s_reuse);
     kkc_loop_session_free(s_fresh);
+
+    // 3. Verify FP16 KV cache produces identical decoded output & close score vs FP32 KV (greedy + beam=2)
+    {
+        kkc_loop_session *s_f32 = kkc_loop_session_create_ex(m, 512, 0);
+        kkc_loop_session *s_f16 = kkc_loop_session_create_ex(m, 512, 1);
+        EXPECT_TRUE(s_f32 && s_f16);
+        kkc_loop_request req{};
+        req.left_context = "歯が痛いので、";
+        req.reading = "きょうはいしゃにいく";
+        req.step_bits[0] = 4; req.step_bits[1] = 4; req.step_bits[2] = 4;
+        req.n_step_bits = 3;
+        kkc_loop_decode_params dp{2, 32, 2};
+        int n32 = kkc_loop_convert(s_f32, &req, &dp, buf1, sizeof(buf1), sc1, 2, nullptr);
+        int n16 = kkc_loop_convert(s_f16, &req, &dp, buf2, sizeof(buf2), sc2, 2, nullptr);
+        EXPECT_TRUE(n32 >= 1 && n16 >= 1);
+        EXPECT_TRUE(std::string(buf1) == std::string(buf2));
+        EXPECT_NEAR(sc1[0], sc2[0], 0.02f);
+        std::printf("  FP16 KV test: %s (f32=%.3f vs f16=%.3f)\n", buf2, sc1[0], sc2[0]);
+        kkc_loop_session_free(s_f32);
+        kkc_loop_session_free(s_f16);
+    }
+
+#if !defined(_WIN32)
+    // 4. Verify kkc_loop_model_load_fd with non-page-aligned offset (simulating Android APK AssetFileDescriptor)
+    {
+        std::ifstream fin(model_path, std::ios::binary | std::ios::ate);
+        EXPECT_TRUE(static_cast<bool>(fin));
+        const int64_t orig_len = static_cast<int64_t>(fin.tellg());
+        fin.seekg(0, std::ios::beg);
+        std::vector<char> raw(static_cast<size_t>(orig_len));
+        fin.read(raw.data(), orig_len);
+
+        const int64_t pad_off = 12345;  // intentionally misaligned vs both 4 KB and 16 KB pages
+        const char *tmp_path = "/tmp/kkc_loop_load_fd_test.bin";
+        {
+            std::ofstream fout(tmp_path, std::ios::binary);
+            std::vector<char> zeros(static_cast<size_t>(pad_off), 0x5A);
+            fout.write(zeros.data(), pad_off);
+            fout.write(raw.data(), orig_len);
+            fout.write(zeros.data(), 1024);
+        }
+        int fd = open(tmp_path, O_RDONLY);
+        EXPECT_TRUE(fd >= 0);
+        kkc_loop_model *m_fd = kkc_loop_model_load_fd(fd, pad_off, orig_len, &mp);
+        close(fd);  // Caller closes fd immediately; mmap must remain valid!
+        std::remove(tmp_path);
+
+        EXPECT_TRUE(m_fd != nullptr);
+        if (m_fd) {
+            kkc_loop_session *s_fd = kkc_loop_session_create_ex(m_fd, 512, 1);
+            kkc_loop_request req{};
+            req.left_context = "歯が痛いので、";
+            req.reading = "きょうはいしゃにいく";
+            req.step_bits[0] = 4; req.step_bits[1] = 4; req.step_bits[2] = 4;
+            req.n_step_bits = 3;
+            kkc_loop_decode_params dp{2, 32, 2};
+            int nfd = kkc_loop_convert(s_fd, &req, &dp, buf2, sizeof(buf2), sc2, 2, nullptr);
+            EXPECT_TRUE(nfd >= 1);
+            EXPECT_TRUE(std::string(buf1) == std::string(buf2));
+            EXPECT_NEAR(sc1[0], sc2[0], 0.02f);
+            std::printf("  load_fd (offset=%lld) test: %s (score=%.3f)\n",
+                        static_cast<long long>(pad_off), buf2, sc2[0]);
+            kkc_loop_session_free(s_fd);
+            kkc_loop_model_free(m_fd);
+        }
+    }
+#endif
+
     kkc_loop_model_free(m);
     std::printf("[PASS] test_model_integration (%s)\n", model_path);
 }

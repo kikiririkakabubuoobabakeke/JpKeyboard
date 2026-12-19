@@ -27,6 +27,12 @@ make -C core -j4 ARCH_FLAGS="-mavx2 -mfma -mf16c" all
 ### CMake (Windows / Linux / Android NDK)
 `kkc_loop_core` is built automatically as part of `core/CMakeLists.txt` (`KKC_LOOP_BUILD_TOOLS=ON` builds `kkc_loop_cli` and `kkc_loop_test`).
 
+### Android (`arm64-v8a` / Android 15+ 16 KB page support)
+- **ARM64 NEON SIMD kernels** (`-march=armv8.2-a+dotprod+fp16+i8mm`, no SVE for Snapdragon 8 Elite / Oryon compatibility): hand-tuned NEON implementations for `MATQUANT_BP4` (with 4-token prefill micro-batching and zero-touch bit-plane skipping), `Q4`/`Q5`/`Q6`/`Q8`, hardware `vcvt_f32_f16` FP16 ops, RMSNorm, and `dot`/`axpy`.
+- **Direct APK `mmap` (`kkc_loop_model_load_fd`)**: `app/build.gradle.kts` sets `noCompress += "kkcl"` so `.kkcl` models in `models/` are mapped straight from `AssetFileDescriptor` without extracting to internal storage, with automatic `sysconf(_SC_PAGESIZE)` rounding for 16 KB page devices.
+- **FP16 KV cache** (`fp16Kv = true` by default in `NativeLoopConverter` / `jpconv_loop_adapter`): halves KV cache RAM and attention memory bandwidth on mobile.
+- **JNI / Kotlin bridge**: `app/src/main/cpp/jpconv_jni.cpp` + `app/src/main/java/dev/jpkeyboard/engine/NativeLoopConverter.kt`.
+
 ## Exporting PyTorch Checkpoints (CPU-only)
 
 ```bash

@@ -18,6 +18,7 @@ jpconv_loop_params jpconv_loop_default_params(void) {
     p.n_threads = 4;
     p.max_ctx = 512;
     p.use_mmap = 1;
+    p.fp16_kv = 1;
     // Ultra-fast 2-bit loop for incremental prefix typing; full 4-bit for final conversion
     p.prefix_bits[0] = 2; p.prefix_bits[1] = 2; p.prefix_bits[2] = 2;
     p.n_prefix_bits = 3;
@@ -26,15 +27,9 @@ jpconv_loop_params jpconv_loop_default_params(void) {
     return p;
 }
 
-jpconv_loop_engine *jpconv_loop_load(const char *kkcl_path, const jpconv_loop_params *params) {
-    jpconv_loop_params cfg = params ? *params : jpconv_loop_default_params();
-    kkc_loop_model_params mp = kkc_loop_model_default_params();
-    mp.n_threads = cfg.n_threads > 0 ? cfg.n_threads : 4;
-    mp.use_mmap = cfg.use_mmap;
-
-    kkc_loop_model *m = kkc_loop_model_load(kkcl_path, &mp);
+static jpconv_loop_engine *wrap_loaded_model(kkc_loop_model *m, const jpconv_loop_params &cfg) {
     if (!m) return nullptr;
-    kkc_loop_session *s = kkc_loop_session_create(m, cfg.max_ctx > 0 ? cfg.max_ctx : 512);
+    kkc_loop_session *s = kkc_loop_session_create_ex(m, cfg.max_ctx > 0 ? cfg.max_ctx : 512, cfg.fp16_kv);
     if (!s) {
         kkc_loop_model_free(m);
         return nullptr;
@@ -44,6 +39,22 @@ jpconv_loop_engine *jpconv_loop_load(const char *kkcl_path, const jpconv_loop_pa
     eng->session = s;
     eng->params = cfg;
     return eng;
+}
+
+jpconv_loop_engine *jpconv_loop_load(const char *kkcl_path, const jpconv_loop_params *params) {
+    jpconv_loop_params cfg = params ? *params : jpconv_loop_default_params();
+    kkc_loop_model_params mp = kkc_loop_model_default_params();
+    mp.n_threads = cfg.n_threads > 0 ? cfg.n_threads : 4;
+    mp.use_mmap = cfg.use_mmap;
+    return wrap_loaded_model(kkc_loop_model_load(kkcl_path, &mp), cfg);
+}
+
+jpconv_loop_engine *jpconv_loop_load_fd(int fd, int64_t offset, int64_t length, const jpconv_loop_params *params) {
+    jpconv_loop_params cfg = params ? *params : jpconv_loop_default_params();
+    kkc_loop_model_params mp = kkc_loop_model_default_params();
+    mp.n_threads = cfg.n_threads > 0 ? cfg.n_threads : 4;
+    mp.use_mmap = cfg.use_mmap;
+    return wrap_loaded_model(kkc_loop_model_load_fd(fd, offset, length, &mp), cfg);
 }
 
 void jpconv_loop_free(jpconv_loop_engine *engine) {
