@@ -1,0 +1,332 @@
+// Unit and integration tests for kkc_loop C++17 CPU inference engine.
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <random>
+#include <string>
+#include <vector>
+
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
+#include "jpconv_loop_adapter.h"
+#include "kkc_loop.h"
+#include "kkc_loop_format.h"
+#include "kkc_loop_kernels.h"
+
+namespace {
+
+int g_fail = 0;
+
+#define EXPECT_TRUE(cond) do { \
+    if (!(cond)) { \
+        std::fprintf(stderr, "[FAIL] %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+        ++g_fail; \
+    } \
+} while (0)
+
+#define EXPECT_NEAR(a, b, tol) do { \
+    float _a = (a), _b = (b); \
+    if (std::fabs(_a - _b) > (tol)) { \
+        std::fprintf(stderr, "[FAIL] %s:%d: |%g - %g| = %g > %g\n", __FILE__, __LINE__, _a, _b, std::fabs(_a - _b), (tol)); \
+        ++g_fail; \
+    } \
+} while (0)
+
+uint16_t f32_to_f16(float f) {
+    uint32_t x;
+    std::memcpy(&x, &f, sizeof(x));
+    uint32_t sign = (x >> 16) & 0x8000u;
+    int32_t exp = static_cast<int32_t>((x >> 23) & 0xFFu) - 127 + 15;
+    uint32_t mant = x & 0x7FFFFFu;
+    if (exp <= 0) return static_cast<uint16_t>(sign);
+    if (exp >= 31) return static_cast<uint16_t>(sign | 0x7C00u);
+    return static_cast<uint16_t>(sign | (static_cast<uint32_t>(exp) << 10) | ((mant + 0x1000u) >> 13));
+}
+
+void test_json_parser() {
+    const char *src = R"({"a":123,"b":true,"c":"日本語\u3042","arr":[1,2,3],"obj":{"k":"v"}})";
+    kkcloop::JsonValue root;
+    kkcloop::JsonParser p(src, std::strlen(src));
+    EXPECT_TRUE(p.parse(root));
+    EXPECT_TRUE(root["a"].as_int() == 123);
+    EXPECT_TRUE(root["b"].as_bool() == true);
+    EXPECT_TRUE(root["c"].as_str() == "日本語あ");
+    EXPECT_TRUE(root["arr"].as_arr().size() == 3);
+    EXPECT_TRUE(root["obj"]["k"].as_str() == "v");
+    std::printf("[PASS] test_json_parser\n");
+}
+
+void test_quant_kernels() {
+    kkcloop::init_kernels();
+    kkcloop::ThreadPool pool1(1);
+    kkcloop::ThreadPool pool4(4);
+
+    std::mt19937 rng(42);
+    std::uniform_real_distribution<float> dist(-0.25f, 0.25f);
+
+    const size_t R = 96;
+    const size_t D = 192;  // 3 groups of 64
+    const size_t NG = D / 64;
+    const int M = 5;
+
+    std::vector<float> x(static_cast<size_t>(M) * D);
+    for (float &v : x) v = dist(rng);
+
+    // Build synthetic MATQUANT_BP4 tensor and verify linear_forward matches dequant_row * x for active_bits=2,3,4
+    const size_t N = R * NG;
+    const size_t off_p3 = (N * 4 + 63) & ~size_t(63);
+    const size_t p_stride = (N * 8 + 63) & ~size_t(63);
+    std::vector<uint8_t> buf(off_p3 + 4 * p_stride, 0);
+    uint16_t *meta = reinterpret_cast<uint16_t *>(buf.data());
+    uint64_t *p3 = reinterpret_cast<uint64_t *>(buf.data() + off_p3);
+    uint64_t *p2 = reinterpret_cast<uint64_t *>(buf.data() + off_p3 + p_stride);
+    uint64_t *p1 = reinterpret_cast<uint64_t *>(buf.data() + off_p3 + 2 * p_stride);
+    uint64_t *p0 = reinterpret_cast<uint64_t *>(buf.data() + off_p3 + 3 * p_stride);
+
+    for (size_t idx = 0; idx < N; ++idx) {
+        meta[2 * idx] = f32_to_f16(0.015f + 0.005f * static_cast<float>(idx % 5));
+        meta[2 * idx + 1] = f32_to_f16(-0.12f);
+        uint64_t b3 = 0, b2 = 0, b1 = 0, b0 = 0;
+        for (int j = 0; j < 64; ++j) {
+            uint32_t q = rng() & 15u;
+            if ((q >> 3) & 1u) b3 |= (1ull << j);
+            if ((q >> 2) & 1u) b2 |= (1ull << j);
+            if ((q >> 1) & 1u) b1 |= (1ull << j);
+            if ((q >> 0) & 1u) b0 |= (1ull << j);
+        }
+        p3[idx] = b3; p2[idx] = b2; p1[idx] = b1; p0[idx] = b0;
+    }
+
+    kkcloop::TensorView tv;
+    tv.data = buf.data();
+    tv.data_bytes = buf.size();
+    tv.dtype = kkcloop::KKCL_DTYPE_MATQUANT_BP4;
+    tv.ndim = 2;
+    tv.shape[0] = R;
+    tv.shape[1] = D;
+    tv.group_size = 64;
+
+    for (int bits : {2, 3, 4}) {
+        std::vector<float> y1(static_cast<size_t>(M) * R);
+        std::vector<float> y4(static_cast<size_t>(M) * R);
+        kkcloop::linear_forward(pool1, tv, x.data(), M, y1.data(), bits);
+        kkcloop::linear_forward(pool4, tv, x.data(), M, y4.data(), bits);
+
+        std::vector<float> row(D);
+        for (size_t r = 0; r < R; ++r) {
+            kkcloop::dequant_row(tv, r, row.data(), bits);
+            for (int m = 0; m < M; ++m) {
+                float ref = kkcloop::dot_f32(row.data(), x.data() + static_cast<size_t>(m) * D, static_cast<int>(D));
+                EXPECT_NEAR(y1[static_cast<size_t>(m) * R + r], ref, 1e-4f);
+                EXPECT_NEAR(y4[static_cast<size_t>(m) * R + r], ref, 1e-4f);
+            }
+        }
+    }
+
+    // Verify QASYM_4, QASYM_5, QASYM_6 consistency with dequant_row
+    for (auto dt : {kkcloop::KKCL_DTYPE_QASYM_4, kkcloop::KKCL_DTYPE_QASYM_5, kkcloop::KKCL_DTYPE_QASYM_6}) {
+        size_t gbytes = (dt == kkcloop::KKCL_DTYPE_QASYM_4) ? 36 : (dt == kkcloop::KKCL_DTYPE_QASYM_5 ? 44 : 52);
+        std::vector<uint8_t> qb(R * NG * gbytes, 0);
+        for (size_t idx = 0; idx < N; ++idx) {
+            uint8_t *gp = qb.data() + idx * gbytes;
+            uint16_t sc = f32_to_f16(0.01f);
+            uint16_t xm = f32_to_f16(-0.15f);
+            std::memcpy(gp, &sc, 2);
+            std::memcpy(gp + 2, &xm, 2);
+            for (size_t k = 4; k < gbytes; ++k) gp[k] = static_cast<uint8_t>(rng() & 0xFFu);
+        }
+        kkcloop::TensorView qv;
+        qv.data = qb.data();
+        qv.data_bytes = qb.size();
+        qv.dtype = dt;
+        qv.ndim = 2;
+        qv.shape[0] = R;
+        qv.shape[1] = D;
+        qv.group_size = 64;
+
+        std::vector<float> y(static_cast<size_t>(M) * R);
+        kkcloop::linear_forward(pool4, qv, x.data(), M, y.data());
+        std::vector<float> row(D);
+        for (size_t r = 0; r < R; ++r) {
+            kkcloop::dequant_row(qv, r, row.data());
+            for (int m = 0; m < M; ++m) {
+                float ref = kkcloop::dot_f32(row.data(), x.data() + static_cast<size_t>(m) * D, static_cast<int>(D));
+                EXPECT_NEAR(y[static_cast<size_t>(m) * R + r], ref, 1e-4f);
+            }
+        }
+    }
+    std::printf("[PASS] test_quant_kernels (MATQUANT_BP4 2/3/4b, Q4, Q5, Q6, 1 vs 4 threads)\n");
+}
+
+void test_model_integration(const char *model_path) {
+    kkc_loop_model_params mp = kkc_loop_model_default_params();
+    mp.n_threads = 4;
+    kkc_loop_model *m = kkc_loop_model_load(model_path, &mp);
+    EXPECT_TRUE(m != nullptr);
+    if (!m) return;
+
+    kkc_loop_session *s_reuse = kkc_loop_session_create(m, 512);
+    kkc_loop_session *s_fresh = kkc_loop_session_create(m, 512);
+    EXPECT_TRUE(s_reuse && s_fresh);
+
+    // 1. Verify prefix KV reuse gives EXACT same output & score as fresh computation!
+    const char *seq[] = {"きょうはいしゃ", "きょうはいしゃに", "きょうはいしゃにいく"};
+    char buf1[4096], buf2[4096];
+    float sc1[4], sc2[4];
+    for (int k = 0; k < 3; ++k) {
+        kkc_loop_request req{};
+        req.left_context = "歯が痛いので、";
+        req.reading = seq[k];
+        req.is_prefix = (k < 2) ? 1 : 0;
+        req.step_bits[0] = 4; req.step_bits[1] = 4; req.step_bits[2] = 4;
+        req.n_step_bits = 3;
+        req.reuse_prefix_kv = 1;
+
+        kkc_loop_decode_params dp{1, 32, 1};
+        kkc_loop_timing t1{}, t2{};
+        int n1 = kkc_loop_convert(s_reuse, &req, &dp, buf1, sizeof(buf1), sc1, 1, &t1);
+
+        kkc_loop_session_reset(s_fresh);
+        req.reuse_prefix_kv = 0;
+        int n2 = kkc_loop_convert(s_fresh, &req, &dp, buf2, sizeof(buf2), sc2, 1, &t2);
+
+        EXPECT_TRUE(n1 == 1 && n2 == 1);
+        EXPECT_TRUE(std::string(buf1) == std::string(buf2));
+        EXPECT_NEAR(sc1[0], sc2[0], 1e-4f);
+        if (k > 0) EXPECT_TRUE(t1.reused_tokens > 0);
+    }
+
+    // 2. Verify jpconv_loop_adapter end-to-end (including user dictionary slot & scoring)
+    jpconv_loop_params ap = jpconv_loop_default_params();
+    ap.n_threads = 4;
+    jpconv_loop_engine *eng = jpconv_loop_load(model_path, &ap);
+    EXPECT_TRUE(eng != nullptr);
+    if (eng) {
+        jpconv_conditions cond{};
+        cond.left_context = "新しいスマホの";
+        const char *subs[] = {"端末", "製品"};
+        kkc_loop_entry ent{};
+        ent.surface = "Zorblax9";
+        ent.reading = "ぞーぶらっくすないん";
+        ent.cls = "製品";
+        ent.slot = 2;
+        ent.subs = subs;
+        ent.n_subs = 2;
+        ent.example = "Zorblax9を買った";
+
+        kkc_loop_timing tm{};
+        int n = jpconv_loop_generate(eng, &cond, "ぞーぶらっくすないんをかった", &ent, 1, nullptr, 0,
+                                     0, 2, 32, buf1, sizeof(buf1), sc1, 4, &tm);
+        EXPECT_TRUE(n >= 1);
+        std::printf("  adapter entry test: %s (score=%.2f, %.1fms)\n", buf1, sc1[0], tm.total_ms);
+
+        const char *cands[] = {"今日歯医者に行く", "今日は医者に行く"};
+        jpconv_conditions c2{};
+        c2.left_context = "歯が痛いので、";
+        float scores[2] = {}, scores_repeat[2] = {};
+        int src = jpconv_loop_score(eng, &c2, "きょうはいしゃにいく", nullptr, 0, cands, 2, scores);
+        int src2 = jpconv_loop_score(eng, &c2, "きょうはいしゃにいく", nullptr, 0, cands, 2, scores_repeat);
+        EXPECT_TRUE(src == KKC_LOOP_OK && src2 == KKC_LOOP_OK);
+        EXPECT_TRUE(std::isfinite(scores[0]) && scores[0] < 0.0f);
+        EXPECT_TRUE(std::isfinite(scores[1]) && scores[1] < 0.0f);
+        EXPECT_NEAR(scores[0], scores_repeat[0], 1e-4f);
+        EXPECT_NEAR(scores[1], scores_repeat[1], 1e-4f);
+        std::printf("  adapter score test: 歯医者=%.2f vs 医者=%.2f\n", scores[0], scores[1]);
+
+        jpconv_loop_free(eng);
+    }
+
+    kkc_loop_session_free(s_reuse);
+    kkc_loop_session_free(s_fresh);
+
+    // 3. Verify FP16 KV cache produces identical decoded output & close score vs FP32 KV (greedy + beam=2)
+    {
+        kkc_loop_session *s_f32 = kkc_loop_session_create_ex(m, 512, 0);
+        kkc_loop_session *s_f16 = kkc_loop_session_create_ex(m, 512, 1);
+        EXPECT_TRUE(s_f32 && s_f16);
+        kkc_loop_request req{};
+        req.left_context = "歯が痛いので、";
+        req.reading = "きょうはいしゃにいく";
+        req.step_bits[0] = 4; req.step_bits[1] = 4; req.step_bits[2] = 4;
+        req.n_step_bits = 3;
+        kkc_loop_decode_params dp{2, 32, 2};
+        int n32 = kkc_loop_convert(s_f32, &req, &dp, buf1, sizeof(buf1), sc1, 2, nullptr);
+        int n16 = kkc_loop_convert(s_f16, &req, &dp, buf2, sizeof(buf2), sc2, 2, nullptr);
+        EXPECT_TRUE(n32 >= 1 && n16 >= 1);
+        EXPECT_TRUE(std::string(buf1) == std::string(buf2));
+        EXPECT_NEAR(sc1[0], sc2[0], 0.02f);
+        std::printf("  FP16 KV test: %s (f32=%.3f vs f16=%.3f)\n", buf2, sc1[0], sc2[0]);
+        kkc_loop_session_free(s_f32);
+        kkc_loop_session_free(s_f16);
+    }
+
+#if !defined(_WIN32)
+    // 4. Verify kkc_loop_model_load_fd with non-page-aligned offset (simulating Android APK AssetFileDescriptor)
+    {
+        std::ifstream fin(model_path, std::ios::binary | std::ios::ate);
+        EXPECT_TRUE(static_cast<bool>(fin));
+        const int64_t orig_len = static_cast<int64_t>(fin.tellg());
+        fin.seekg(0, std::ios::beg);
+        std::vector<char> raw(static_cast<size_t>(orig_len));
+        fin.read(raw.data(), orig_len);
+
+        const int64_t pad_off = 12345;  // intentionally misaligned vs both 4 KB and 16 KB pages
+        const char *tmp_path = "/tmp/kkc_loop_load_fd_test.bin";
+        {
+            std::ofstream fout(tmp_path, std::ios::binary);
+            std::vector<char> zeros(static_cast<size_t>(pad_off), 0x5A);
+            fout.write(zeros.data(), pad_off);
+            fout.write(raw.data(), orig_len);
+            fout.write(zeros.data(), 1024);
+        }
+        int fd = open(tmp_path, O_RDONLY);
+        EXPECT_TRUE(fd >= 0);
+        kkc_loop_model *m_fd = kkc_loop_model_load_fd(fd, pad_off, orig_len, &mp);
+        close(fd);  // Caller closes fd immediately; mmap must remain valid!
+        std::remove(tmp_path);
+
+        EXPECT_TRUE(m_fd != nullptr);
+        if (m_fd) {
+            kkc_loop_session *s_fd = kkc_loop_session_create_ex(m_fd, 512, 1);
+            kkc_loop_request req{};
+            req.left_context = "歯が痛いので、";
+            req.reading = "きょうはいしゃにいく";
+            req.step_bits[0] = 4; req.step_bits[1] = 4; req.step_bits[2] = 4;
+            req.n_step_bits = 3;
+            kkc_loop_decode_params dp{2, 32, 2};
+            int nfd = kkc_loop_convert(s_fd, &req, &dp, buf2, sizeof(buf2), sc2, 2, nullptr);
+            EXPECT_TRUE(nfd >= 1);
+            EXPECT_TRUE(std::string(buf1) == std::string(buf2));
+            EXPECT_NEAR(sc1[0], sc2[0], 0.02f);
+            std::printf("  load_fd (offset=%lld) test: %s (score=%.3f)\n",
+                        static_cast<long long>(pad_off), buf2, sc2[0]);
+            kkc_loop_session_free(s_fd);
+            kkc_loop_model_free(m_fd);
+        }
+    }
+#endif
+
+    kkc_loop_model_free(m);
+    std::printf("[PASS] test_model_integration (%s)\n", model_path);
+}
+
+}  // namespace
+
+int main(int argc, char **argv) {
+    test_json_parser();
+    test_quant_kernels();
+    if (argc >= 2) {
+        test_model_integration(argv[1]);
+    }
+    if (g_fail > 0) {
+        std::fprintf(stderr, "FAILED: %d assertions failed\n", g_fail);
+        return 1;
+    }
+    std::printf("ALL TESTS PASSED!\n");
+    return 0;
+}

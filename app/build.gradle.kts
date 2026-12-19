@@ -32,8 +32,9 @@ android {
                     "-DCMAKE_BUILD_TYPE=Release",
                     // Android 15 以降の 16 KB ページの端末でも読み込めるようにする（NDK r27 では既定でないので明示する）
                     "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
-                    // 両端末（Snapdragon 8 Elite / 7+ Gen 3）とも対応している命令まで使う
-                    "-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16",
+                    // 両端末（Snapdragon 8 Elite / 7+ Gen 3）とも対応している i8mm まで使う
+                    // （Q4_K/Q5_K/Q6_K で 8x8 行列積カーネルを有効化。Oryon は SVE 非対応のため +sve は付けない）
+                    "-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16+i8mm",
                 )
             }
         }
@@ -53,6 +54,7 @@ android {
         // モデルと辞書は圧縮せずに入れる（書き出しを速くする）
         noCompress += "gguf"
         noCompress += "jpdict"
+        noCompress += "kkcl"
     }
 
     buildTypes {

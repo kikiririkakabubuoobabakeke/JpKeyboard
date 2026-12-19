@@ -3,9 +3,11 @@ package dev.jpkeyboard.keyboard
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.view.View
+import dev.jpkeyboard.settings.Prefs
 
 /**
  * 色の設定画面などに出す、キーボードの見本。本物のキーボードと同じ並び（US配列準拠の11列上段＋9列中段）を小さく描き、
@@ -22,6 +24,7 @@ class KeyboardPreview(
         set(value) {
             if (field == value) return
             field = value
+            updateThemeCache()
             invalidate()
         }
 
@@ -43,15 +46,62 @@ class KeyboardPreview(
     private val pressedKeyChar = 'i'
     private val candidates = listOf("変換", "返還", "変化", "辺幹")
 
+    private val prefs = Prefs(context)
     private val d = resources.displayMetrics.density
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val line = Paint()
-    /** 紙のざらつき。地の色が変わったら作り直す */
+    /** 紙のざらつき。地の明暗が変わったときだけ作り直す（RGB スライダー移動での毎フレーム再生成を避ける） */
     private var paper: Paper.Layer? = null
-    private var paperFor = 0
+    private var paperDark: Boolean? = null
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = KeyboardFonts.regular(context); textAlign = Paint.Align.CENTER }
     private val rect = RectF()
+    private val pressedRect = RectF()
+
+    private var cachedRows: List<List<Key>> = KeyboardLayout.rows
+    private var rowWeights = FloatArray(0)
+    private var cachedKeyScale: Float = Prefs.TEXT_SCALE_BASE
+    private var cachedCandidateScale: Float = Prefs.TEXT_SCALE_BASE
+    private var cachedLineWidth: Float = 1f
+
+    init {
+        refreshPrefs()
+        updateThemeCache()
+    }
+
+    /** 設定（キー配列・文字倍率）を読み直してキャッシュを更新する */
+    fun refreshPrefs() {
+        cachedRows = KeyboardLayout.rows(prefs.keyMap)
+        rowWeights = FloatArray(cachedRows.size) { r ->
+            var sum = 0f
+            for (k in cachedRows[r]) sum += k.weight
+            sum
+        }
+        cachedKeyScale = prefs.keyTextScalePercent / 100f * Prefs.TEXT_SCALE_BASE
+        cachedCandidateScale = prefs.candidateTextScalePercent / 100f * Prefs.TEXT_SCALE_BASE
+    }
+
+    private fun updateThemeCache() {
+        val t = theme
+        cachedLineWidth = t.lineWidth(context)
+        line.color = t.divider
+        line.strokeWidth = cachedLineWidth
+        stroke.color = t.strongLine
+        stroke.strokeWidth = cachedLineWidth
+        val dark = isDark(t.background)
+        if (paper == null || paperDark != dark) {
+            paper = Paper.Layer(context, t.background)
+            paperDark = dark
+        }
+    }
+
+    private fun isDark(color: Int): Boolean =
+        0.299 * Color.red(color) + 0.587 * Color.green(color) + 0.114 * Color.blue(color) < 128
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        refreshPrefs()
+    }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
@@ -64,16 +114,12 @@ class KeyboardPreview(
         val kana = mode == KeyboardView.Mode.KANA
         canvas.drawColor(t.background)
         val w = width.toFloat()
-        line.color = t.divider
-        line.strokeWidth = t.lineWidth(context)
         val barH = height * 0.16f
-        val rows = KeyboardLayout.rows(dev.jpkeyboard.settings.Prefs(context).keyMap)
+        val rows = cachedRows
         val rowH = (height - barH) / rows.size
         val gap = 2 * d
-        // 文字の大きさは、設定の「キーの文字の大きさ」「候補の文字の大きさ」に合わせる
-        val prefs = dev.jpkeyboard.settings.Prefs(context)
-        val keyScale = prefs.keyTextScalePercent / 100f * dev.jpkeyboard.settings.Prefs.TEXT_SCALE_BASE
-        val candidateScale = prefs.candidateTextScalePercent / 100f * dev.jpkeyboard.settings.Prefs.TEXT_SCALE_BASE
+        val keyScale = cachedKeyScale
+        val candidateScale = cachedCandidateScale
 
         // 候補バー：候補バーまわりの色で描く。1 つ目を選んでいる（差し色の下線）
         fill.color = t.bar.background
@@ -81,7 +127,8 @@ class KeyboardPreview(
         text.textSize = barH * 0.42f * candidateScale
         text.color = t.bar.text
         val cellW = w / candidates.size
-        candidates.forEachIndexed { i, c ->
+        for (i in candidates.indices) {
+            val c = candidates[i]
             val cx = cellW * i + cellW / 2
             if (i == 0) {
                 // 選んでいる候補は、文字の下の差し色の線で示す
@@ -94,14 +141,16 @@ class KeyboardPreview(
             canvas.drawText(c, cx, barH / 2 - (text.ascent() + text.descent()) / 2, text)
         }
 
-        var pressedRect: RectF? = null
-        rows.forEachIndexed { r, row ->
+        var hasPressed = false
+        for (r in rows.indices) {
+            val row = rows[r]
             val inset = w * KeyboardLayout.horizontalInsetRatio(r)
             val rowW = w - inset * 2
-            val unit = rowW / row.sumOf { it.weight.toDouble() }.toFloat()
+            val unit = rowW / rowWeights[r]
             var x = inset
             val top = barH + rowH * r
-            for (key in row) {
+            for (ki in row.indices) {
+                val key = row[ki]
                 val kw = unit * key.weight
                 rect.set(x, top, x + kw, top + rowH)
                 val charAction = key.action as? KeyAction.Text
@@ -113,37 +162,40 @@ class KeyboardPreview(
                     else -> t.funcKey
                 }
                 if (fill.color != t.background) canvas.drawRect(rect, fill)
-                if (pressed) pressedRect = RectF(rect)
+                if (pressed) {
+                    pressedRect.set(rect)
+                    hasPressed = true
+                }
                 x += kw
             }
-        }
-        if (paperFor != t.background || paper == null) {
-            paper = Paper.Layer(context, t.background)
-            paperFor = t.background
         }
         paper?.draw(canvas, 0f, barH, w, height.toFloat())
 
         // キーの境目の線：段の境目は端から端まで、キーの境目は上下を少し短く
-        rows.forEachIndexed { r, row ->
+        for (r in rows.indices) {
+            val row = rows[r]
             val inset = w * KeyboardLayout.horizontalInsetRatio(r)
-            val unit = (w - inset * 2) / row.sumOf { it.weight.toDouble() }.toFloat()
+            val unit = (w - inset * 2) / rowWeights[r]
             val top = barH + rowH * r
             canvas.drawLine(0f, top, w, top, line)
             var x = inset
-            row.forEachIndexed { i, key ->
+            for (i in row.indices) {
+                val key = row[i]
                 if (i > 0 || inset > 0f) canvas.drawLine(x, top + rowH * 0.2f, x, top + rowH * 0.8f, line)
                 x += unit * key.weight
             }
             if (inset > 0f) canvas.drawLine(x, top + rowH * 0.2f, x, top + rowH * 0.8f, line)
         }
 
-        rows.forEachIndexed { r, row ->
+        for (r in rows.indices) {
+            val row = rows[r]
             val inset = w * KeyboardLayout.horizontalInsetRatio(r)
             val rowW = w - inset * 2
-            val unit = rowW / row.sumOf { it.weight.toDouble() }.toFloat()
+            val unit = rowW / rowWeights[r]
             var x = inset
             val top = barH + rowH * r
-            for (key in row) {
+            for (ki in row.indices) {
+                val key = row[ki]
                 val kw = unit * key.weight
                 rect.set(x + gap, top + gap, x + kw - gap, top + rowH - gap)
                 val charAction = key.action as? KeyAction.Text
@@ -179,14 +231,13 @@ class KeyboardPreview(
         }
 
         // 押しているキーの吹き出し（フリック記号付き）
-        pressedRect?.let { k ->
+        if (hasPressed) {
+            val k = pressedRect
             val bw = k.width() * 1.6f
             val bh = rowH * 1.25f
             rect.set(k.centerX() - bw / 2, k.top - bh - gap, k.centerX() + bw / 2, k.top - gap)
             fill.color = t.balloon
             canvas.drawRect(rect, fill)
-            stroke.color = t.strongLine
-            stroke.strokeWidth = t.lineWidth(context)
             canvas.drawRect(rect, stroke)
             text.color = t.text
             text.textSize = bh * 0.46f

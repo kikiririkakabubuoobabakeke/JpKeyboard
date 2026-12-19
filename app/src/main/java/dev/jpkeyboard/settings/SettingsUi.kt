@@ -17,6 +17,7 @@ import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.slider.LabelFormatter
 import com.google.android.material.slider.Slider
 
 /**
@@ -406,6 +407,8 @@ internal object SettingsUi {
             trackInactiveTintList = ColorStateList.valueOf(colorOutline(ctx))
             thumbTintList = ColorStateList.valueOf(colorOnSurface(ctx))
             haloRadius = 0
+            // 値は右上の valueView に常時出しているため、ドラッグ中に浮き出るツールチップは出さない
+            labelBehavior = LabelFormatter.LABEL_GONE
             valueFrom = min.toFloat()
             valueTo = max.toFloat()
             stepSize = if (step > 1) step.toFloat() else 1f

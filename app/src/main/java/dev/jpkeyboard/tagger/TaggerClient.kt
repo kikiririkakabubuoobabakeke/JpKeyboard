@@ -7,6 +7,7 @@ import android.content.ServiceConnection
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import dev.jpkeyboard.agent.IntentCall
 
@@ -23,6 +24,9 @@ class TaggerClient(private val context: Context) {
     private val pending = HashMap<Int, Pending>()
     private var nextRequestId = 1
     private var bound = false
+    private val crashTimes = ArrayDeque<Long>()
+    private var autoRestartStopped = false
+    private var retryRunnable: Runnable? = null
 
     @Volatile private var service: ITaggerService? = null
     private var deathRecipient: IBinder.DeathRecipient? = null
@@ -52,19 +56,58 @@ class TaggerClient(private val context: Context) {
         }
 
         override fun onBindingDied(name: ComponentName?) {
-            // プロセスが落ちた。unbind してから bind し直す
+            // プロセスが落ちた。unbind してから指数バックオフで再接続する（短時間に繰り返す場合は自動再起動を止める）
             Log.w(TAG, "tagger binding died")
             service = null
             if (bound) {
                 runCatching { context.unbindService(this) }
                 bound = false
             }
-            main.post { start() }
+            failAllPending()
+            scheduleReconnect()
         }
     }
 
-    /** IME の onCreate で呼ぶ。二重 bind しない */
-    fun start() {
+    private fun pruneCrashes(now: Long) {
+        while (crashTimes.isNotEmpty() && now - crashTimes.first() > CRASH_WINDOW_MS) {
+            crashTimes.removeFirst()
+        }
+    }
+
+    private fun scheduleReconnect() {
+        val now = SystemClock.elapsedRealtime()
+        pruneCrashes(now)
+        crashTimes.addLast(now)
+        retryRunnable?.let { main.removeCallbacks(it) }
+        retryRunnable = null
+        if (crashTimes.size >= MAX_CRASHES_IN_WINDOW) {
+            autoRestartStopped = true
+            Log.w(TAG, "tagger crashed ${crashTimes.size} times within 5m; auto-restart stopped")
+            return
+        }
+        val delayMs = BACKOFF_MS[(crashTimes.size - 1).coerceIn(0, BACKOFF_MS.lastIndex)]
+        Log.w(TAG, "restarting tagger in ${delayMs}ms (crash #${crashTimes.size})")
+        val r = Runnable {
+            retryRunnable = null
+            if (!bound && !autoRestartStopped) bindInternal()
+        }
+        retryRunnable = r
+        main.postDelayed(r, delayMs)
+    }
+
+    private fun failAllPending() {
+        val dropped = synchronized(pending) {
+            val copy = pending.values.toList()
+            pending.clear()
+            copy
+        }
+        for (p in dropped) {
+            main.removeCallbacks(p.timeout)
+            main.post { p.onJson(null) }
+        }
+    }
+
+    private fun bindInternal() {
         if (bound) return
         bound = try {
             context.bindService(Intent(context, TaggerService::class.java), connection, Context.BIND_AUTO_CREATE)
@@ -74,9 +117,32 @@ class TaggerClient(private val context: Context) {
         }
     }
 
+    /** IME の onCreate で呼ぶ。二重 bind しない */
+    fun start() {
+        if (bound || retryRunnable != null) return
+        if (autoRestartStopped) {
+            val now = SystemClock.elapsedRealtime()
+            pruneCrashes(now)
+            if (crashTimes.size >= MAX_CRASHES_IN_WINDOW) return
+            autoRestartStopped = false
+        }
+        bindInternal()
+    }
+
+    /** 明示的な再操作でクラッシュ停止状態を解除して再接続する */
+    fun forceStart() {
+        retryRunnable?.let { main.removeCallbacks(it) }
+        retryRunnable = null
+        crashTimes.clear()
+        autoRestartStopped = false
+        bindInternal()
+    }
+
     val isBound: Boolean get() = bound
 
     fun stop() {
+        retryRunnable?.let { main.removeCallbacks(it) }
+        retryRunnable = null
         if (bound) {
             runCatching { context.unbindService(connection) }
             bound = false
@@ -211,5 +277,14 @@ class TaggerClient(private val context: Context) {
 
         /** 認証コードはルールの結果を先に出しているので、待てるだけ待つ */
         const val DEFAULT_CODE_TIMEOUT_MS = 8_000L
+
+        /** クラッシュ回数を数える時間窓（5分） */
+        private const val CRASH_WINDOW_MS = 5 * 60 * 1000L
+
+        /** 時間窓内にこの回数以上クラッシュしたら自動再起動を停止する */
+        private const val MAX_CRASHES_IN_WINDOW = 3
+
+        /** onBindingDied 後の指数バックオフ（ms） */
+        private val BACKOFF_MS = longArrayOf(5_000L, 15_000L, 45_000L)
     }
 }

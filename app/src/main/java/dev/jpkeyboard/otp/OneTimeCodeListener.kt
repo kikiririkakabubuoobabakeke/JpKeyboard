@@ -1,6 +1,7 @@
 package dev.jpkeyboard.otp
 
 import android.app.Notification
+import android.content.SharedPreferences
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import dev.jpkeyboard.settings.Prefs
@@ -11,9 +12,13 @@ import dev.jpkeyboard.settings.Prefs
  */
 class OneTimeCodeListener : NotificationListenerService() {
 
+    private val sp: SharedPreferences by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         if (sbn.packageName == packageName || sbn.isOngoing) return
-        if (!Prefs(this).oneTimeCode) return
+        if (!sp.getBoolean(Prefs.ONE_TIME_CODE, true)) return
         // 通知の時刻（when）か、会話形式なら最後のメッセージの時刻を、届いた時刻にする（残り続けている通知の更新で古いコードを拾わない）
         val n = sbn.notification
         @Suppress("DEPRECATION")

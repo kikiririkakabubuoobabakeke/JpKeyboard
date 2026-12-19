@@ -1,0 +1,2129 @@
+#include "kkc_loop.h"
+#include "kkc_loop_format.h"
+#include "kkc_loop_kernels.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+namespace kkcloop {
+
+namespace {
+
+constexpr int64_t kMask31 = 0x7FFFFFFFLL;
+constexpr int64_t kBosKey = 1;
+
+// ---- UTF-8 helpers (matching core/src/prompt.cpp) ----
+
+bool next_codepoint(std::string_view s, size_t &pos, char32_t &cp) {
+    if (pos >= s.size()) return false;
+    const auto b0 = static_cast<unsigned char>(s[pos]);
+    int len = 1;
+    char32_t min_cp = 0;
+    if (b0 < 0x80) { cp = b0; pos += 1; return true; }
+    if ((b0 & 0xE0) == 0xC0) { len = 2; cp = b0 & 0x1F; min_cp = 0x80; }
+    else if ((b0 & 0xF0) == 0xE0) { len = 3; cp = b0 & 0x0F; min_cp = 0x800; }
+    else if ((b0 & 0xF8) == 0xF0) { len = 4; cp = b0 & 0x07; min_cp = 0x10000; }
+    else { pos += 1; return false; }
+    if (pos + static_cast<size_t>(len) > s.size()) { pos = s.size(); return false; }
+    for (int i = 1; i < len; ++i) {
+        const auto b = static_cast<unsigned char>(s[pos + i]);
+        if ((b & 0xC0) != 0x80) { pos += 1; return false; }
+        cp = (cp << 6) | (b & 0x3F);
+    }
+    if (cp < min_cp || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) { pos += 1; return false; }
+    pos += static_cast<size_t>(len);
+    return true;
+}
+
+void append_utf8(std::string &out, char32_t cp) {
+    if (cp < 0x80) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp < 0x800) {
+        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp < 0x10000) {
+        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else {
+        out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+}
+
+std::string hiragana_to_katakana(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    size_t pos = 0;
+    char32_t cp = 0;
+    while (pos < s.size()) {
+        if (!next_codepoint(s, pos, cp)) continue;
+        if (cp >= 0x3041 && cp <= 0x3096) cp += 0x60;
+        append_utf8(out, cp);
+    }
+    return out;
+}
+
+std::vector<std::string> split_utf8_chars(std::string_view s) {
+    std::vector<std::string> out;
+    size_t pos = 0;
+    char32_t cp = 0;
+    while (pos < s.size()) {
+        size_t start = pos;
+        if (!next_codepoint(s, pos, cp)) continue;
+        out.emplace_back(s.substr(start, pos - start));
+    }
+    return out;
+}
+
+double ms_since(std::chrono::steady_clock::time_point t0) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+float log_sum_exp(const float *logits, int n) {
+    float mx = logits[0];
+    for (int i = 1; i < n; ++i) if (logits[i] > mx) mx = logits[i];
+    double s = 0.0;
+    for (int i = 0; i < n; ++i) s += std::exp(static_cast<double>(logits[i] - mx));
+    return mx + static_cast<float>(std::log(s));
+}
+
+// ---- Model Config & Tokenizer ----
+
+struct NgramCfg {
+    bool enabled = false;
+    std::string kind = "engram";
+    std::vector<int> orders;
+    int heads = 4;
+    int dim = 32;
+    int regions = 1;
+    std::string in_keys = "top1";
+    bool conv = true;
+    std::vector<int> layers;
+    std::string in_loop = "every";
+    int exact_heads = 2;
+    int64_t exact_count = 0;
+    int64_t ng_rows_region = 0;
+    int max_order = 4;
+};
+
+struct LoopCfg {
+    int prelude = 0;
+    int recur = 0;
+    int coda = 0;
+    int T = 1;
+    std::string granularity = "block";
+    bool kv_share = false;
+    bool step_emb = false;
+};
+
+struct ModelCfg {
+    int vocab_size = 0;
+    int d_model = 0;
+    int n_layers = 0;
+    int n_unique = 0;
+    int n_heads = 0;
+    int n_kv_heads = 0;
+    int head_dim = 0;
+    int ffn_dim = 0;
+    float rope_theta = 10000.0f;
+    float rope_frac = 1.0f;
+    int rot_dim = 0;
+    float norm_eps = 1e-5f;
+    std::vector<std::string> layer_types;
+    int window = 64;
+    bool gated_attn = false;
+    bool qk_norm = false;
+    std::string canon;
+    bool has_canon_a = false;
+    bool has_canon_c = false;
+    int entropy_buckets = 8;
+    bool prefix_token = false;
+    bool attn_res = false;
+    bool value_residual = false;
+    NgramCfg ngram;
+    LoopCfg loop;
+
+    std::vector<int> sched;
+    std::vector<int> iters;
+    std::vector<bool> is_rec_unique;
+    std::vector<int> slot_of_sched;
+    int n_kv_slots = 0;
+};
+
+struct Tokenizer {
+    std::vector<std::string> tokens;
+    std::vector<std::string> types;  // special, byte, char, word
+    std::unordered_map<std::string, int32_t> char2id;
+    std::unordered_map<std::string, int32_t> word2id;
+    std::unordered_map<std::string, int32_t> cls2id;
+    std::vector<int32_t> slot_ids;
+    std::unordered_map<int32_t, int> slot_id_to_idx;
+    size_t max_word_bytes = 0;
+
+    int32_t pad = 0, bos = 1, eos = 2, unk = 3, byte0 = 106;
+    int32_t sp_ent = -1, sp_yomi = -1, sp_sub = -1, sp_ex = -1, sp_var = -1;
+    int32_t sp_lctx = -1, sp_hyp = -1, sp_in = -1, sp_out = -1;
+    int32_t sp_newline = -1, sp_tab = -1, sp_prefix = -1, sp_final = -1;
+
+    void encode_chars(std::string_view s, std::vector<int32_t> &out) const {
+        size_t pos = 0;
+        char32_t cp = 0;
+        while (pos < s.size()) {
+            size_t start = pos;
+            if (!next_codepoint(s, pos, cp)) continue;
+            if (cp == '\n') { out.push_back(sp_newline); continue; }
+            if (cp == '\t') { out.push_back(sp_tab); continue; }
+            std::string ch(s.substr(start, pos - start));
+            auto it = char2id.find(ch);
+            if (it != char2id.end()) {
+                out.push_back(it->second);
+            } else {
+                for (unsigned char b : ch) out.push_back(byte0 + static_cast<int32_t>(b));
+            }
+        }
+    }
+
+    void encode_node(std::string_view s, std::vector<int32_t> &out) const {
+        if (!word2id.empty()) {
+            auto it = word2id.find(std::string(s));
+            if (it != word2id.end()) {
+                out.push_back(it->second);
+                return;
+            }
+        }
+        encode_chars(s, out);
+    }
+
+    // Greedy longest-word tokenization for free text (lctx / hyp); identical to char-level when word2id is empty.
+    void encode_text(std::string_view s, std::vector<int32_t> &out) const {
+        if (word2id.empty()) {
+            encode_chars(s, out);
+            return;
+        }
+        auto chars = split_utf8_chars(s);
+        size_t i = 0;
+        while (i < chars.size()) {
+            size_t best_j = 0;
+            int32_t best_id = -1;
+            std::string acc;
+            for (size_t j = i; j < chars.size() && acc.size() + chars[j].size() <= max_word_bytes; ++j) {
+                acc += chars[j];
+                if (j > i) {
+                    auto it = word2id.find(acc);
+                    if (it != word2id.end()) { best_j = j; best_id = it->second; }
+                }
+            }
+            if (best_id >= 0) {
+                out.push_back(best_id);
+                i = best_j + 1;
+            } else {
+                encode_chars(chars[i], out);
+                ++i;
+            }
+        }
+    }
+
+    int32_t cls_token(const std::string &cls) const {
+        auto it = cls2id.find(cls);
+        if (it != cls2id.end()) return it->second;
+        auto ot = cls2id.find("その他");
+        return ot != cls2id.end() ? ot->second : unk;
+    }
+
+    std::string decode(const std::vector<int32_t> &ids, const std::string (&slot_surfaces)[16]) const {
+        std::string out;
+        std::string byte_buf;
+        auto flush_bytes = [&] {
+            if (!byte_buf.empty()) {
+                out += byte_buf;
+                byte_buf.clear();
+            }
+        };
+        for (int32_t id : ids) {
+            if (id < 0 || static_cast<size_t>(id) >= tokens.size()) continue;
+            const std::string &ty = types[static_cast<size_t>(id)];
+            if (ty == "byte") {
+                byte_buf.push_back(static_cast<char>(id - byte0));
+                continue;
+            }
+            flush_bytes();
+            if (ty == "char" || ty == "word") {
+                out += tokens[static_cast<size_t>(id)];
+            } else if (id == sp_newline) {
+                out.push_back('\n');
+            } else if (id == sp_tab) {
+                out.push_back('\t');
+            } else {
+                auto sit = slot_id_to_idx.find(id);
+                if (sit != slot_id_to_idx.end()) {
+                    const std::string &surf = slot_surfaces[sit->second];
+                    out += surf.empty() ? tokens[static_cast<size_t>(id)] : surf;
+                }
+            }
+        }
+        flush_bytes();
+        return out;
+    }
+};
+
+// ---- Weight bindings for fast direct pointer access ----
+
+struct BlockWeights {
+    const float *n1_w = nullptr;
+    TensorView qkv_w;
+    TensorView o_w;
+    TensorView gate_w;
+    const float *gate_b = nullptr;
+    const float *q_norm_w = nullptr;
+    const float *k_norm_w = nullptr;
+    const float *n2_w = nullptr;
+    TensorView up_w;
+    TensorView down_w;
+    const float *canonA_w = nullptr;  // [4, d]
+    const float *canonC_w = nullptr;  // [4, d]
+    bool has_attn = true;
+};
+
+struct EngramWeights {
+    bool present = false;
+    TensorView wk_w;
+    TensorView wv_w;
+    const float *nq_w = nullptr;
+    const float *nk_w = nullptr;
+    const float *conv_w = nullptr;  // [4, d]
+};
+
+struct AttnResWeights {
+    const float *norm_w = nullptr;
+    const float *q = nullptr;
+    const float *bias = nullptr;
+    int bias_len = 0;
+};
+
+}  // namespace
+
+}  // namespace kkcloop
+
+// ------------------------------------------------------------------ C struct definitions
+
+struct kkc_loop_model {
+    // Backing memory (mmap or heap buffer)
+    void *mmap_raw = nullptr;
+    size_t mmap_raw_size = 0;
+    uint8_t *mapped_base = nullptr;
+    size_t mapped_size = 0;
+    bool is_mmap = false;
+#if !defined(_WIN32)
+    int mmap_fd = -1;
+#endif
+    std::vector<uint8_t> heap_buf;
+
+    kkcloop::ModelCfg cfg;
+    kkcloop::Tokenizer tok;
+    std::string quant_mode;
+    bool has_matquant = false;
+    bool has_exact_ngram = false;
+
+    std::unordered_map<std::string, kkcloop::TensorView> tensors;
+
+    // Fast bound pointers
+    kkcloop::TensorView embed_w;
+    const float *ent_emb_w = nullptr;  // [entropy_buckets, d]
+    const float *final_norm_w = nullptr;
+    std::vector<kkcloop::BlockWeights> blocks;
+    std::vector<kkcloop::EngramWeights> engrams;  // indexed by unique layer u
+    const float *loop_step_emb = nullptr;         // [max_T, d]
+    int step_emb_max_T = 0;
+    std::vector<const float *> iter_norm1;        // [u] -> [max_T, d]
+    std::vector<const float *> iter_norm2;        // [u] -> [max_T, d]
+    std::vector<kkcloop::AttnResWeights> attn_res;
+
+    kkcloop::TensorView ng_table;
+    const int64_t *ng_meta = nullptr;             // [L, 4]
+    int ng_L = 0;
+    const int64_t *ng_exact_keys = nullptr;       // [E]
+    int64_t ng_exact_E = 0;
+    int32_t slot0 = -1;
+
+    std::vector<float> rope_inv_freq;             // [rot_dim / 2]
+
+    std::unique_ptr<kkcloop::ThreadPool> pool;
+    std::mutex infer_mutex;
+    std::atomic<uint64_t> cancel_gen{0};
+
+    ~kkc_loop_model() {
+#if !defined(_WIN32)
+        if (is_mmap && mmap_raw) {
+            munmap(mmap_raw, mmap_raw_size);
+        }
+        if (mmap_fd >= 0) {
+            close(mmap_fd);
+        }
+#endif
+    }
+};
+
+struct kkc_loop_session {
+    kkc_loop_model *model = nullptr;
+    int max_ctx = 512;
+    int len = 0;
+    bool fp16_kv = false;
+
+    // KV caches: either FP32 (k_cache/v_cache) or FP16 (k_cache_f16/v_cache_f16)
+    std::vector<std::vector<float>> k_cache;
+    std::vector<std::vector<float>> v_cache;
+    std::vector<std::vector<uint16_t>> k_cache_f16;
+    std::vector<std::vector<uint16_t>> v_cache_f16;
+
+    // Per-scheduled-layer causal conv histories: [n_sched][max_ctx * d_model] (empty if unused)
+    std::vector<std::vector<float>> hist_canon_a;
+    std::vector<std::vector<float>> hist_canon_c;
+    std::vector<std::vector<float>> hist_engram;
+
+    std::vector<int8_t> seg_hist;
+    std::vector<int32_t> key_hist;
+
+    // Prefix cache tracking for automatic O(1) prefix KV reuse
+    std::vector<int32_t> cached_alt_ids;  // [len * 3]
+    std::vector<float> cached_alt_w;      // [len * 3]
+    std::vector<int8_t> cached_seg;       // [len]
+    std::vector<int> cached_step_bits;
+
+    // Scratch buffers reused across forward calls (avoid allocations per token!)
+    std::vector<float> buf_x;
+    std::vector<float> buf_h;
+    std::vector<float> buf_h2;
+    std::vector<float> buf_qkv;
+    std::vector<float> buf_attn_out;
+    std::vector<float> buf_ffn_up;
+    std::vector<float> buf_ffn_mid;
+    std::vector<float> buf_ffn_out;
+    std::vector<float> buf_mem;
+    std::vector<float> buf_mem2;
+    std::vector<float> buf_ek;
+    std::vector<float> buf_ev;
+    std::vector<float> buf_eu;
+    std::vector<float> buf_cos;
+    std::vector<float> buf_sin;
+    std::vector<float> buf_scores;
+    std::vector<float> buf_kn;
+    std::vector<float> buf_logits;
+    std::vector<std::vector<float>> buf_states;
+};
+
+namespace kkcloop {
+
+namespace {
+
+const float *require_f32(const kkc_loop_model *m, const std::string &name) {
+    auto it = m->tensors.find(name);
+    if (it == m->tensors.end() || it->second.dtype != KKCL_DTYPE_F32) return nullptr;
+    return reinterpret_cast<const float *>(it->second.data);
+}
+
+TensorView get_tensor(const kkc_loop_model *m, const std::string &name) {
+    auto it = m->tensors.find(name);
+    return it == m->tensors.end() ? TensorView{} : it->second;
+}
+
+void build_schedule(ModelCfg &cfg) {
+    const auto &lp = cfg.loop;
+    cfg.sched.clear();
+    cfg.iters.clear();
+    if (lp.recur <= 0) {
+        if (lp.granularity == "immediate" && lp.T > 1) {
+            for (int i = 0; i < cfg.n_layers; ++i)
+                for (int t = 0; t < lp.T; ++t) cfg.sched.push_back(i);
+        } else {
+            for (int i = 0; i < cfg.n_layers; ++i) cfg.sched.push_back(i);
+        }
+    } else {
+        for (int i = 0; i < lp.prelude; ++i) cfg.sched.push_back(i);
+        if (lp.granularity == "immediate") {
+            for (int i = lp.prelude; i < lp.prelude + lp.recur; ++i)
+                for (int t = 0; t < lp.T; ++t) cfg.sched.push_back(i);
+        } else {
+            for (int t = 0; t < lp.T; ++t)
+                for (int i = lp.prelude; i < lp.prelude + lp.recur; ++i) cfg.sched.push_back(i);
+        }
+        for (int i = lp.prelude + lp.recur; i < lp.prelude + lp.recur + lp.coda; ++i) cfg.sched.push_back(i);
+    }
+
+    std::vector<int> counts(static_cast<size_t>(cfg.n_unique), 0);
+    for (int u : cfg.sched) {
+        cfg.iters.push_back(counts[static_cast<size_t>(u)]++);
+    }
+
+    cfg.is_rec_unique.assign(static_cast<size_t>(cfg.n_unique), false);
+    if (lp.recur > 0) {
+        for (int u = lp.prelude; u < lp.prelude + lp.recur; ++u) cfg.is_rec_unique[static_cast<size_t>(u)] = true;
+    } else if (lp.granularity == "immediate" && lp.T > 1) {
+        for (int u = 0; u < cfg.n_unique; ++u) cfg.is_rec_unique[static_cast<size_t>(u)] = true;
+    }
+
+    cfg.slot_of_sched.resize(cfg.sched.size());
+    std::unordered_map<int, int> seen_rec;
+    int next_slot = 0;
+    for (size_t si = 0; si < cfg.sched.size(); ++si) {
+        int u = cfg.sched[si];
+        if (lp.kv_share && cfg.is_rec_unique[static_cast<size_t>(u)]) {
+            auto it = seen_rec.find(u);
+            if (it == seen_rec.end()) {
+                seen_rec[u] = next_slot;
+                cfg.slot_of_sched[si] = next_slot++;
+            } else {
+                cfg.slot_of_sched[si] = it->second;
+            }
+        } else {
+            cfg.slot_of_sched[si] = next_slot++;
+        }
+    }
+    cfg.n_kv_slots = next_slot;
+}
+
+bool parse_header(const JsonValue &root, kkc_loop_model *m) {
+    if (!root.is_obj()) return false;
+    m->quant_mode = root["quant_mode"].as_str();
+
+    const JsonValue &jc = root["config"];
+    if (!jc.is_obj()) return false;
+    ModelCfg &c = m->cfg;
+    c.vocab_size = jc["vocab_size"].as_int();
+    c.d_model = jc["d_model"].as_int();
+    c.n_layers = jc["n_layers"].as_int();
+    c.n_heads = jc["n_heads"].as_int();
+    c.n_kv_heads = jc["n_kv_heads"].as_int(c.n_heads);
+    c.head_dim = jc["head_dim"].as_int();
+    c.ffn_dim = jc["ffn_dim"].as_int();
+    if (c.ffn_dim <= 0) {
+        double fm = jc["ffn_mult"].as_double(8.0 / 3.0);
+        c.ffn_dim = static_cast<int>(std::llround(fm * c.d_model / 64.0)) * 64;
+    }
+    c.rope_theta = static_cast<float>(jc["rope_theta"].as_double(10000.0));
+    c.rope_frac = static_cast<float>(jc["rope_frac"].as_double(1.0));
+    c.rot_dim = (static_cast<int>(c.head_dim * c.rope_frac) / 2) * 2;
+    c.norm_eps = static_cast<float>(jc["norm_eps"].as_double(1e-5));
+    c.window = jc["window"].as_int(64);
+    c.gated_attn = jc["gated_attn"].as_bool(false);
+    c.qk_norm = jc["qk_norm"].as_bool(false);
+    c.canon = jc["canon"].as_str();
+    c.has_canon_a = c.canon.find('A') != std::string::npos;
+    c.has_canon_c = c.canon.find('C') != std::string::npos;
+    c.entropy_buckets = jc["entropy_buckets"].as_int(8);
+    c.prefix_token = jc["prefix_token"].as_bool(false);
+    c.attn_res = jc["attn_res"].as_bool(false);
+    c.value_residual = jc["value_residual"].as_bool(false);
+
+    const JsonValue &jl = jc["loop"];
+    c.loop.prelude = jl["prelude"].as_int(0);
+    c.loop.recur = jl["recur"].as_int(0);
+    c.loop.coda = jl["coda"].as_int(0);
+    c.loop.T = jl["T"].as_int(1);
+    c.loop.granularity = jl["granularity"].is_str() ? jl["granularity"].as_str() : "block";
+    c.loop.kv_share = jl["kv_share"].as_bool(false);
+    c.loop.step_emb = jl["step_emb"].as_bool(false);
+
+    c.n_unique = jc["n_unique"].as_int(c.loop.recur > 0 ? (c.loop.prelude + c.loop.recur + c.loop.coda) : c.n_layers);
+    if (jc["layer_types"].is_arr() && !jc["layer_types"].as_arr().empty()) {
+        for (const auto &v : jc["layer_types"].as_arr()) c.layer_types.push_back(v.as_str());
+    } else {
+        c.layer_types.assign(static_cast<size_t>(c.n_unique), "global");
+    }
+
+    const JsonValue &jng = jc["ngram"];
+    c.ngram.enabled = jng["enabled"].as_bool(false);
+    c.ngram.kind = jng["kind"].is_str() ? jng["kind"].as_str() : "engram";
+    if (jng["orders"].is_arr()) {
+        for (const auto &v : jng["orders"].as_arr()) c.ngram.orders.push_back(v.as_int());
+    }
+    c.ngram.max_order = 1;
+    for (int o : c.ngram.orders) if (o > c.ngram.max_order) c.ngram.max_order = o;
+    c.ngram.heads = jng["heads"].as_int(4);
+    c.ngram.dim = jng["dim"].as_int(32);
+    c.ngram.regions = jng["regions"].as_int(1);
+    c.ngram.in_keys = jng["in_keys"].is_str() ? jng["in_keys"].as_str() : "top1";
+    c.ngram.conv = jng["conv"].as_bool(true);
+    if (jng["layers"].is_arr()) {
+        for (const auto &v : jng["layers"].as_arr()) c.ngram.layers.push_back(v.as_int());
+    }
+    c.ngram.in_loop = jng["in_loop"].is_str() ? jng["in_loop"].as_str() : "every";
+    c.ngram.exact_heads = jng["exact_heads"].as_int(2);
+    c.ngram.exact_count = jng["exact_count"].as_i64(0);
+    c.ngram.ng_rows_region = jng["ng_rows_region"].as_i64(0);
+
+    build_schedule(c);
+
+    // Tokenizer
+    const JsonValue &jt = root["tokenizer"];
+    if (!jt.is_obj()) return false;
+    Tokenizer &tk = m->tok;
+    const auto &jtoks = jt["tokens"].as_arr();
+    const auto &jtypes = jt["types"].as_arr();
+    if (jtoks.size() != jtypes.size() || jtoks.empty()) return false;
+    tk.tokens.reserve(jtoks.size());
+    tk.types.reserve(jtypes.size());
+    for (size_t i = 0; i < jtoks.size(); ++i) {
+        tk.tokens.push_back(jtoks[i].as_str());
+        tk.types.push_back(jtypes[i].as_str());
+        const auto &ty = tk.types.back();
+        const auto &tstr = tk.tokens.back();
+        if (ty == "char") {
+            tk.char2id[tstr] = static_cast<int32_t>(i);
+        } else if (ty == "word") {
+            tk.word2id[tstr] = static_cast<int32_t>(i);
+            if (tstr.size() > tk.max_word_bytes) tk.max_word_bytes = tstr.size();
+        }
+    }
+    for (size_t k = 0; k < jt["slot_ids"].as_arr().size(); ++k) {
+        int32_t sid = jt["slot_ids"].as_arr()[k].as_int();
+        tk.slot_ids.push_back(sid);
+        tk.slot_id_to_idx[sid] = static_cast<int>(k);
+    }
+    m->slot0 = tk.slot_ids.empty() ? -1 : tk.slot_ids[0];
+
+    const JsonValue &jsp = jt["special_ids"];
+    tk.pad = jsp["pad"].as_int(0);
+    tk.bos = jsp["bos"].as_int(1);
+    tk.eos = jsp["eos"].as_int(2);
+    tk.unk = jsp["unk"].as_int(3);
+    tk.byte0 = jsp["byte0"].as_int(106);
+    tk.sp_ent = jsp["ent"].as_int(-1);
+    tk.sp_yomi = jsp["yomi"].as_int(-1);
+    tk.sp_sub = jsp["sub"].as_int(-1);
+    tk.sp_ex = jsp["ex"].as_int(-1);
+    tk.sp_var = jsp["var"].as_int(-1);
+    tk.sp_lctx = jsp["lctx"].as_int(-1);
+    tk.sp_hyp = jsp["hyp"].as_int(-1);
+    tk.sp_in = jsp["in"].as_int(-1);
+    tk.sp_out = jsp["out"].as_int(-1);
+    tk.sp_newline = jsp["newline"].as_int(-1);
+    tk.sp_tab = jsp["tab"].as_int(-1);
+    tk.sp_prefix = jsp["prefix_mode"].as_int(-1);
+    tk.sp_final = jsp["final_mode"].as_int(-1);
+
+    for (const auto &kv : jt["cls_ids"].as_obj()) {
+        tk.cls2id[kv.first] = kv.second.as_int();
+    }
+
+    // RoPE inverse frequencies
+    const int half = c.rot_dim / 2;
+    m->rope_inv_freq.resize(static_cast<size_t>(half));
+    for (int i = 0; i < half; ++i) {
+        m->rope_inv_freq[static_cast<size_t>(i)] =
+            1.0f / std::pow(c.rope_theta, static_cast<float>(2 * i) / static_cast<float>(c.rot_dim));
+    }
+    return true;
+}
+
+bool bind_weights(kkc_loop_model *m) {
+    const ModelCfg &c = m->cfg;
+    m->embed_w = get_tensor(m, "embed.weight");
+    m->ent_emb_w = require_f32(m, "ent_emb.weight");
+    m->final_norm_w = require_f32(m, "norm.weight");
+    if (!m->embed_w.valid() || !m->ent_emb_w || !m->final_norm_w) return false;
+
+    m->blocks.resize(static_cast<size_t>(c.n_unique));
+    for (int u = 0; u < c.n_unique; ++u) {
+        BlockWeights &bw = m->blocks[static_cast<size_t>(u)];
+        std::string p = "blocks." + std::to_string(u) + ".";
+        bw.has_attn = (c.layer_types[static_cast<size_t>(u)] != "none");
+        if (bw.has_attn) {
+            bw.n1_w = require_f32(m, p + "n1.weight");
+            bw.qkv_w = get_tensor(m, p + "attn.qkv.weight");
+            bw.o_w = get_tensor(m, p + "attn.o.weight");
+            if (!bw.n1_w || !bw.qkv_w.valid() || !bw.o_w.valid()) return false;
+            if (c.gated_attn) {
+                bw.gate_w = get_tensor(m, p + "attn.gate.weight");
+                bw.gate_b = require_f32(m, p + "attn.gate.bias");
+            }
+            if (c.qk_norm) {
+                bw.q_norm_w = require_f32(m, p + "attn.q_norm.weight");
+                bw.k_norm_w = require_f32(m, p + "attn.k_norm.weight");
+            }
+            if (c.has_canon_a) {
+                bw.canonA_w = require_f32(m, p + "canonA.w");
+                if (!bw.canonA_w) return false;
+            }
+        }
+        bw.n2_w = require_f32(m, p + "n2.weight");
+        bw.up_w = get_tensor(m, p + "up.weight");
+        bw.down_w = get_tensor(m, p + "down.weight");
+        if (!bw.n2_w || !bw.up_w.valid() || !bw.down_w.valid()) return false;
+        if (c.has_canon_c) {
+            bw.canonC_w = require_f32(m, p + "canonC.w");
+            if (!bw.canonC_w) return false;
+        }
+    }
+
+    // Engram
+    m->engrams.resize(static_cast<size_t>(c.n_unique));
+    if (c.ngram.enabled) {
+        m->ng_table = get_tensor(m, "ng_table");
+        auto mt = get_tensor(m, "ng_meta");
+        if (!m->ng_table.valid() || !mt.valid() || mt.dtype != KKCL_DTYPE_I64) return false;
+        m->ng_meta = reinterpret_cast<const int64_t *>(mt.data);
+        m->ng_L = static_cast<int>(mt.rows());
+
+        auto ex = get_tensor(m, "ng_exact_keys");
+        if (ex.valid() && ex.dtype == KKCL_DTYPE_I64 && ex.rows() > 0) {
+            m->ng_exact_keys = reinterpret_cast<const int64_t *>(ex.data);
+            m->ng_exact_E = static_cast<int64_t>(ex.rows());
+            m->has_exact_ngram = true;
+        }
+        for (int u : c.ngram.layers) {
+            if (u < 0 || u >= c.n_unique) return false;
+            EngramWeights &ew = m->engrams[static_cast<size_t>(u)];
+            std::string p = "engram." + std::to_string(u) + ".";
+            ew.present = true;
+            ew.wv_w = get_tensor(m, p + "wv.weight");
+            if (!ew.wv_w.valid()) return false;
+            if (c.ngram.kind == "engram") {
+                ew.wk_w = get_tensor(m, p + "wk.weight");
+                ew.nq_w = require_f32(m, p + "nq.weight");
+                ew.nk_w = require_f32(m, p + "nk.weight");
+                if (!ew.wk_w.valid() || !ew.nq_w || !ew.nk_w) return false;
+                if (c.ngram.conv) {
+                    ew.conv_w = require_f32(m, p + "conv.w");
+                    if (!ew.conv_w) return false;
+                }
+            }
+        }
+    }
+
+    // StepEmb + iter_norm
+    m->iter_norm1.assign(static_cast<size_t>(c.n_unique), nullptr);
+    m->iter_norm2.assign(static_cast<size_t>(c.n_unique), nullptr);
+    if (c.loop.step_emb) {
+        auto se = get_tensor(m, "loop_step_emb");
+        if (se.valid() && se.dtype == KKCL_DTYPE_F32) {
+            m->loop_step_emb = reinterpret_cast<const float *>(se.data);
+            m->step_emb_max_T = static_cast<int>(se.rows());
+            for (int u = 0; u < c.n_unique; ++u) {
+                if (!c.is_rec_unique[static_cast<size_t>(u)]) continue;
+                m->iter_norm1[static_cast<size_t>(u)] = require_f32(m, "iter_norm1." + std::to_string(u));
+                m->iter_norm2[static_cast<size_t>(u)] = require_f32(m, "iter_norm2." + std::to_string(u));
+            }
+        }
+    }
+
+    // AttnRes pools
+    if (c.attn_res) {
+        for (size_t idx = 0;; ++idx) {
+            std::string p = "attn_res_pools." + std::to_string(idx) + ".";
+            auto qv = get_tensor(m, p + "q");
+            if (!qv.valid()) break;
+            auto bv = get_tensor(m, p + "bias");
+            const float *nw = require_f32(m, p + "norm.weight");
+            if (!bv.valid() || !nw) return false;
+            AttnResWeights ar;
+            ar.norm_w = nw;
+            ar.q = reinterpret_cast<const float *>(qv.data);
+            ar.bias = reinterpret_cast<const float *>(bv.data);
+            ar.bias_len = static_cast<int>(bv.rows());
+            m->attn_res.push_back(ar);
+        }
+        if (m->attn_res.empty()) return false;
+    }
+
+    return true;
+}
+
+// ---- Forward primitives ----
+
+void apply_rope_vec(float *vec, const float *cos_p, const float *sin_p, int rot_dim) {
+    const int half = rot_dim / 2;
+    for (int i = 0; i < half; ++i) {
+        float a = vec[i];
+        float b = vec[i + half];
+        float c = cos_p[i];
+        float s = sin_p[i];
+        vec[i] = a * c - b * s;
+        vec[i + half] = b * c + a * s;
+    }
+}
+
+void causal_taps_step(const float *x, int M, int d, int cur_len, int max_ctx,
+                      const float *w, int taps, int dil, bool act_silu,
+                      std::vector<float> &hist, float *out_residual) {
+    // 1. Write new inputs into causal history buffer first
+    for (int m = 0; m < M; ++m) {
+        int p = std::min(cur_len + m, max_ctx - 1);
+        std::memcpy(hist.data() + static_cast<size_t>(p) * d, x + static_cast<size_t>(m) * d, static_cast<size_t>(d) * sizeof(float));
+    }
+    // 2. Compute depthwise causal conv + residual add: out = x + (silu(conv) or conv)
+    for (int m = 0; m < M; ++m) {
+        int p = cur_len + m;
+        float *yo = out_residual + static_cast<size_t>(m) * d;
+        const float *xm = x + static_cast<size_t>(m) * d;
+        // Initialize conv accumulator with tap 0 (always valid since p >= 0)
+        const float *w0 = w;
+        const float *h0 = hist.data() + static_cast<size_t>(std::min(p, max_ctx - 1)) * d;
+        std::vector<float> conv(static_cast<size_t>(d));
+        for (int i = 0; i < d; ++i) conv[static_cast<size_t>(i)] = h0[i] * w0[i];
+        for (int j = 1; j < taps; ++j) {
+            int sp = p - j * dil;
+            if (sp < 0) break;
+            const float *wj = w + static_cast<size_t>(j) * d;
+            const float *hj = hist.data() + static_cast<size_t>(std::min(sp, max_ctx - 1)) * d;
+            for (int i = 0; i < d; ++i) conv[static_cast<size_t>(i)] += hj[i] * wj[i];
+        }
+        if (act_silu) {
+            for (int i = 0; i < d; ++i) {
+                float v = conv[static_cast<size_t>(i)];
+                yo[i] = xm[i] + v / (1.0f + std::exp(-v));
+            }
+        } else {
+            for (int i = 0; i < d; ++i) {
+                yo[i] = xm[i] + conv[static_cast<size_t>(i)];
+            }
+        }
+    }
+}
+
+void gather_ngram_step(const kkc_loop_model *m,
+                       const std::vector<int32_t> &key_hist,
+                       int cur_len, int M,
+                       const int8_t *seg,
+                       const int32_t *cur_keys_override,
+                       float *mem_out) {
+    const NgramCfg &g = m->cfg.ngram;
+    const int L = m->ng_L;
+    const int D = g.dim;
+    const int mem_dim = L * D;
+    const int maxn = g.max_order;
+    const int64_t E = m->ng_exact_E;
+    const int64_t exact_total_rows = E * static_cast<int64_t>(g.exact_heads);
+    const int n_ord = static_cast<int>(g.orders.size());
+
+    std::vector<int64_t> prev(static_cast<size_t>(maxn));
+    std::vector<int64_t> idx(static_cast<size_t>(L));
+
+    for (int t = 0; t < M; ++t) {
+        const int p = cur_len + t;
+        const int64_t reg = (g.regions == 2 && seg[t] == KKC_SEG_IN) ? 1LL : 0LL;
+
+        for (int j = 0; j < maxn; ++j) {
+            if (p >= j) {
+                if (j == 0 && cur_keys_override != nullptr) {
+                    prev[0] = static_cast<int64_t>(cur_keys_override[t]);
+                } else {
+                    prev[static_cast<size_t>(j)] = static_cast<int64_t>(key_hist[static_cast<size_t>(p - j)]);
+                }
+            } else {
+                prev[static_cast<size_t>(j)] = kBosKey;
+            }
+        }
+
+        // Hash indices for all L = n_ord * heads lookups
+        for (int l = 0; l < L; ++l) {
+            const int64_t n = m->ng_meta[l * 4 + 0];
+            const int64_t mult = m->ng_meta[l * 4 + 1];
+            const int64_t size = m->ng_meta[l * 4 + 2];
+            const int64_t off = m->ng_meta[l * 4 + 3];
+            int64_t h = mult;
+            for (int j = 0; j < n; ++j) {
+                h = ((h ^ (prev[static_cast<size_t>(j)] + 1)) * mult) & kMask31;
+            }
+            idx[static_cast<size_t>(l)] = (h % size) + off + reg * g.ng_rows_region + exact_total_rows;
+        }
+
+        // Exact + Hash hybrid override via O(log E) binary search on sorted ng_exact_keys
+        if (E > 0 && g.exact_heads > 0) {
+            const int64_t reg_bits = reg << 56;
+            for (int oi = 0; oi < n_ord; ++oi) {
+                const int o = g.orders[static_cast<size_t>(oi)];
+                int64_t q = (static_cast<int64_t>(o) << 57) | reg_bits | prev[0];
+                for (int j = 1; j < o; ++j) {
+                    q |= (prev[static_cast<size_t>(j)] << (14 * j));
+                }
+                const int64_t *it = std::lower_bound(m->ng_exact_keys, m->ng_exact_keys + E, q);
+                if (it != m->ng_exact_keys + E && *it == q) {
+                    const int64_t sp = static_cast<int64_t>(it - m->ng_exact_keys);
+                    const int64_t base = sp * static_cast<int64_t>(g.exact_heads);
+                    for (int hh = 0; hh < g.exact_heads; ++hh) {
+                        idx[static_cast<size_t>(oi * g.heads + hh)] = base + hh;
+                    }
+                }
+            }
+        }
+
+        float *out_row = mem_out + static_cast<size_t>(t) * mem_dim;
+        for (int l = 0; l < L; ++l) {
+            dequant_row(m->ng_table, static_cast<size_t>(idx[static_cast<size_t>(l)]), out_row + l * D);
+        }
+    }
+}
+
+bool is_cancelled(const kkc_loop_model *m, uint64_t start_gen) {
+    return m->cancel_gen.load(std::memory_order_relaxed) != start_gen;
+}
+
+// Core incremental forward pass (assumes caller holds model->infer_mutex)
+int run_forward_step_locked(kkc_loop_session *s,
+                            const int32_t *alt_ids,
+                            const float *alt_w,
+                            const int8_t *seg,
+                            int M,
+                            const int *step_bits,
+                            int n_step_bits,
+                            float *logits_out,
+                            int all_logits,
+                            uint64_t start_gen) {
+    kkc_loop_model *m = s->model;
+    const ModelCfg &c = m->cfg;
+    if (M <= 0 || s->len + M > s->max_ctx) return KKC_LOOP_ERR_INVALID;
+    if (is_cancelled(m, start_gen)) return KKC_LOOP_CANCELLED;
+
+    const int cur_len = s->len;
+    const int d = c.d_model;
+    const int H = c.n_heads;
+    const int Hk = c.n_kv_heads;
+    const int hd = c.head_dim;
+    const int qkv_dim = (H + 2 * Hk) * hd;
+    const int ffn_dim = c.ffn_dim;
+    const size_t Md = static_cast<size_t>(M) * d;
+
+    // Ensure scratch buffers
+    s->buf_x.resize(Md);
+    s->buf_h.resize(Md);
+    s->buf_h2.resize(Md);
+    s->buf_qkv.resize(static_cast<size_t>(M) * qkv_dim);
+    s->buf_attn_out.resize(static_cast<size_t>(M) * H * hd);
+    s->buf_ffn_up.resize(static_cast<size_t>(M) * 2 * ffn_dim);
+    s->buf_ffn_mid.resize(static_cast<size_t>(M) * ffn_dim);
+    s->buf_ffn_out.resize(Md);
+
+    // 1. Soft keystroke input embedding + entropy bucket embedding (embed_in)
+    std::vector<float> tmp_emb(static_cast<size_t>(d));
+    const float inv_log3 = 1.0f / std::log(3.0f);
+    for (int t = 0; t < M; ++t) {
+        float *x0 = s->buf_x.data() + static_cast<size_t>(t) * d;
+        std::memset(x0, 0, static_cast<size_t>(d) * sizeof(float));
+        float ent = 0.0f;
+        for (int j = 0; j < 3; ++j) {
+            const float wj = alt_w[t * 3 + j];
+            const float wc = std::max(wj, 1e-9f);
+            ent -= wj * std::log(wc);
+            if (wj != 0.0f) {
+                int32_t tid = std::max(0, std::min(c.vocab_size - 1, alt_ids[t * 3 + j]));
+                dequant_row(m->embed_w, static_cast<size_t>(tid), tmp_emb.data());
+                axpy_f32(x0, tmp_emb.data(), wj, d);
+            }
+        }
+        int bucket = 0;
+        if (ent > 1e-6f && c.entropy_buckets > 2) {
+            int b = static_cast<int>(ent * inv_log3 * static_cast<float>(c.entropy_buckets - 2));
+            bucket = 1 + std::max(0, std::min(c.entropy_buckets - 2, b));
+        }
+        const float *eb = m->ent_emb_w + static_cast<size_t>(bucket) * d;
+        axpy_f32(x0, eb, 1.0f, d);
+
+        // Save segment history
+        s->seg_hist[static_cast<size_t>(cur_len + t)] = seg[t];
+    }
+
+    // 2. N-gram / Engram memory gather
+    bool has_mem = false;
+    if (c.ngram.enabled) {
+        has_mem = true;
+        const int mem_dim = m->ng_L * c.ngram.dim;
+        s->buf_mem.resize(static_cast<size_t>(M) * mem_dim);
+        for (int t = 0; t < M; ++t) {
+            int32_t k = alt_ids[t * 3 + 0];
+            if (m->slot0 >= 0 && m->tok.slot_id_to_idx.count(k)) k = m->slot0;
+            s->key_hist[static_cast<size_t>(cur_len + t)] = k;
+        }
+        gather_ngram_step(m, s->key_hist, cur_len, M, seg, nullptr, s->buf_mem.data());
+        if (c.ngram.in_keys == "top2") {
+            bool any_w2 = false;
+            for (int t = 0; t < M; ++t) if (alt_w[t * 3 + 1] > 0.0f) { any_w2 = true; break; }
+            if (any_w2) {
+                std::vector<int32_t> cur2(static_cast<size_t>(M));
+                for (int t = 0; t < M; ++t) {
+                    int32_t k2 = (alt_w[t * 3 + 1] > 0.0f) ? alt_ids[t * 3 + 1] : s->key_hist[static_cast<size_t>(cur_len + t)];
+                    if (m->slot0 >= 0 && m->tok.slot_id_to_idx.count(k2)) k2 = m->slot0;
+                    cur2[static_cast<size_t>(t)] = k2;
+                }
+                s->buf_mem2.resize(static_cast<size_t>(M) * mem_dim);
+                gather_ngram_step(m, s->key_hist, cur_len, M, seg, cur2.data(), s->buf_mem2.data());
+                for (int t = 0; t < M; ++t) {
+                    float w2 = alt_w[t * 3 + 1];
+                    if (w2 > 0.0f) {
+                        float w1 = alt_w[t * 3 + 0];
+                        float denom = std::max(w1 + w2, 1e-6f);
+                        float a = w1 / denom, b = w2 / denom;
+                        float *m1 = s->buf_mem.data() + static_cast<size_t>(t) * mem_dim;
+                        const float *m2 = s->buf_mem2.data() + static_cast<size_t>(t) * mem_dim;
+                        for (int i = 0; i < mem_dim; ++i) m1[i] = a * m1[i] + b * m2[i];
+                    }
+                }
+            }
+        } else if (c.ngram.in_keys == "off") {
+            for (int t = 0; t < M; ++t) {
+                if (seg[t] == KKC_SEG_IN) {
+                    std::memset(s->buf_mem.data() + static_cast<size_t>(t) * mem_dim, 0, static_cast<size_t>(mem_dim) * sizeof(float));
+                }
+            }
+        }
+    }
+
+    // 3. RoPE cos / sin tables for positions [cur_len .. cur_len + M - 1]
+    const int half = c.rot_dim / 2;
+    s->buf_cos.resize(static_cast<size_t>(M) * half);
+    s->buf_sin.resize(static_cast<size_t>(M) * half);
+    for (int t = 0; t < M; ++t) {
+        const float pos_f = static_cast<float>(cur_len + t);
+        float *cp = s->buf_cos.data() + static_cast<size_t>(t) * half;
+        float *sp = s->buf_sin.data() + static_cast<size_t>(t) * half;
+        for (int i = 0; i < half; ++i) {
+            float ang = pos_f * m->rope_inv_freq[static_cast<size_t>(i)];
+            cp[i] = std::cos(ang);
+            sp[i] = std::sin(ang);
+        }
+    }
+
+    // 4. AttnRes state history
+    const size_t n_sched = c.sched.size();
+    if (c.attn_res) {
+        if (s->buf_states.size() < n_sched + 1) s->buf_states.resize(n_sched + 1);
+        s->buf_states[0].assign(s->buf_x.begin(), s->buf_x.end());
+        s->buf_kn.resize(static_cast<size_t>(d));
+    }
+
+    auto apply_attn_res = [&](size_t pool_idx, size_t n_states) {
+        const AttnResWeights &ar = m->attn_res[std::min(pool_idx, m->attn_res.size() - 1)];
+        const float inv_sqrt_d = 1.0f / std::sqrt(static_cast<float>(d));
+        std::vector<float> scores(n_states);
+        const int K = static_cast<int>(n_states);
+        for (int t = 0; t < M; ++t) {
+            float mx = -std::numeric_limits<float>::infinity();
+            for (int k = 0; k < K; ++k) {
+                const float *sk = s->buf_states[static_cast<size_t>(k)].data() + static_cast<size_t>(t) * d;
+                rms_norm_vec(sk, ar.norm_w, nullptr, c.norm_eps, d, s->buf_kn.data());
+                float sc = dot_f32(s->buf_kn.data(), ar.q, d) * inv_sqrt_d;
+                if (K <= ar.bias_len) {
+                    sc += ar.bias[ar.bias_len - K + k];
+                } else {
+                    int pad = K - ar.bias_len;
+                    if (k >= pad) sc += ar.bias[k - pad];
+                }
+                scores[static_cast<size_t>(k)] = sc;
+                if (sc > mx) mx = sc;
+            }
+            float sum = 0.0f;
+            for (int k = 0; k < K; ++k) {
+                scores[static_cast<size_t>(k)] = std::exp(scores[static_cast<size_t>(k)] - mx);
+                sum += scores[static_cast<size_t>(k)];
+            }
+            float inv = 1.0f / sum;
+            float *xt = s->buf_x.data() + static_cast<size_t>(t) * d;
+            std::memset(xt, 0, static_cast<size_t>(d) * sizeof(float));
+            for (int k = 0; k < K; ++k) {
+                axpy_f32(xt, s->buf_states[static_cast<size_t>(k)].data() + static_cast<size_t>(t) * d,
+                         scores[static_cast<size_t>(k)] * inv, d);
+            }
+        }
+    };
+
+    const float inv_sqrt_hd = 1.0f / std::sqrt(static_cast<float>(hd));
+    const float inv_sqrt_d = 1.0f / std::sqrt(static_cast<float>(d));
+    const int gqa_rep = H / Hk;
+    s->buf_scores.resize(static_cast<size_t>(cur_len + M));
+
+    // 5. Scheduled layer loop
+    for (size_t si = 0; si < n_sched; ++si) {
+        if (is_cancelled(m, start_gen)) return KKC_LOOP_CANCELLED;
+        const int u = c.sched[si];
+        const int it = c.iters[si];
+        const bool is_rec = c.is_rec_unique[static_cast<size_t>(u)];
+
+        // Determine MatQuant active bits for this iteration
+        int active_bits = 4;
+        if (is_rec && step_bits && n_step_bits > 0) {
+            int bi = std::max(0, std::min(n_step_bits - 1, it));
+            active_bits = std::max(2, std::min(4, step_bits[bi]));
+        }
+
+        // AttnRes before layer si > 0
+        if (c.attn_res && si > 0) {
+            apply_attn_res(si - 1, si + 1);
+        }
+
+        // StepEmb at loop entry
+        if (m->loop_step_emb && is_rec) {
+            bool apply_sb = !(c.loop.recur > 0 && c.loop.granularity == "block" && u != c.loop.prelude);
+            if (apply_sb) {
+                int it_c = std::min(it, m->step_emb_max_T - 1);
+                const float *sb = m->loop_step_emb + static_cast<size_t>(it_c) * d;
+                for (int t = 0; t < M; ++t) {
+                    axpy_f32(s->buf_x.data() + static_cast<size_t>(t) * d, sb, 1.0f, d);
+                }
+            }
+        }
+
+        // Engram fusion
+        if (has_mem && m->engrams[static_cast<size_t>(u)].present &&
+            (it == 0 || c.ngram.in_loop == "every")) {
+            const EngramWeights &ew = m->engrams[static_cast<size_t>(u)];
+            s->buf_ev.resize(Md);
+            linear_forward(*m->pool, ew.wv_w, s->buf_mem.data(), M, s->buf_ev.data());
+            if (c.ngram.kind == "engram") {
+                s->buf_ek.resize(Md);
+                s->buf_eu.resize(Md);
+                linear_forward(*m->pool, ew.wk_w, s->buf_mem.data(), M, s->buf_ek.data());
+                std::vector<float> qn(static_cast<size_t>(d)), kn(static_cast<size_t>(d));
+                for (int t = 0; t < M; ++t) {
+                    const float *xt = s->buf_x.data() + static_cast<size_t>(t) * d;
+                    const float *kt = s->buf_ek.data() + static_cast<size_t>(t) * d;
+                    const float *vt = s->buf_ev.data() + static_cast<size_t>(t) * d;
+                    float *ut = s->buf_eu.data() + static_cast<size_t>(t) * d;
+                    // Engram nq/nk use RMSNorm(d) default eps=1e-5
+                    rms_norm_vec(xt, ew.nq_w, nullptr, 1e-5f, d, qn.data());
+                    rms_norm_vec(kt, ew.nk_w, nullptr, 1e-5f, d, kn.data());
+                    float g_logit = dot_f32(qn.data(), kn.data(), d) * inv_sqrt_d;
+                    float gate = 1.0f / (1.0f + std::exp(-g_logit));
+                    for (int i = 0; i < d; ++i) ut[i] = gate * vt[i];
+                }
+                if (ew.conv_w) {
+                    // u = u + silu(conv(u))
+                    causal_taps_step(s->buf_eu.data(), M, d, cur_len, s->max_ctx,
+                                     ew.conv_w, 4, c.ngram.max_order, true,
+                                     s->hist_engram[si], s->buf_h2.data());
+                    for (size_t i = 0; i < Md; ++i) s->buf_x[i] += s->buf_h2[i];
+                } else {
+                    for (size_t i = 0; i < Md; ++i) s->buf_x[i] += s->buf_eu[i];
+                }
+            } else {
+                for (size_t i = 0; i < Md; ++i) s->buf_x[i] += s->buf_ev[i];
+            }
+        }
+
+        // Block u
+        const BlockWeights &bw = m->blocks[static_cast<size_t>(u)];
+        const float *dn1 = nullptr;
+        const float *dn2 = nullptr;
+        if (m->loop_step_emb && is_rec) {
+            int it_c = std::min(it, m->step_emb_max_T - 1);
+            if (m->iter_norm1[static_cast<size_t>(u)]) {
+                dn1 = m->iter_norm1[static_cast<size_t>(u)] + static_cast<size_t>(it_c) * d;
+            }
+            if (m->iter_norm2[static_cast<size_t>(u)]) {
+                dn2 = m->iter_norm2[static_cast<size_t>(u)] + static_cast<size_t>(it_c) * d;
+            }
+        }
+
+        // ---- Attention sub-layer ----
+        if (bw.has_attn) {
+            for (int t = 0; t < M; ++t) {
+                rms_norm_vec(s->buf_x.data() + static_cast<size_t>(t) * d, bw.n1_w, dn1, c.norm_eps, d,
+                             s->buf_h.data() + static_cast<size_t>(t) * d);
+            }
+            const float *attn_in = s->buf_h.data();
+            if (bw.canonA_w) {
+                causal_taps_step(s->buf_h.data(), M, d, cur_len, s->max_ctx,
+                                 bw.canonA_w, 4, 1, false,
+                                 s->hist_canon_a[si], s->buf_h2.data());
+                attn_in = s->buf_h2.data();
+            }
+
+            linear_forward(*m->pool, bw.qkv_w, attn_in, M, s->buf_qkv.data(), active_bits);
+
+            const int slot = c.slot_of_sched[si];
+            float *ck = s->fp16_kv ? nullptr : s->k_cache[static_cast<size_t>(slot)].data();
+            float *cv = s->fp16_kv ? nullptr : s->v_cache[static_cast<size_t>(slot)].data();
+            uint16_t *ck16 = s->fp16_kv ? s->k_cache_f16[static_cast<size_t>(slot)].data() : nullptr;
+            uint16_t *cv16 = s->fp16_kv ? s->v_cache_f16[static_cast<size_t>(slot)].data() : nullptr;
+            const size_t kv_stride = static_cast<size_t>(Hk) * hd;
+
+            // Optional QK-norm, RoPE, and KV cache write
+            for (int t = 0; t < M; ++t) {
+                float *q_base = s->buf_qkv.data() + static_cast<size_t>(t) * qkv_dim;
+                float *k_base = q_base + H * hd;
+                float *v_base = k_base + Hk * hd;
+                const float *cp = s->buf_cos.data() + static_cast<size_t>(t) * half;
+                const float *sp = s->buf_sin.data() + static_cast<size_t>(t) * half;
+
+                for (int h = 0; h < H; ++h) {
+                    float *qh = q_base + h * hd;
+                    if (bw.q_norm_w) rms_norm_vec(qh, bw.q_norm_w, nullptr, c.norm_eps, hd, qh);
+                    if (c.rot_dim > 0) apply_rope_vec(qh, cp, sp, c.rot_dim);
+                }
+                const size_t wpos = static_cast<size_t>(std::min(cur_len + t, s->max_ctx - 1));
+                for (int kh = 0; kh < Hk; ++kh) {
+                    float *k_vec = k_base + kh * hd;
+                    if (bw.k_norm_w) rms_norm_vec(k_vec, bw.k_norm_w, nullptr, c.norm_eps, hd, k_vec);
+                    if (c.rot_dim > 0) apply_rope_vec(k_vec, cp, sp, c.rot_dim);
+                    if (s->fp16_kv) {
+                        fp32_to_fp16_vec(k_vec, ck16 + wpos * kv_stride + kh * hd, hd);
+                        fp32_to_fp16_vec(v_base + kh * hd, cv16 + wpos * kv_stride + kh * hd, hd);
+                    } else {
+                        std::memcpy(ck + wpos * kv_stride + kh * hd, k_vec, static_cast<size_t>(hd) * sizeof(float));
+                        std::memcpy(cv + wpos * kv_stride + kh * hd, v_base + kh * hd, static_cast<size_t>(hd) * sizeof(float));
+                    }
+                }
+            }
+
+            // Scaled dot-product attention (global / local / segment)
+            const std::string &ltype = c.layer_types[static_cast<size_t>(u)];
+            const bool is_local = (ltype == "local");
+            const bool is_segment = (ltype == "segment");
+
+            auto run_head = [&](int t, int h) {
+                const int p = cur_len + t;
+                const int kh = h / gqa_rep;
+                const float *qh = s->buf_qkv.data() + static_cast<size_t>(t) * qkv_dim + h * hd;
+                float *oh = s->buf_attn_out.data() + static_cast<size_t>(t) * H * hd + h * hd;
+                std::memset(oh, 0, static_cast<size_t>(hd) * sizeof(float));
+
+                const int t_start = is_local ? std::max(0, p - c.window + 1) : 0;
+                std::vector<float> sc_local(static_cast<size_t>(p + 1));
+                float mx = -std::numeric_limits<float>::infinity();
+                for (int kv = t_start; kv <= p; ++kv) {
+                    if (is_segment) {
+                        int8_t ks = s->seg_hist[static_cast<size_t>(kv)];
+                        bool full = (ks == 0 || ks == 2 || ks == 3);
+                        if (!full && (p - kv >= c.window)) {
+                            sc_local[static_cast<size_t>(kv)] = -std::numeric_limits<float>::infinity();
+                            continue;
+                        }
+                    }
+                    float sc = s->fp16_kv
+                        ? dot_f32_f16(qh, ck16 + static_cast<size_t>(kv) * kv_stride + kh * hd, hd) * inv_sqrt_hd
+                        : dot_f32(qh, ck + static_cast<size_t>(kv) * kv_stride + kh * hd, hd) * inv_sqrt_hd;
+                    sc_local[static_cast<size_t>(kv)] = sc;
+                    if (sc > mx) mx = sc;
+                }
+                float sum = 0.0f;
+                for (int kv = t_start; kv <= p; ++kv) {
+                    float sc = sc_local[static_cast<size_t>(kv)];
+                    if (sc > -1e30f) {
+                        float w = std::exp(sc - mx);
+                        sc_local[static_cast<size_t>(kv)] = w;
+                        sum += w;
+                    } else {
+                        sc_local[static_cast<size_t>(kv)] = 0.0f;
+                    }
+                }
+                float inv = 1.0f / std::max(sum, 1e-30f);
+                for (int kv = t_start; kv <= p; ++kv) {
+                    float w = sc_local[static_cast<size_t>(kv)] * inv;
+                    if (w != 0.0f) {
+                        if (s->fp16_kv) {
+                            axpy_f32_f16(oh, cv16 + static_cast<size_t>(kv) * kv_stride + kh * hd, w, hd);
+                        } else {
+                            axpy_f32(oh, cv + static_cast<size_t>(kv) * kv_stride + kh * hd, w, hd);
+                        }
+                    }
+                }
+            };
+
+            const size_t total_heads = static_cast<size_t>(M) * static_cast<size_t>(H);
+            if (total_heads >= 16 && (cur_len + M) >= 32) {
+                m->pool->parallel_for(total_heads, 4, [&](int, size_t a, size_t b) {
+                    for (size_t idx = a; idx < b; ++idx) {
+                        run_head(static_cast<int>(idx / H), static_cast<int>(idx % H));
+                    }
+                });
+            } else {
+                for (int t = 0; t < M; ++t)
+                    for (int h = 0; h < H; ++h) run_head(t, h);
+            }
+
+            // Optional sigmoid head output gate
+            if (bw.gate_w.valid()) {
+                std::vector<float> gate_logits(static_cast<size_t>(M) * H);
+                linear_forward(*m->pool, bw.gate_w, attn_in, M, gate_logits.data(), active_bits);
+                for (int t = 0; t < M; ++t) {
+                    for (int h = 0; h < H; ++h) {
+                        float gl = gate_logits[static_cast<size_t>(t) * H + h] + (bw.gate_b ? bw.gate_b[h] : 0.0f);
+                        float gval = 1.0f / (1.0f + std::exp(-gl));
+                        float *oh = s->buf_attn_out.data() + static_cast<size_t>(t) * H * hd + h * hd;
+                        for (int i = 0; i < hd; ++i) oh[i] *= gval;
+                    }
+                }
+            }
+
+            // O projection + residual
+            linear_forward(*m->pool, bw.o_w, s->buf_attn_out.data(), M, s->buf_h.data(), active_bits);
+            for (size_t i = 0; i < Md; ++i) s->buf_x[i] += s->buf_h[i];
+        }
+
+        // ---- FFN sub-layer (SwiGLU) ----
+        for (int t = 0; t < M; ++t) {
+            rms_norm_vec(s->buf_x.data() + static_cast<size_t>(t) * d, bw.n2_w, dn2, c.norm_eps, d,
+                         s->buf_h.data() + static_cast<size_t>(t) * d);
+        }
+        const float *ffn_in = s->buf_h.data();
+        if (bw.canonC_w) {
+            causal_taps_step(s->buf_h.data(), M, d, cur_len, s->max_ctx,
+                             bw.canonC_w, 4, 1, false,
+                             s->hist_canon_c[si], s->buf_h2.data());
+            ffn_in = s->buf_h2.data();
+        }
+        linear_forward(*m->pool, bw.up_w, ffn_in, M, s->buf_ffn_up.data(), active_bits);
+        for (int t = 0; t < M; ++t) {
+            const float *up_t = s->buf_ffn_up.data() + static_cast<size_t>(t) * 2 * ffn_dim;
+            swiglu_vec(up_t, up_t + ffn_dim, ffn_dim, s->buf_ffn_mid.data() + static_cast<size_t>(t) * ffn_dim);
+        }
+        linear_forward(*m->pool, bw.down_w, s->buf_ffn_mid.data(), M, s->buf_ffn_out.data(), active_bits);
+        for (size_t i = 0; i < Md; ++i) s->buf_x[i] += s->buf_ffn_out[i];
+
+        if (c.attn_res) {
+            s->buf_states[si + 1].assign(s->buf_x.begin(), s->buf_x.end());
+        }
+    }
+
+    // Final AttnRes pool before final RMSNorm
+    if (c.attn_res && n_sched > 0) {
+        apply_attn_res(m->attn_res.size() - 1, n_sched + 1);
+    }
+
+    // Advance session length & record cached token metadata
+    s->cached_alt_ids.resize(static_cast<size_t>(cur_len + M) * 3);
+    s->cached_alt_w.resize(static_cast<size_t>(cur_len + M) * 3);
+    s->cached_seg.resize(static_cast<size_t>(cur_len + M));
+    std::memcpy(s->cached_alt_ids.data() + static_cast<size_t>(cur_len) * 3, alt_ids, static_cast<size_t>(M) * 3 * sizeof(int32_t));
+    std::memcpy(s->cached_alt_w.data() + static_cast<size_t>(cur_len) * 3, alt_w, static_cast<size_t>(M) * 3 * sizeof(float));
+    std::memcpy(s->cached_seg.data() + cur_len, seg, static_cast<size_t>(M) * sizeof(int8_t));
+    s->len = cur_len + M;
+
+    // Final RMSNorm + tied LM head logits
+    if (logits_out) {
+        if (all_logits) {
+            for (int t = 0; t < M; ++t) {
+                rms_norm_vec(s->buf_x.data() + static_cast<size_t>(t) * d, m->final_norm_w, nullptr, c.norm_eps, d,
+                             s->buf_h.data() + static_cast<size_t>(t) * d);
+            }
+            linear_forward(*m->pool, m->embed_w, s->buf_h.data(), M, logits_out);
+        } else {
+            rms_norm_vec(s->buf_x.data() + static_cast<size_t>(M - 1) * d, m->final_norm_w, nullptr, c.norm_eps, d,
+                         s->buf_h.data());
+            linear_forward(*m->pool, m->embed_w, s->buf_h.data(), 1, logits_out);
+        }
+    }
+    return KKC_LOOP_OK;
+}
+
+// ---- Prompt encoding from kkc_loop_request ----
+
+struct EncodedPrompt {
+    std::vector<int32_t> alt_ids;   // [L * 3]
+    std::vector<float> alt_w;       // [L * 3]
+    std::vector<int8_t> seg;        // [L]
+    std::string slot_surfaces[16];
+    int len = 0;
+};
+
+EncodedPrompt encode_request(const kkc_loop_model *m, const kkc_loop_request *req) {
+    EncodedPrompt p;
+    const Tokenizer &tk = m->tok;
+
+    auto push_tok = [&](int32_t id, int8_t seg) {
+        p.alt_ids.push_back(id); p.alt_ids.push_back(0); p.alt_ids.push_back(0);
+        p.alt_w.push_back(1.0f); p.alt_w.push_back(0.0f); p.alt_w.push_back(0.0f);
+        p.seg.push_back(seg);
+        p.len++;
+    };
+    auto push_vec = [&](const std::vector<int32_t> &ids, int8_t seg) {
+        for (int32_t id : ids) push_tok(id, seg);
+    };
+
+    // <s>
+    push_tok(tk.bos, KKC_SEG_HEAD);
+
+    // Entries: <ent> <Ek> surface <yomi> reading [<sub> s1 、 s2] [<ex> ex] [<cls:...>]
+    if (req->entries && req->n_entries > 0) {
+        for (int ei = 0; ei < req->n_entries; ++ei) {
+            const kkc_loop_entry &e = req->entries[ei];
+            if (!e.surface || !e.reading || e.slot < 0 || e.slot >= 16) continue;
+            p.slot_surfaces[e.slot] = e.surface;
+            std::vector<int32_t> tmp;
+            tmp.push_back(tk.sp_ent);
+            tmp.push_back(tk.slot_ids[static_cast<size_t>(e.slot)]);
+            tk.encode_chars(e.surface, tmp);
+            tmp.push_back(tk.sp_yomi);
+            tk.encode_chars(hiragana_to_katakana(e.reading), tmp);
+            if (e.subs && e.n_subs > 0) {
+                tmp.push_back(tk.sp_sub);
+                for (int j = 0; j < e.n_subs; ++j) {
+                    if (!e.subs[j] || !*e.subs[j]) continue;
+                    if (j > 0) tk.encode_chars("、", tmp);
+                    tk.encode_node(e.subs[j], tmp);
+                }
+            }
+            if (e.example && *e.example) {
+                tmp.push_back(tk.sp_ex);
+                tk.encode_chars(e.example, tmp);
+            }
+            if (e.cls && *e.cls) {
+                tmp.push_back(tk.cls_token(e.cls));
+            }
+            push_vec(tmp, KKC_SEG_HEAD);
+        }
+    }
+
+    // <lctx> ...
+    push_tok(tk.sp_lctx, KKC_SEG_LCTX);
+    if (req->left_context && *req->left_context) {
+        std::vector<int32_t> tmp;
+        tk.encode_text(req->left_context, tmp);
+        push_vec(tmp, KKC_SEG_LCTX);
+    }
+
+    // Optional <hyp> ...
+    if (req->hyp && *req->hyp) {
+        push_tok(tk.sp_hyp, KKC_SEG_HYP);
+        std::vector<int32_t> tmp;
+        tk.encode_text(req->hyp, tmp);
+        push_vec(tmp, KKC_SEG_HYP);
+    }
+
+    // <in> reading (converted to katakana, char-by-char with optional soft keystroke alternatives)
+    push_tok(tk.sp_in, KKC_SEG_IN);
+    std::unordered_map<int, const kkc_loop_soft_char *> soft_map;
+    if (req->soft_chars && req->n_soft_chars > 0) {
+        for (int i = 0; i < req->n_soft_chars; ++i) {
+            soft_map[req->soft_chars[i].char_pos] = &req->soft_chars[i];
+        }
+    }
+    const std::string reading_kata = req->reading ? hiragana_to_katakana(req->reading) : "";
+    const auto rchars = split_utf8_chars(reading_kata);
+    for (size_t k = 0; k < rchars.size(); ++k) {
+        std::vector<int32_t> cids;
+        tk.encode_chars(rchars[k], cids);
+        int32_t base_id = cids.empty() ? tk.unk : cids[0];
+        auto sit = soft_map.find(static_cast<int>(k));
+        if (sit != soft_map.end() && sit->second->n_cands > 0) {
+            const kkc_loop_soft_char *sc = sit->second;
+            int32_t tids[3] = {0, 0, 0};
+            float tw[3] = {0.0f, 0.0f, 0.0f};
+            int nc = 0;
+            float wsum = 0.0f;
+            for (int j = 0; j < std::min(3, sc->n_cands); ++j) {
+                if (!sc->chars[j] || !*sc->chars[j]) continue;
+                std::vector<int32_t> a_ids;
+                tk.encode_chars(hiragana_to_katakana(sc->chars[j]), a_ids);
+                if (a_ids.size() == 1 && sc->weights[j] > 0.0f) {
+                    tids[nc] = a_ids[0];
+                    tw[nc] = sc->weights[j];
+                    wsum += tw[nc];
+                    ++nc;
+                }
+            }
+            if (nc > 0 && wsum > 0.0f) {
+                for (int j = 0; j < nc; ++j) tw[j] /= wsum;
+                for (int j = 0; j < 3; ++j) { p.alt_ids.push_back(tids[j]); p.alt_w.push_back(tw[j]); }
+                p.seg.push_back(KKC_SEG_IN);
+                p.len++;
+                continue;
+            }
+        }
+        push_tok(base_id, KKC_SEG_IN);
+    }
+
+    // Optional <reserved_2> (prefix) or <reserved_3> (final)
+    if (m->cfg.prefix_token) {
+        push_tok(req->is_prefix ? tk.sp_prefix : tk.sp_final, KKC_SEG_HEAD);
+    }
+
+    // <out>
+    push_tok(tk.sp_out, KKC_SEG_OUT);
+    return p;
+}
+
+int compute_lcp(const kkc_loop_session *s, const EncodedPrompt &p, const std::vector<int> &bits, bool reuse_across_bits) {
+    if (!reuse_across_bits && s->cached_step_bits != bits) return 0;
+    const int lim = std::min(s->len, p.len);
+    int lcp = 0;
+    for (; lcp < lim; ++lcp) {
+        if (s->cached_seg[static_cast<size_t>(lcp)] != p.seg[static_cast<size_t>(lcp)]) break;
+        bool same = true;
+        for (int j = 0; j < 3; ++j) {
+            if (s->cached_alt_ids[static_cast<size_t>(lcp) * 3 + j] != p.alt_ids[static_cast<size_t>(lcp) * 3 + j] ||
+                std::fabs(s->cached_alt_w[static_cast<size_t>(lcp) * 3 + j] - p.alt_w[static_cast<size_t>(lcp) * 3 + j]) > 1e-6f) {
+                same = false;
+                break;
+            }
+        }
+        if (!same) break;
+    }
+    // Always feed at least 1 token so we obtain the prompt-end logits!
+    if (lcp >= p.len) lcp = std::max(0, p.len - 1);
+    return lcp;
+}
+
+// Compact snapshot of a beam's suffix state [prompt_len .. cur_len)
+struct BeamSnapshot {
+    int len = 0;
+    std::vector<std::vector<float>> k_suf;
+    std::vector<std::vector<float>> v_suf;
+    std::vector<std::vector<uint16_t>> k16_suf;
+    std::vector<std::vector<uint16_t>> v16_suf;
+    std::vector<std::vector<float>> ca_suf;
+    std::vector<std::vector<float>> cc_suf;
+    std::vector<std::vector<float>> eg_suf;
+    std::vector<int8_t> seg_suf;
+    std::vector<int32_t> key_suf;
+};
+
+void save_suffix(const kkc_loop_session *s, int prompt_len, BeamSnapshot &snap) {
+    const ModelCfg &c = s->model->cfg;
+    const int suf_len = std::max(0, s->len - prompt_len);
+    snap.len = s->len;
+    const size_t kv_step = static_cast<size_t>(c.n_kv_heads) * c.head_dim;
+    const size_t d = static_cast<size_t>(c.d_model);
+
+    if (s->fp16_kv) {
+        snap.k16_suf.resize(s->k_cache_f16.size());
+        snap.v16_suf.resize(s->v_cache_f16.size());
+        for (size_t sl = 0; sl < s->k_cache_f16.size(); ++sl) {
+            snap.k16_suf[sl].assign(s->k_cache_f16[sl].begin() + static_cast<ptrdiff_t>(prompt_len * kv_step),
+                                    s->k_cache_f16[sl].begin() + static_cast<ptrdiff_t>(s->len * kv_step));
+            snap.v16_suf[sl].assign(s->v_cache_f16[sl].begin() + static_cast<ptrdiff_t>(prompt_len * kv_step),
+                                    s->v_cache_f16[sl].begin() + static_cast<ptrdiff_t>(s->len * kv_step));
+        }
+    } else {
+        snap.k_suf.resize(s->k_cache.size());
+        snap.v_suf.resize(s->v_cache.size());
+        for (size_t sl = 0; sl < s->k_cache.size(); ++sl) {
+            snap.k_suf[sl].assign(s->k_cache[sl].begin() + static_cast<ptrdiff_t>(prompt_len * kv_step),
+                                  s->k_cache[sl].begin() + static_cast<ptrdiff_t>(s->len * kv_step));
+            snap.v_suf[sl].assign(s->v_cache[sl].begin() + static_cast<ptrdiff_t>(prompt_len * kv_step),
+                                  s->v_cache[sl].begin() + static_cast<ptrdiff_t>(s->len * kv_step));
+        }
+    }
+    auto copy_hist = [&](const std::vector<std::vector<float>> &src, std::vector<std::vector<float>> &dst) {
+        dst.resize(src.size());
+        for (size_t i = 0; i < src.size(); ++i) {
+            if (!src[i].empty()) {
+                dst[i].assign(src[i].begin() + static_cast<ptrdiff_t>(prompt_len * d),
+                              src[i].begin() + static_cast<ptrdiff_t>(s->len * d));
+            }
+        }
+    };
+    copy_hist(s->hist_canon_a, snap.ca_suf);
+    copy_hist(s->hist_canon_c, snap.cc_suf);
+    copy_hist(s->hist_engram, snap.eg_suf);
+    snap.seg_suf.assign(s->seg_hist.begin() + prompt_len, s->seg_hist.begin() + prompt_len + suf_len);
+    snap.key_suf.assign(s->key_hist.begin() + prompt_len, s->key_hist.begin() + prompt_len + suf_len);
+}
+
+void restore_suffix(kkc_loop_session *s, int prompt_len, const BeamSnapshot &snap) {
+    const ModelCfg &c = s->model->cfg;
+    const size_t kv_step = static_cast<size_t>(c.n_kv_heads) * c.head_dim;
+    const size_t d = static_cast<size_t>(c.d_model);
+    s->len = snap.len;
+    if (s->fp16_kv) {
+        for (size_t sl = 0; sl < snap.k16_suf.size(); ++sl) {
+            if (!snap.k16_suf[sl].empty()) {
+                std::memcpy(s->k_cache_f16[sl].data() + prompt_len * kv_step, snap.k16_suf[sl].data(), snap.k16_suf[sl].size() * sizeof(uint16_t));
+                std::memcpy(s->v_cache_f16[sl].data() + prompt_len * kv_step, snap.v16_suf[sl].data(), snap.v16_suf[sl].size() * sizeof(uint16_t));
+            }
+        }
+    } else {
+        for (size_t sl = 0; sl < snap.k_suf.size(); ++sl) {
+            if (!snap.k_suf[sl].empty()) {
+                std::memcpy(s->k_cache[sl].data() + prompt_len * kv_step, snap.k_suf[sl].data(), snap.k_suf[sl].size() * sizeof(float));
+                std::memcpy(s->v_cache[sl].data() + prompt_len * kv_step, snap.v_suf[sl].data(), snap.v_suf[sl].size() * sizeof(float));
+            }
+        }
+    }
+    auto put_hist = [&](const std::vector<std::vector<float>> &src, std::vector<std::vector<float>> &dst) {
+        for (size_t i = 0; i < src.size(); ++i) {
+            if (!src[i].empty()) {
+                std::memcpy(dst[i].data() + prompt_len * d, src[i].data(), src[i].size() * sizeof(float));
+            }
+        }
+    };
+    put_hist(snap.ca_suf, s->hist_canon_a);
+    put_hist(snap.cc_suf, s->hist_canon_c);
+    put_hist(snap.eg_suf, s->hist_engram);
+    if (!snap.seg_suf.empty()) {
+        std::memcpy(s->seg_hist.data() + prompt_len, snap.seg_suf.data(), snap.seg_suf.size());
+        std::memcpy(s->key_hist.data() + prompt_len, snap.key_suf.data(), snap.key_suf.size() * sizeof(int32_t));
+    }
+}
+
+}  // namespace
+
+}  // namespace kkcloop
+
+// ------------------------------------------------------------------ C API
+
+extern "C" {
+
+kkc_loop_model_params kkc_loop_model_default_params(void) {
+    kkc_loop_model_params p;
+    p.n_threads = 4;
+    p.use_mmap = 1;
+    return p;
+}
+
+kkc_loop_decode_params kkc_loop_decode_default_params(void) {
+    kkc_loop_decode_params p;
+    p.beam_size = 1;
+    p.max_tokens = 64;
+    p.n_best = 1;
+    return p;
+}
+
+static kkc_loop_model *finish_model_init(std::unique_ptr<kkc_loop_model> m, int n_threads) {
+    kkcloop::KkclFileHeader hdr {};
+    std::memcpy(&hdr, m->mapped_base, sizeof(hdr));
+    if (std::memcmp(hdr.magic, kkcloop::kKkclMagic, 8) != 0 || hdr.version != kkcloop::kKkclVersion) {
+        return nullptr;
+    }
+    if (hdr.header_json_off + hdr.header_json_len > m->mapped_size ||
+        hdr.toc_off + static_cast<uint64_t>(hdr.toc_count) * sizeof(kkcloop::KkclTensorEntry) > m->mapped_size) {
+        return nullptr;
+    }
+
+    m->has_matquant = (hdr.flags & kkcloop::KKCL_FLAG_HAS_MATQUANT) != 0;
+    m->has_exact_ngram = (hdr.flags & kkcloop::KKCL_FLAG_HAS_EXACT_NGRAM) != 0;
+
+    kkcloop::JsonValue root;
+    kkcloop::JsonParser parser(reinterpret_cast<const char *>(m->mapped_base + hdr.header_json_off),
+                               static_cast<size_t>(hdr.header_json_len));
+    if (!parser.parse(root) || !kkcloop::parse_header(root, m.get())) {
+        return nullptr;
+    }
+
+    const auto *toc = reinterpret_cast<const kkcloop::KkclTensorEntry *>(m->mapped_base + hdr.toc_off);
+    for (uint32_t i = 0; i < hdr.toc_count; ++i) {
+        const kkcloop::KkclTensorEntry &e = toc[i];
+        if (e.data_off + e.data_bytes > m->mapped_size) return nullptr;
+        kkcloop::TensorView tv;
+        tv.data = m->mapped_base + e.data_off;
+        tv.data_bytes = static_cast<size_t>(e.data_bytes);
+        tv.dtype = static_cast<kkcloop::KkclDtype>(e.dtype);
+        tv.ndim = e.ndim;
+        for (int k = 0; k < 4; ++k) tv.shape[k] = e.shape[k];
+        tv.group_size = e.group_size;
+        std::string name(e.name, strnlen(e.name, sizeof(e.name)));
+        m->tensors.emplace(std::move(name), tv);
+    }
+
+    if (!kkcloop::bind_weights(m.get())) return nullptr;
+    m->pool = std::make_unique<kkcloop::ThreadPool>(n_threads);
+    return m.release();
+}
+
+kkc_loop_model *kkc_loop_model_load(const char *kkcl_path, const kkc_loop_model_params *params) {
+    if (!kkcl_path || !*kkcl_path) return nullptr;
+    kkcloop::init_kernels();
+
+    const int n_threads = (params && params->n_threads > 0) ? params->n_threads : 4;
+    const bool want_mmap = params ? (params->use_mmap != 0) : true;
+
+    auto m = std::make_unique<kkc_loop_model>();
+
+#if !defined(_WIN32)
+    if (want_mmap) {
+        int fd = open(kkcl_path, O_RDONLY);
+        if (fd < 0) return nullptr;
+        struct stat st {};
+        if (fstat(fd, &st) != 0 || st.st_size < static_cast<off_t>(sizeof(kkcloop::KkclFileHeader))) {
+            close(fd);
+            return nullptr;
+        }
+        void *ptr = mmap(nullptr, static_cast<size_t>(st.st_size), PROT_READ, MAP_PRIVATE, fd, 0);
+        if (ptr == MAP_FAILED) {
+            close(fd);
+            return nullptr;
+        }
+        m->mmap_fd = fd;
+        m->mmap_raw = ptr;
+        m->mmap_raw_size = static_cast<size_t>(st.st_size);
+        m->mapped_base = static_cast<uint8_t *>(ptr);
+        m->mapped_size = static_cast<size_t>(st.st_size);
+        m->is_mmap = true;
+    } else
+#endif
+    {
+        std::ifstream f(kkcl_path, std::ios::binary | std::ios::ate);
+        if (!f) return nullptr;
+        const auto sz = f.tellg();
+        if (sz < static_cast<std::streamoff>(sizeof(kkcloop::KkclFileHeader))) return nullptr;
+        m->heap_buf.resize(static_cast<size_t>(sz));
+        f.seekg(0, std::ios::beg);
+        if (!f.read(reinterpret_cast<char *>(m->heap_buf.data()), sz)) return nullptr;
+        m->mapped_base = m->heap_buf.data();
+        m->mapped_size = m->heap_buf.size();
+        m->is_mmap = false;
+    }
+    return finish_model_init(std::move(m), n_threads);
+}
+
+kkc_loop_model *kkc_loop_model_load_fd(int fd, int64_t offset, int64_t length, const kkc_loop_model_params *params) {
+#if defined(_WIN32)
+    (void)fd; (void)offset; (void)length; (void)params;
+    return nullptr;
+#else
+    if (fd < 0 || offset < 0 || length < 0) return nullptr;
+    kkcloop::init_kernels();
+
+    struct stat st {};
+    if (fstat(fd, &st) != 0) return nullptr;
+    const int64_t file_size = static_cast<int64_t>(st.st_size);
+    if (offset >= file_size) return nullptr;
+    const int64_t avail = file_size - offset;
+    const int64_t use_len = (length > 0 && length <= avail) ? length : avail;
+    if (use_len < static_cast<int64_t>(sizeof(kkcloop::KkclFileHeader))) return nullptr;
+
+    const int n_threads = (params && params->n_threads > 0) ? params->n_threads : 4;
+    const bool want_mmap = params ? (params->use_mmap != 0) : true;
+
+    auto m = std::make_unique<kkc_loop_model>();
+    if (want_mmap) {
+        const long ps = sysconf(_SC_PAGESIZE);
+        const int64_t page_sz = (ps > 0) ? static_cast<int64_t>(ps) : 4096;
+        const int64_t map_off = (offset / page_sz) * page_sz;
+        const size_t delta = static_cast<size_t>(offset - map_off);
+        const size_t map_len = delta + static_cast<size_t>(use_len);
+        void *raw = mmap(nullptr, map_len, PROT_READ, MAP_PRIVATE, fd, static_cast<off_t>(map_off));
+        if (raw == MAP_FAILED) return nullptr;
+        // Caller owns fd; mmap remains valid even after caller closes fd
+        m->mmap_fd = -1;
+        m->mmap_raw = raw;
+        m->mmap_raw_size = map_len;
+        m->mapped_base = static_cast<uint8_t *>(raw) + delta;
+        m->mapped_size = static_cast<size_t>(use_len);
+        m->is_mmap = true;
+    } else {
+        m->heap_buf.resize(static_cast<size_t>(use_len));
+        size_t done = 0;
+        while (done < static_cast<size_t>(use_len)) {
+            ssize_t r = pread(fd, m->heap_buf.data() + done, static_cast<size_t>(use_len) - done,
+                              static_cast<off_t>(offset) + static_cast<off_t>(done));
+            if (r <= 0) return nullptr;
+            done += static_cast<size_t>(r);
+        }
+        m->mapped_base = m->heap_buf.data();
+        m->mapped_size = m->heap_buf.size();
+        m->is_mmap = false;
+    }
+    return finish_model_init(std::move(m), n_threads);
+#endif
+}
+
+void kkc_loop_model_free(kkc_loop_model *model) {
+    if (!model) return;
+    kkc_loop_cancel(model);
+    {
+        std::lock_guard<std::mutex> lk(model->infer_mutex);
+    }
+    delete model;
+}
+
+void kkc_loop_cancel(kkc_loop_model *model) {
+    if (model) model->cancel_gen.fetch_add(1, std::memory_order_relaxed);
+}
+
+int kkc_loop_model_vocab_size(const kkc_loop_model *model) { return model ? model->cfg.vocab_size : 0; }
+int kkc_loop_model_d_model(const kkc_loop_model *model) { return model ? model->cfg.d_model : 0; }
+int kkc_loop_model_has_matquant(const kkc_loop_model *model) { return model && model->has_matquant ? 1 : 0; }
+int kkc_loop_model_has_exact_ngram(const kkc_loop_model *model) { return model && model->has_exact_ngram ? 1 : 0; }
+int kkc_loop_model_loop_T(const kkc_loop_model *model) { return model ? model->cfg.loop.T : 0; }
+const char *kkc_loop_model_quant_mode(const kkc_loop_model *model) { return model ? model->quant_mode.c_str() : ""; }
+
+kkc_loop_session *kkc_loop_session_create(kkc_loop_model *model, int max_ctx) {
+    return kkc_loop_session_create_ex(model, max_ctx, 0);
+}
+
+kkc_loop_session *kkc_loop_session_create_ex(kkc_loop_model *model, int max_ctx, int fp16_kv) {
+    if (!model) return nullptr;
+    if (max_ctx <= 0) max_ctx = 512;
+    auto s = std::make_unique<kkc_loop_session>();
+    s->model = model;
+    s->max_ctx = max_ctx;
+    s->len = 0;
+    s->fp16_kv = (fp16_kv != 0);
+
+    const kkcloop::ModelCfg &c = model->cfg;
+    const size_t kv_sz = static_cast<size_t>(max_ctx) * c.n_kv_heads * c.head_dim;
+    if (s->fp16_kv) {
+        s->k_cache_f16.resize(static_cast<size_t>(c.n_kv_slots));
+        s->v_cache_f16.resize(static_cast<size_t>(c.n_kv_slots));
+        for (int sl = 0; sl < c.n_kv_slots; ++sl) {
+            s->k_cache_f16[static_cast<size_t>(sl)].assign(kv_sz, 0);
+            s->v_cache_f16[static_cast<size_t>(sl)].assign(kv_sz, 0);
+        }
+    } else {
+        s->k_cache.resize(static_cast<size_t>(c.n_kv_slots));
+        s->v_cache.resize(static_cast<size_t>(c.n_kv_slots));
+        for (int sl = 0; sl < c.n_kv_slots; ++sl) {
+            s->k_cache[static_cast<size_t>(sl)].assign(kv_sz, 0.0f);
+            s->v_cache[static_cast<size_t>(sl)].assign(kv_sz, 0.0f);
+        }
+    }
+
+    const size_t n_sched = c.sched.size();
+    const size_t hd_sz = static_cast<size_t>(max_ctx) * c.d_model;
+    s->hist_canon_a.resize(n_sched);
+    s->hist_canon_c.resize(n_sched);
+    s->hist_engram.resize(n_sched);
+    for (size_t si = 0; si < n_sched; ++si) {
+        int u = c.sched[si];
+        int it = c.iters[si];
+        if (model->blocks[static_cast<size_t>(u)].canonA_w) s->hist_canon_a[si].assign(hd_sz, 0.0f);
+        if (model->blocks[static_cast<size_t>(u)].canonC_w) s->hist_canon_c[si].assign(hd_sz, 0.0f);
+        if (c.ngram.enabled && model->engrams[static_cast<size_t>(u)].present &&
+            model->engrams[static_cast<size_t>(u)].conv_w &&
+            (it == 0 || c.ngram.in_loop == "every")) {
+            s->hist_engram[si].assign(hd_sz, 0.0f);
+        }
+    }
+
+    s->seg_hist.assign(static_cast<size_t>(max_ctx), -1);
+    s->key_hist.assign(static_cast<size_t>(max_ctx), 0);
+    s->buf_logits.resize(static_cast<size_t>(c.vocab_size));
+    return s.release();
+}
+
+void kkc_loop_session_free(kkc_loop_session *session) { delete session; }
+
+void kkc_loop_session_reset(kkc_loop_session *session) {
+    if (!session) return;
+    session->len = 0;
+    session->cached_alt_ids.clear();
+    session->cached_alt_w.clear();
+    session->cached_seg.clear();
+    session->cached_step_bits.clear();
+}
+
+int kkc_loop_session_len(const kkc_loop_session *session) { return session ? session->len : 0; }
+
+int kkc_loop_session_truncate(kkc_loop_session *session, int new_len) {
+    if (!session || new_len < 0 || new_len > session->len) return KKC_LOOP_ERR_INVALID;
+    session->len = new_len;
+    session->cached_alt_ids.resize(static_cast<size_t>(new_len) * 3);
+    session->cached_alt_w.resize(static_cast<size_t>(new_len) * 3);
+    session->cached_seg.resize(static_cast<size_t>(new_len));
+    return KKC_LOOP_OK;
+}
+
+int kkc_loop_forward_step(kkc_loop_session *session,
+                          const int32_t *alt_ids,
+                          const float *alt_w,
+                          const int8_t *seg,
+                          int M,
+                          const int *step_bits,
+                          int n_step_bits,
+                          float *logits_out,
+                          int all_logits) {
+    if (!session || !alt_ids || !alt_w || !seg || M <= 0) return KKC_LOOP_ERR_INVALID;
+    kkc_loop_model *m = session->model;
+    const uint64_t start_gen = m->cancel_gen.load(std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lk(m->infer_mutex);
+    return kkcloop::run_forward_step_locked(session, alt_ids, alt_w, seg, M,
+                                            step_bits, n_step_bits, logits_out, all_logits, start_gen);
+}
+
+int kkc_loop_convert(kkc_loop_session *session,
+                     const kkc_loop_request *req,
+                     const kkc_loop_decode_params *dec_params,
+                     char *out_buf, int out_buf_size,
+                     float *scores_out, int max_cands,
+                     kkc_loop_timing *timing_out) {
+    if (!session || !req || !out_buf || out_buf_size <= 0 || max_cands <= 0) return KKC_LOOP_ERR_INVALID;
+    kkc_loop_model *m = session->model;
+    const uint64_t start_gen = m->cancel_gen.load(std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lk(m->infer_mutex);
+
+    const auto t_total0 = std::chrono::steady_clock::now();
+    const int beam_size = std::max(1, std::min(16, dec_params && dec_params->beam_size > 0 ? dec_params->beam_size : 1));
+    const int max_tokens = (dec_params && dec_params->max_tokens > 0) ? dec_params->max_tokens : 64;
+    const int n_best = std::max(1, std::min(max_cands, dec_params && dec_params->n_best > 0 ? dec_params->n_best : beam_size));
+
+    std::vector<int> bits;
+    if (req->n_step_bits > 0) {
+        bits.assign(req->step_bits, req->step_bits + std::min(8, req->n_step_bits));
+    } else {
+        bits.assign(static_cast<size_t>(std::max(1, m->cfg.loop.T)), 4);
+    }
+
+    auto prompt = kkcloop::encode_request(m, req);
+    if (prompt.len <= 0 || prompt.len + max_tokens > session->max_ctx) return KKC_LOOP_ERR_INVALID;
+
+    int lcp = 0;
+    if (req->reuse_prefix_kv) {
+        lcp = kkcloop::compute_lcp(session, prompt, bits, req->reuse_kv_across_bits != 0);
+    }
+    kkc_loop_session_truncate(session, lcp);
+    session->cached_step_bits = bits;
+
+    // 1. Prefill new suffix of prompt [lcp .. prompt.len)
+    const auto t_pre0 = std::chrono::steady_clock::now();
+    const int feed_n = prompt.len - lcp;
+    const int V = m->cfg.vocab_size;
+    std::vector<float> first_logits(static_cast<size_t>(V));
+    int rc = kkcloop::run_forward_step_locked(
+        session,
+        prompt.alt_ids.data() + static_cast<size_t>(lcp) * 3,
+        prompt.alt_w.data() + static_cast<size_t>(lcp) * 3,
+        prompt.seg.data() + lcp,
+        feed_n,
+        bits.data(), static_cast<int>(bits.size()),
+        first_logits.data(), 0, start_gen);
+    if (rc != KKC_LOOP_OK) return rc;
+    const double prefill_ms = kkcloop::ms_since(t_pre0);
+
+    const int prompt_len = session->len;
+    const int32_t eos = m->tok.eos;
+    const auto t_dec0 = std::chrono::steady_clock::now();
+    int total_gen_steps = 0;
+
+    struct FinishedCand {
+        std::vector<int32_t> toks;
+        float score;
+    };
+    std::vector<FinishedCand> finished;
+
+    if (beam_size == 1) {
+        // Fast greedy path (zero snapshot copying)
+        std::vector<int32_t> toks;
+        float score = 0.0f;
+        const float *cur_lg = first_logits.data();
+        for (int step = 0; step < max_tokens; ++step) {
+            float lse = kkcloop::log_sum_exp(cur_lg, V);
+            int best_id = 0;
+            float best_val = cur_lg[0];
+            for (int v = 1; v < V; ++v) {
+                if (cur_lg[v] > best_val) { best_val = cur_lg[v]; best_id = v; }
+            }
+            score += (best_val - lse);
+            if (best_id == eos) break;
+            toks.push_back(best_id);
+            ++total_gen_steps;
+            if (step + 1 == max_tokens) break;
+            int32_t a_id[3] = {best_id, 0, 0};
+            float a_w[3] = {1.0f, 0.0f, 0.0f};
+            int8_t sg = KKC_SEG_OUT;
+            rc = kkcloop::run_forward_step_locked(session, a_id, a_w, &sg, 1,
+                                                  bits.data(), static_cast<int>(bits.size()),
+                                                  session->buf_logits.data(), 0, start_gen);
+            if (rc != KKC_LOOP_OK) {
+                kkc_loop_session_truncate(session, prompt_len);
+                return rc;
+            }
+            cur_lg = session->buf_logits.data();
+        }
+        finished.push_back({std::move(toks), score});
+    } else {
+        // Beam search with shared prompt KV cache & suffix-only snapshots
+        struct Beam {
+            std::vector<int32_t> toks;
+            float score = 0.0f;
+            std::vector<float> logits;
+            kkcloop::BeamSnapshot snap;
+        };
+        std::vector<Beam> beams(1);
+        beams[0].logits = std::move(first_logits);
+        kkcloop::save_suffix(session, prompt_len, beams[0].snap);
+
+        for (int step = 0; step < max_tokens && !beams.empty(); ++step) {
+            struct Cand {
+                int parent;
+                int32_t tok;
+                float score;
+            };
+            std::vector<Cand> cands;
+            const int topk_per_beam = std::min(V, beam_size * 2);
+            std::vector<int> idx(static_cast<size_t>(V));
+            for (int v = 0; v < V; ++v) idx[static_cast<size_t>(v)] = v;
+
+            for (size_t b = 0; b < beams.size(); ++b) {
+                const float *lg = beams[b].logits.data();
+                const float lse = kkcloop::log_sum_exp(lg, V);
+                std::partial_sort(idx.begin(), idx.begin() + topk_per_beam, idx.end(),
+                                  [&](int a, int c) { return lg[a] > lg[c]; });
+                for (int k = 0; k < topk_per_beam; ++k) {
+                    int t = idx[static_cast<size_t>(k)];
+                    cands.push_back({static_cast<int>(b), t, beams[b].score + (lg[t] - lse)});
+                }
+            }
+            std::sort(cands.begin(), cands.end(), [](const Cand &a, const Cand &b) { return a.score > b.score; });
+
+            std::vector<Beam> next_beams;
+            next_beams.reserve(static_cast<size_t>(beam_size));
+            for (const Cand &cd : cands) {
+                if (cd.tok == eos) {
+                    finished.push_back({beams[static_cast<size_t>(cd.parent)].toks, cd.score});
+                    continue;
+                }
+                if (static_cast<int>(next_beams.size()) >= beam_size) continue;
+                Beam nb;
+                nb.toks = beams[static_cast<size_t>(cd.parent)].toks;
+                nb.toks.push_back(cd.tok);
+                nb.score = cd.score;
+                if (step + 1 < max_tokens) {
+                    kkcloop::restore_suffix(session, prompt_len, beams[static_cast<size_t>(cd.parent)].snap);
+                    int32_t a_id[3] = {cd.tok, 0, 0};
+                    float a_w[3] = {1.0f, 0.0f, 0.0f};
+                    int8_t sg = KKC_SEG_OUT;
+                    nb.logits.resize(static_cast<size_t>(V));
+                    rc = kkcloop::run_forward_step_locked(session, a_id, a_w, &sg, 1,
+                                                          bits.data(), static_cast<int>(bits.size()),
+                                                          nb.logits.data(), 0, start_gen);
+                    if (rc != KKC_LOOP_OK) {
+                        kkc_loop_session_truncate(session, prompt_len);
+                        return rc;
+                    }
+                    kkcloop::save_suffix(session, prompt_len, nb.snap);
+                    ++total_gen_steps;
+                }
+                next_beams.push_back(std::move(nb));
+                if (static_cast<int>(next_beams.size()) >= beam_size && static_cast<int>(finished.size()) >= n_best) {
+                    // Check if best finished beats best active
+                    float best_fin = -std::numeric_limits<float>::infinity();
+                    for (const auto &f : finished) if (f.score > best_fin) best_fin = f.score;
+                    if (best_fin >= next_beams.front().score) break;
+                }
+            }
+            beams = std::move(next_beams);
+            if (!finished.empty() && static_cast<int>(finished.size()) >= n_best && !beams.empty()) {
+                std::sort(finished.begin(), finished.end(), [](const FinishedCand &a, const FinishedCand &b) { return a.score > b.score; });
+                if (finished[static_cast<size_t>(n_best - 1)].score >= beams.front().score) break;
+            }
+        }
+        // Include unfinished beams if fewer than n_best finished
+        for (auto &b : beams) {
+            finished.push_back({std::move(b.toks), b.score});
+        }
+    }
+
+    const double decode_ms = kkcloop::ms_since(t_dec0);
+    // Preserve prompt KV prefix cleanly for subsequent incremental keystrokes!
+    kkc_loop_session_truncate(session, prompt_len);
+
+    std::sort(finished.begin(), finished.end(),
+              [](const FinishedCand &a, const FinishedCand &b) { return a.score > b.score; });
+
+    std::unordered_set<std::string> seen;
+    int count = 0;
+    int written = 0;
+    for (const auto &fc : finished) {
+        if (count >= n_best) break;
+        std::string text = m->tok.decode(fc.toks, prompt.slot_surfaces);
+        if (!seen.insert(text).second) continue;
+        const int need = static_cast<int>(text.size()) + 1;
+        if (written + need > out_buf_size) return KKC_LOOP_ERR_BUFFER;
+        std::memcpy(out_buf + written, text.c_str(), static_cast<size_t>(need));
+        written += need;
+        if (scores_out) scores_out[count] = fc.score;
+        ++count;
+    }
+
+    if (timing_out) {
+        timing_out->prefill_ms = prefill_ms;
+        timing_out->decode_ms = decode_ms;
+        timing_out->total_ms = kkcloop::ms_since(t_total0);
+        timing_out->prompt_tokens = prompt.len;
+        timing_out->reused_tokens = lcp;
+        timing_out->generated_tokens = total_gen_steps;
+    }
+    return count;
+}
+
+int kkc_loop_score(kkc_loop_session *session,
+                   const kkc_loop_request *req,
+                   const char *const *candidates, int n_candidates,
+                   float *scores_out) {
+    if (!session || !req || !candidates || !scores_out || n_candidates <= 0) return KKC_LOOP_ERR_INVALID;
+    kkc_loop_model *m = session->model;
+    const uint64_t start_gen = m->cancel_gen.load(std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lk(m->infer_mutex);
+
+    std::vector<int> bits;
+    if (req->n_step_bits > 0) {
+        bits.assign(req->step_bits, req->step_bits + std::min(8, req->n_step_bits));
+    } else {
+        bits.assign(static_cast<size_t>(std::max(1, m->cfg.loop.T)), 4);
+    }
+
+    auto prompt = kkcloop::encode_request(m, req);
+    if (prompt.len <= 0 || prompt.len >= session->max_ctx) return KKC_LOOP_ERR_INVALID;
+
+    int lcp = req->reuse_prefix_kv ? kkcloop::compute_lcp(session, prompt, bits, req->reuse_kv_across_bits != 0) : 0;
+    kkc_loop_session_truncate(session, lcp);
+    session->cached_step_bits = bits;
+
+    const int V = m->cfg.vocab_size;
+    std::vector<float> first_logits(static_cast<size_t>(V));
+    int rc = kkcloop::run_forward_step_locked(
+        session,
+        prompt.alt_ids.data() + static_cast<size_t>(lcp) * 3,
+        prompt.alt_w.data() + static_cast<size_t>(lcp) * 3,
+        prompt.seg.data() + lcp,
+        prompt.len - lcp,
+        bits.data(), static_cast<int>(bits.size()),
+        first_logits.data(), 0, start_gen);
+    if (rc != KKC_LOOP_OK) return rc;
+
+    const int prompt_len = session->len;
+    const float first_lse = kkcloop::log_sum_exp(first_logits.data(), V);
+    const int32_t eos = m->tok.eos;
+
+    for (int ci = 0; ci < n_candidates; ++ci) {
+        kkc_loop_session_truncate(session, prompt_len);
+        if (!candidates[ci] || !*candidates[ci]) {
+            scores_out[ci] = -1e30f;
+            continue;
+        }
+        std::vector<int32_t> cids;
+        m->tok.encode_text(candidates[ci], cids);
+        if (cids.empty() || prompt_len + static_cast<int>(cids.size()) > session->max_ctx) {
+            scores_out[ci] = -1e30f;
+            continue;
+        }
+        const int M = static_cast<int>(cids.size());
+        std::vector<int32_t> aids(static_cast<size_t>(M) * 3, 0);
+        std::vector<float> aw(static_cast<size_t>(M) * 3, 0.0f);
+        std::vector<int8_t> sg(static_cast<size_t>(M), KKC_SEG_OUT);
+        for (int t = 0; t < M; ++t) { aids[static_cast<size_t>(t) * 3] = cids[static_cast<size_t>(t)]; aw[static_cast<size_t>(t) * 3] = 1.0f; }
+        std::vector<float> all_lg(static_cast<size_t>(M) * V);
+        rc = kkcloop::run_forward_step_locked(session, aids.data(), aw.data(), sg.data(), M,
+                                              bits.data(), static_cast<int>(bits.size()),
+                                              all_lg.data(), 1, start_gen);
+        if (rc != KKC_LOOP_OK) {
+            kkc_loop_session_truncate(session, prompt_len);
+            return rc;
+        }
+        float lp = first_logits[static_cast<size_t>(cids[0])] - first_lse;
+        for (int t = 0; t < M; ++t) {
+            const float *lg = all_lg.data() + static_cast<size_t>(t) * V;
+            float lse = kkcloop::log_sum_exp(lg, V);
+            int32_t nxt = (t + 1 < M) ? cids[static_cast<size_t>(t + 1)] : eos;
+            lp += lg[static_cast<size_t>(nxt)] - lse;
+        }
+        scores_out[ci] = lp;
+    }
+
+    kkc_loop_session_truncate(session, prompt_len);
+    return KKC_LOOP_OK;
+}
+
+}  // extern "C"

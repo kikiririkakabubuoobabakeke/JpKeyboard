@@ -81,4 +81,24 @@ class KeyTypoTest {
         "re".forEach { c.type(it) }
         assertEquals(listOf("これ"), c.keyTypos(c.kana.length)!!.fixes.map { it.first })
     }
+
+    @Test fun unitOptionsKeepsLowestCostDuplicate() {
+        val opts = KeyTypos.unitOptions("も", "mo", listOf(alts('k' to 4f, 'k' to 2f), emptyList()))
+        assertEquals(listOf(Triple(0, 'こ', 2f)), opts)
+    }
+
+    @Test fun wholeFixesHandlesTwoEditsAndBoundsLargeInputs() {
+        val letters = listOf(
+            'k' to emptyList(),
+            'p' to alts('o' to 2.5f, 'l' to 4f),
+            'r' to emptyList(),
+            'w' to alts('e' to 2.5f, 'q' to 4f),
+        )
+        val fixes = KeyTypos.wholeFixes(letters, setOf(1, 3))
+        assertTrue(fixes.any { it.first == "これ" })
+        // 多数の編集候補があっても上限内で安全に返る
+        val many = List(30) { 'p' to alts('a' to 2f, 'i' to 3f, 'u' to 4f) }
+        val bounded = KeyTypos.wholeFixes(many, many.indices.toSet())
+        assertTrue(bounded.size <= KeyTypos.MAX_FIXES)
+    }
 }

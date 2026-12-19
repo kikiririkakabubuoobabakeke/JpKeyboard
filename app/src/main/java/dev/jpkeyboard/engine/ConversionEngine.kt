@@ -10,6 +10,7 @@ import android.os.SystemClock
 import android.util.Log
 import dev.jpkeyboard.tagger.TaggerTags
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -153,10 +154,12 @@ class ConversionEngine(private val context: Context) {
     @Volatile var typoCorrection: Boolean = true
 
     /** 登録した語（読み（ひらがな）と語）。入れ替えると次の変換から使われる */
+    @Volatile private var userWordsVersion: Long = 0L
     var userWords: List<Pair<String, String>> = emptyList()
         set(value) {
             if (field == value) return
             field = value
+            userWordsVersion++
             worker.execute { applyUserWords(value) }
         }
 
@@ -164,7 +167,7 @@ class ConversionEngine(private val context: Context) {
     private data class RequestKey(
         val reading: String, val left: String, val right: String, val branches: Int, val dictionaryFirst: Boolean,
         val tags: TaggerTags?, val clauseOf: String?, val config: EngineConfig, val useDictionary: Boolean,
-        val typoCorrection: Boolean, val userWords: List<Pair<String, String>>, val dictionaryLoaded: Boolean,
+        val typoCorrection: Boolean, val userWordsVersion: Long, val dictionaryLoaded: Boolean,
         val keyTypos: KeyTypos?, val draftForVerifierOnly: Boolean,
     )
 
@@ -179,14 +182,20 @@ class ConversionEngine(private val context: Context) {
     @Volatile var isReady: Boolean = false
         private set
 
-    private val worker = ScheduledThreadPoolExecutor(1) { r -> Thread(r, "JpKbd.Engine") }
+    private val worker = ScheduledThreadPoolExecutor(1) { r -> Thread(r, "JpKbd.Engine") }.apply {
+        removeOnCancelPolicy = true
+    }
     private val main = Handler(Looper.getMainLooper())
     private val latest = AtomicLong(0)
+    private val handleLock = Any()
+    private val timerLock = Any()
+    private var pendingRerank: ScheduledFuture<*>? = null
+    private var pendingChunkCancel: Runnable? = null
     private val handles = ConcurrentHashMap<ZenzModel, Long>()
     /**
-     * 打鍵のすき間の確かめ直し（[runChunk]）に使う、同じモデルをもう一つ読んだもの。文全体の確かめ直しと同じものを使うと、
-     * 前の打鍵の計算結果（プロンプトの使い回し）を文節の計算で上書きしてしまい、文全体の確かめ直しが3割ほど遅くなる
-     * （Mac で 20文字の文を1文字ずつ打って測った。別に読めば、使い回しが残り、速さは変わらない）
+     * 打鍵のすき間の確かめ直し（[runChunk]）に使う、同じモデルの重みを共有した別コンテキスト（[NativeConverter.fork]）。
+     * 文全体の確かめ直しと同じコンテキストを使うと、前の打鍵の計算結果（プロンプトの使い回し）を文節の計算で上書きしてしまい、
+     * 文全体の確かめ直しが3割ほど遅くなる。重みを共有し KV キャッシュだけ分離することでメモリ重複をなくしつつ速さを保つ
      */
     private val chunkHandles = ConcurrentHashMap<ZenzModel, Long>()
     @Volatile private var config: EngineConfig = EngineConfig.DEFAULT
@@ -203,15 +212,22 @@ class ConversionEngine(private val context: Context) {
             val gpu = useGpu
             if (needed == handles.keys && gpu == loadedWithGpu && newConfig == config && isReady) return@execute
             isReady = false
-            for (h in chunkHandles.values) NativeConverter.free(h)
-            chunkHandles.clear()
-            for ((model, h) in handles) {
-                // GPU を使うかどうかが変わったら、全部読み込み直す
-                if (model !in needed || gpu != loadedWithGpu) {
-                    handles.remove(model)
-                    NativeConverter.free(h)
+            val toFree = ArrayList<Long>()
+            synchronized(handleLock) {
+                toFree.addAll(chunkHandles.values)
+                chunkHandles.clear()
+                val it = handles.entries.iterator()
+                while (it.hasNext()) {
+                    val (model, h) = it.next()
+                    // GPU を使うかどうかが変わったら、全部読み込み直す
+                    if (model !in needed || gpu != loadedWithGpu) {
+                        it.remove()
+                        toFree.add(h)
+                    }
                 }
             }
+            // ロック外で解放（cancel() は handleLock 内でマップ参照するため UAF が起きない）
+            for (h in toFree) NativeConverter.free(h)
             var allDirect = true
             try {
                 for (model in needed) {
@@ -220,21 +236,25 @@ class ConversionEngine(private val context: Context) {
                     val layers = if (gpu) GPU_LAYERS else 0
                     // APK の中のモデルを直接読む。読めなければ、書き出したファイルを使う
                     val direct = ModelFiles.withAsset(context, model.assetName) { fd, offset, _ ->
-                        NativeConverter.loadFd(fd, offset, threads, SEQ_MAX, N_CTX, layers)
+                        NativeConverter.loadFd(fd, offset, threads, SEQ_MAX, N_CTX, layers, MAIN_N_OUTPUTS_MAX)
                     } ?: 0L
                     if (direct == 0L) allDirect = false
                     val h = if (direct != 0L) {
                         direct
                     } else {
-                        NativeConverter.load(ModelFiles.ensure(context, model).absolutePath, threads, SEQ_MAX, N_CTX, layers)
+                        NativeConverter.load(
+                            ModelFiles.ensure(context, model).absolutePath,
+                            threads, SEQ_MAX, N_CTX, layers, MAIN_N_OUTPUTS_MAX,
+                        )
                     }
                     check(h != 0L) { "failed to load ${model.name}" }
-                    handles[model] = h
+                    synchronized(handleLock) { handles[model] = h }
                     Log.i(TAG, "loaded ${model.name} in ${SystemClock.elapsedRealtime() - t0}ms gpu=$gpu direct=${direct != 0L}")
                 }
                 loadedWithGpu = gpu
                 config = newConfig
                 isReady = true
+                main.post { finished.clear() }
             } catch (e: Exception) {
                 Log.e(TAG, "prepare failed", e)
             }
@@ -263,12 +283,6 @@ class ConversionEngine(private val context: Context) {
                     val removed = ModelFiles.removeExtracted(context)
                     if (removed > 0) Log.i(TAG, "removed $removed extracted files")
                 }
-            }
-            // 打鍵のすき間の確かめ直し用のモデルも、最初に使うときに待たせないよう、ここで読んでおく
-            val verifier = config.verifier
-            if (isReady && verifier != null && dictionary != 0L) {
-                chunkHandle(verifier)
-                if (handles.containsKey(config.rewriter)) chunkHandle(config.rewriter)
             }
         }
     }
@@ -306,7 +320,7 @@ class ConversionEngine(private val context: Context) {
     ) {
         val key = RequestKey(
             reading, leftContext, rightContext, branches, dictionaryFirst, tags, clauseOf, config, useDictionary,
-            typoCorrection, userWords, dictionary != 0L, keyTypos, draftForVerifierOnly,
+            typoCorrection, userWordsVersion, dictionary != 0L, keyTypos, draftForVerifierOnly,
         )
         val id = cancel()
         finished[key]?.let { cached ->
@@ -361,10 +375,11 @@ class ConversionEngine(private val context: Context) {
             val genMs = SystemClock.elapsedRealtime() - t0
             if (latest.get() != id) return@execute
             Log.d(TAG, "draft ${if (skipModelDraft) "DICTIONARY(live)" else cfg.drafter.name} ${genMs}ms len=${reading.length} ctx=${leftContext.length} right=${rightContext.length} branches=$branches n=${cands.size} dictFirst=$useDictFirst")
-            // 最初の文節は、表示する変換結果から決める。確かめ直しがある構成では下書きはライブ表示に使われないので、
-            // 確かめ直したあとにだけ求める
-            val draftClause = if (cfg.verifier == null) liveClause(dict, clauseOf, reading, cands) else null
-            deliver(id, Result(reading, cands, reranked = false, clause = draftClause), onResult, if (cfg.verifier == null) key else null)
+            // ライブ変換で確かめ直しがあるときは下書き結果を表示に使わないので、不要な UI ポストを省く
+            if (!draftForVerifierOnly || cfg.verifier == null) {
+                val draftClause = if (cfg.verifier == null) liveClause(dict, clauseOf, reading, cands) else null
+                deliver(id, Result(reading, cands, reranked = false, clause = draftClause), onResult, if (cfg.verifier == null) key else null)
+            }
 
             val verifierModel = cfg.verifier ?: return@execute
             // 下書きが0件でも確かめ直す（1文字の助詞などは xsmall が終端を出さず、候補が出ないことがある）
@@ -379,19 +394,24 @@ class ConversionEngine(private val context: Context) {
             )
             if (useChunks) worker.execute { runChunk(chunkJob) }
             val delay = if (useChunks) maxOf(rerankDelayMs, FULL_VERIFY_PAUSE_MS) else rerankDelayMs
-            val wait = if (immediate) 0L else delay - (SystemClock.elapsedRealtime() - requestedAt)
+            val wait = if (immediate) 0L else (delay - (SystemClock.elapsedRealtime() - requestedAt)).coerceAtLeast(0L)
             if (useChunks) {
                 // 文全体の確かめ直しの時間になったら、走っている文節の確かめ直しをすぐ打ち切る
                 // （推論のスレッドは1本なので、打ち切らないと終わるまで文全体の確かめ直しが待たされる）
-                main.postDelayed({
+                val cancelChunks = Runnable {
                     if (latest.get() == id && fullStarted.compareAndSet(false, true)) {
-                        for (h in chunkHandles.values) NativeConverter.cancel(h)
+                        cancelChunkHandles()
                     }
-                }, wait.coerceAtLeast(0))
+                }
+                synchronized(timerLock) {
+                    pendingChunkCancel?.let { main.removeCallbacks(it) }
+                    pendingChunkCancel = cancelChunks
+                }
+                main.postDelayed(cancelChunks, wait)
             }
-            worker.schedule({
+            val future = worker.schedule({
                 if (latest.get() != id) return@schedule
-                if (fullStarted.compareAndSet(false, true)) for (h in chunkHandles.values) NativeConverter.cancel(h)
+                if (fullStarted.compareAndSet(false, true)) cancelChunkHandles()
                 val t1 = SystemClock.elapsedRealtime()
                 val refinedScores = FloatArray(MAX_CANDIDATES)
                 // 確かめ直しに渡せる数には限りがあるので、辞書の候補は上位だけ、モデルの下書きの1位のすぐ後ろに入れる
@@ -431,26 +451,33 @@ class ConversionEngine(private val context: Context) {
                 // 最初の文節の切れ目と候補は、確かめ直した候補（確率の高い順）から決める
                 val refinedClause = liveClause(dict, clauseOf, reading, kept)
                 deliver(id, Result(reading, candidates, reranked = true, clause = refinedClause), onResult, key)
-            }, wait.coerceAtLeast(0), TimeUnit.MILLISECONDS)
+            }, wait, TimeUnit.MILLISECONDS)
+            synchronized(timerLock) {
+                if (latest.get() == id) {
+                    pendingRerank?.cancel(false)
+                    pendingRerank = future
+                } else {
+                    future.cancel(false)
+                }
+            }
         }
     }
 
     /**
-     * 打鍵のすき間の確かめ直しに使うモデル（[chunkHandles]）。まだ読んでいなければここで読む（推論のスレッドで）。
-     * 読めなければ 0（そのときは打鍵のすき間の確かめ直しはしない）
+     * 打鍵のすき間の確かめ直しに使うコンテキスト（[chunkHandles]）。
+     * 既に読み込んだ [handles] から重みを共有して fork するだけなので、ファイル読み込みや重みの二重保持は起きない。
+     * 失敗すれば 0（そのときは打鍵のすき間の確かめ直しはしない）
      */
     private fun chunkHandle(model: ZenzModel): Long {
         chunkHandles[model]?.let { return it }
+        val base = handles[model] ?: return 0L
         val t0 = SystemClock.elapsedRealtime()
-        val layers = if (loadedWithGpu) GPU_LAYERS else 0
         val h = runCatching {
-            ModelFiles.withAsset(context, model.assetName) { fd, offset, _ ->
-                NativeConverter.loadFd(fd, offset, threads, CHUNK_SEQ_MAX, N_CTX, layers)
-            } ?: NativeConverter.load(ModelFiles.ensure(context, model).absolutePath, threads, CHUNK_SEQ_MAX, N_CTX, layers)
+            NativeConverter.fork(base, threads, CHUNK_SEQ_MAX, CHUNK_N_CTX, CHUNK_N_OUTPUTS_MAX)
         }.getOrDefault(0L)
         if (h != 0L) {
-            chunkHandles[model] = h
-            Log.i(TAG, "loaded ${model.name} for chunks in ${SystemClock.elapsedRealtime() - t0}ms")
+            synchronized(handleLock) { chunkHandles[model] = h }
+            Log.i(TAG, "forked ${model.name} for chunks in ${SystemClock.elapsedRealtime() - t0}ms")
         }
         return h
     }
@@ -484,14 +511,28 @@ class ConversionEngine(private val context: Context) {
             } else {
                 emptyList()
             }
-            // 1回の推論でまとめて採点できるのは SEQ_MAX 個まで。何回かに分けて採点する
+            // 1回の推論でまとめて採点できるのは SEQ_MAX 個かつ N_CTX に収まる範囲まで。長文でも溢れないようトークン見積で分割する
             val pool = (candidates + extra).take(RANK_MAX)
             val scores = FloatArray(pool.size)
             val t0 = SystemClock.elapsedRealtime()
-            for (start in pool.indices step SEQ_MAX) {
-                val chunk = pool.subList(start, minOf(start + SEQ_MAX, pool.size))
+            val promptEst = minOf(left.length, 40) + minOf(right.length, 40) + reading.length + 24
+            val tokenBudget = (N_CTX - promptEst - 16).coerceAtLeast(32)
+            var start = 0
+            while (start < pool.size) {
+                if (latest.get() != id) return@execute
+                var end = start
+                var used = 0
+                while (end < pool.size && end - start < SEQ_MAX) {
+                    // UTF-8 やトークン分割の余裕を見て文字数+4で安全側に見積もる
+                    val est = pool[end].length + 4
+                    if (end > start && used + est > tokenBudget) break
+                    used += est
+                    end++
+                }
+                val chunk = pool.subList(start, end)
                 val part = NativeConverter.score(scorer, "", left, right, reading, chunk.toTypedArray()) ?: return@execute
                 part.copyInto(scores, start)
+                start = end
             }
             val best = scores.max()
             val original = candidates.toHashSet()
@@ -504,11 +545,29 @@ class ConversionEngine(private val context: Context) {
         }
     }
 
+    private fun cancelChunkHandles() {
+        synchronized(handleLock) {
+            for (h in chunkHandles.values) NativeConverter.cancel(h)
+        }
+    }
+
+    private fun cancelPendingTimers() {
+        synchronized(timerLock) {
+            pendingRerank?.cancel(false)
+            pendingRerank = null
+            pendingChunkCancel?.let { main.removeCallbacks(it) }
+            pendingChunkCancel = null
+        }
+    }
+
     /** 走っている推論を打ち切る。戻り値は新しい要求番号。 */
     fun cancel(): Long {
         val id = latest.incrementAndGet()
-        for (h in handles.values) NativeConverter.cancel(h)
-        for (h in chunkHandles.values) NativeConverter.cancel(h)
+        cancelPendingTimers()
+        synchronized(handleLock) {
+            for (h in handles.values) NativeConverter.cancel(h)
+            for (h in chunkHandles.values) NativeConverter.cancel(h)
+        }
         return id
     }
 
@@ -516,10 +575,15 @@ class ConversionEngine(private val context: Context) {
         cancel()
         worker.execute {
             isReady = false
-            for (h in handles.values) NativeConverter.free(h)
-            handles.clear()
-            for (h in chunkHandles.values) NativeConverter.free(h)
-            chunkHandles.clear()
+            val toFree = ArrayList<Long>()
+            synchronized(handleLock) {
+                // 子コンテキストを先にリストへ詰める（shared_ptr により順序は任意だが明示的に片付ける）
+                toFree.addAll(chunkHandles.values)
+                chunkHandles.clear()
+                toFree.addAll(handles.values)
+                handles.clear()
+            }
+            for (h in toFree) NativeConverter.free(h)
             if (dictionary != 0L) NativeConverter.dictFree(dictionary)
             dictionary = 0
         }
@@ -796,8 +860,12 @@ class ConversionEngine(private val context: Context) {
         private const val MAX_CHUNK_ROUNDS = 3
         /** 打っている途中の確かめ直しを使うとき、文全体を確かめ直すまでに待つ時間 */
         private const val FULL_VERIFY_PAUSE_MS = 150L
-        /** 打鍵のすき間の確かめ直し用のモデルの系列数（文節の下書きは辞書の上位だけなので少なくてよい） */
+        /** 打鍵のすき間の確かめ直し用のコンテキスト設定（単一文節・辞書下書き上位3件のため小さく抑える） */
         private const val CHUNK_SEQ_MAX = 8
+        private const val CHUNK_N_CTX = 256
+        private const val CHUNK_N_OUTPUTS_MAX = 128
+        /** メインコンテキストの同時出力上限（これを超える採点は自動で分割実行される） */
+        private const val MAIN_N_OUTPUTS_MAX = 256
         /** ライブ変換の最初の文節で、辞書のN-bestから下書きに使う数 */
         private const val DICTIONARY_FIRST_CANDIDATES = 12
         /** 辞書優先のとき、補助として足すモデル候補の数 */

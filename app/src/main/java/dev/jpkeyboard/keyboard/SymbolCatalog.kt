@@ -2,6 +2,9 @@ package dev.jpkeyboard.keyboard
 
 import android.content.Context
 import android.graphics.Paint
+import android.os.Handler
+import android.os.Looper
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 絵文字・記号の一覧。Unicode の範囲から作り、この端末のフォントで表示できる文字だけを残す
@@ -36,10 +39,125 @@ object SymbolCatalog {
     const val KAOMOJI = "顔文字"
     private const val KAOMOJI_AFTER = "文字"
 
+    private val buildLock = Any()
+    private val tagLock = Any()
+    private val preloadLock = Any()
+    private val tagsPreloadLock = Any()
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+
     @Volatile private var cache: List<Category>? = null
     @Volatile private var tagCache: Map<String, List<String>>? = null
+    @Volatile private var normalizedTagCache: Map<String, List<String>>? = null
+    /** タグ辞書に載っていない単一コードポイントの正規化済み Unicode 名キャッシュ */
+    private val unicodeNameCache = ConcurrentHashMap<Int, List<String>>()
 
-    fun categories(context: Context): List<Category> = cache ?: build(context).also { cache = it }
+    private var preloading = false
+    private val pendingReadyCallbacks = ArrayList<() -> Unit>()
+    private var preloadingTags = false
+    private val pendingTagsCallbacks = ArrayList<() -> Unit>()
+
+    /** カテゴリ・タグ・正規化済みタグ索引がすべて構築済みなら true */
+    fun isReady(): Boolean = cache != null && tagCache != null && normalizedTagCache != null
+
+    /** タグ辞書が読み込み済みなら true */
+    fun isTagsReady(): Boolean = tagCache != null
+
+    /**
+     * カテゴリ一覧・タグ辞書・正規化済みタグ索引をバックグラウンドスレッドで事前構築する。
+     * 既に構築済みなら即座に [onReady] を呼ぶ。構築完了時はメインスレッドで [onReady] を呼ぶ。
+     */
+    fun preloadAsync(context: Context, onReady: (() -> Unit)? = null) {
+        if (isReady()) {
+            onReady?.invoke()
+            return
+        }
+        val appCtx = context.applicationContext ?: context
+        val startThread: Boolean
+        synchronized(preloadLock) {
+            if (isReady()) {
+                startThread = false
+            } else {
+                if (onReady != null) pendingReadyCallbacks += onReady
+                if (preloading) return
+                preloading = true
+                startThread = true
+            }
+        }
+        if (!startThread) {
+            onReady?.invoke()
+            return
+        }
+        Thread({
+            try {
+                val cats = categories(appCtx)
+                val norm = normalizedTagIndex(appCtx)
+                // タグ辞書に載っていない1文字記号の Unicode 名も事前に正規化してキャッシュする
+                for (cat in cats) {
+                    for (item in cat.items) {
+                        val key = stripVariationSelector(item)
+                        if (key.isEmpty() || norm.containsKey(key)) continue
+                        val cp = key.codePointAt(0)
+                        if (Character.charCount(cp) == key.length) {
+                            unicodeNameTag(cp)
+                        }
+                    }
+                }
+            } finally {
+                val callbacks: List<() -> Unit>
+                synchronized(preloadLock) {
+                    preloading = false
+                    callbacks = pendingReadyCallbacks.toList()
+                    pendingReadyCallbacks.clear()
+                }
+                if (callbacks.isNotEmpty()) {
+                    mainHandler.post { callbacks.forEach { it() } }
+                }
+            }
+        }, "SymbolCatalog-preload").start()
+    }
+
+    /** タグ辞書のみバックグラウンドで事前ロードする（設定画面など、グリフ一覧が不要な箇所向け） */
+    fun preloadTagsAsync(context: Context, onReady: (() -> Unit)? = null) {
+        if (isTagsReady()) {
+            onReady?.invoke()
+            return
+        }
+        val appCtx = context.applicationContext ?: context
+        val startThread: Boolean
+        synchronized(tagsPreloadLock) {
+            if (isTagsReady()) {
+                startThread = false
+            } else {
+                if (onReady != null) pendingTagsCallbacks += onReady
+                if (preloadingTags) return
+                preloadingTags = true
+                startThread = true
+            }
+        }
+        if (!startThread) {
+            onReady?.invoke()
+            return
+        }
+        Thread({
+            try {
+                tags(appCtx)
+            } finally {
+                val callbacks: List<() -> Unit>
+                synchronized(tagsPreloadLock) {
+                    preloadingTags = false
+                    callbacks = pendingTagsCallbacks.toList()
+                    pendingTagsCallbacks.clear()
+                }
+                if (callbacks.isNotEmpty()) {
+                    mainHandler.post { callbacks.forEach { it() } }
+                }
+            }
+        }, "SymbolCatalog-tags").start()
+    }
+
+    fun categories(context: Context): List<Category> = cache ?: synchronized(buildLock) {
+        cache ?: build(context.applicationContext ?: context).also { cache = it }
+    }
 
     private val SKIP_TYPES = setOf(
         Character.CONTROL, Character.FORMAT, Character.SPACE_SEPARATOR,
@@ -49,6 +167,8 @@ object SymbolCatalog {
 
     private fun build(context: Context): List<Category> {
         val paint = Paint()
+        // コードポイント単位で hasGlyph 結果をキャッシュし、重複 JNI 呼び出し（特に顔文字の頻出文字）を排除する
+        val glyphCache = HashMap<Int, Boolean>(1024)
         val unicode = SPECS.map { spec ->
             val seen = LinkedHashSet<String>()
             for (c in spec.extra) seen += c.toString()
@@ -57,22 +177,78 @@ object SymbolCatalog {
                     if (Character.getType(cp) in SKIP_TYPES) continue
                     // 肌の色の修飾子は単独では使わない
                     if (cp in 0x1F3FB..0x1F3FF) continue
+                    val cached = glyphCache[cp]
+                    if (cached == false) continue
                     val s = String(Character.toChars(cp))
-                    if (paint.hasGlyph(s)) seen += s
+                    val ok = cached ?: paint.hasGlyph(s).also { glyphCache[cp] = it }
+                    if (ok) seen += s
                 }
             }
             Category(spec.label, seen.toList())
         }
         // 顔文字は記号の分類のあと、絵文字の前
         val at = unicode.indexOfFirst { it.label == KAOMOJI_AFTER } + 1
-        return unicode.take(at) + kaomoji(context, paint) + unicode.drop(at)
+        return unicode.take(at) + kaomoji(context, paint, glyphCache) + unicode.drop(at)
     }
 
     /**
      * もとから付いているタグ（文字 → タグ）。顔文字は Mozc の読み（assets/kaomoji.tsv の3列目）、絵文字・記号は
      * Mozc の読みと説明（assets/symbol_tags.tsv）。異体字セレクタ（U+FE0F）は外した形で引く
      */
-    fun tags(context: Context): Map<String, List<String>> = tagCache ?: loadTags(context).also { tagCache = it }
+    fun tags(context: Context): Map<String, List<String>> = tagCache ?: synchronized(tagLock) {
+        tagCache ?: loadTags(context.applicationContext ?: context).also { tagCache = it }
+    }
+
+    /**
+     * 検索用に事前正規化したデフォルトタグ索引（文字 → 正規化済みタグ＋Unicode 名の並び）。
+     * 一度構築してキャッシュし、検索ごとの大量 StringBuilder / Character.getName() 呼び出しを排除する
+     */
+    fun normalizedTagIndex(context: Context): Map<String, List<String>> = normalizedTagCache ?: synchronized(tagLock) {
+        normalizedTagCache ?: buildNormalizedTagIndex(tags(context)).also { normalizedTagCache = it }
+    }
+
+    /** 文字のもとからのタグを事前正規化済みリストで返す（[SymbolSearch] 向け） */
+    fun normalizedDefaultTags(context: Context, s: String): List<String> =
+        normalizedDefaultTagsFromIndex(normalizedTagIndex(context), s)
+
+    internal fun normalizedDefaultTagsFromIndex(index: Map<String, List<String>>, s: String): List<String> {
+        val key = stripVariationSelector(s)
+        if (key.isEmpty()) return emptyList()
+        index[key]?.let { return it }
+        val cp = key.codePointAt(0)
+        return if (Character.charCount(cp) == key.length) unicodeNameTag(cp) else emptyList()
+    }
+
+    private fun unicodeNameTag(cp: Int): List<String> {
+        unicodeNameCache[cp]?.let { return it }
+        val norm = Character.getName(cp)?.let { SymbolSearch.normalize(it) }?.takeIf { it.isNotEmpty() }
+        val list = if (norm != null) listOf(norm) else emptyList()
+        unicodeNameCache[cp] = list
+        return list
+    }
+
+    private fun buildNormalizedTagIndex(rawTags: Map<String, List<String>>): Map<String, List<String>> {
+        val out = HashMap<String, List<String>>(rawTags.size * 2)
+        val seen = LinkedHashSet<String>()
+        for ((key, tags) in rawTags) {
+            seen.clear()
+            for (t in tags) {
+                val n = SymbolSearch.normalize(t)
+                if (n.isNotEmpty()) seen.add(n)
+            }
+            if (key.isNotEmpty()) {
+                val cp = key.codePointAt(0)
+                if (Character.charCount(cp) == key.length) {
+                    val name = Character.getName(cp)?.let { SymbolSearch.normalize(it) }
+                    if (!name.isNullOrEmpty()) seen.add(name)
+                }
+            }
+            if (seen.isNotEmpty()) {
+                out[key] = ArrayList(seen)
+            }
+        }
+        return out
+    }
 
     private fun loadTags(context: Context): Map<String, List<String>> {
         val map = HashMap<String, List<String>>()
@@ -83,7 +259,10 @@ object SymbolCatalog {
                     val c = line.split('\t')
                     val key = c.getOrNull(keyCol)?.takeIf(String::isNotBlank) ?: continue
                     val tags = c.getOrNull(tagCol)?.split(' ')?.filter(String::isNotBlank).orEmpty()
-                    if (tags.isNotEmpty()) map[key] = (map[key].orEmpty() + tags).distinct()
+                    if (tags.isNotEmpty()) {
+                        val prev = map[key]
+                        map[key] = if (prev == null) tags.distinct() else (prev + tags).distinct()
+                    }
                 }
             }
         }
@@ -94,20 +273,24 @@ object SymbolCatalog {
 
     /** 文字のもとからのタグ。1字なら Unicode の英語の名前（小文字）も足す */
     fun defaultTags(context: Context, s: String): List<String> {
-        val key = s.replace("\uFE0F", "")
+        val key = stripVariationSelector(s)
+        if (key.isEmpty()) return emptyList()
         val base = tags(context)[key].orEmpty()
         val cp = key.codePointAt(0)
-        val name = if (key.isNotEmpty() && Character.charCount(cp) == key.length) Character.getName(cp)?.lowercase() else null
+        val name = if (Character.charCount(cp) == key.length) Character.getName(cp)?.lowercase() else null
         return if (name != null) base + name else base
     }
 
+    private fun stripVariationSelector(s: String): String =
+        if (s.indexOf('\uFE0F') >= 0) s.replace("\uFE0F", "") else s
+
     /** 顔文字。気持ちの分類（笑い・驚き・汗・悲しみ・怒り・その他）の順に並べる。字が欠ける顔文字は出さない */
-    private fun kaomoji(context: Context, paint: Paint): Category {
+    private fun kaomoji(context: Context, paint: Paint, glyphCache: HashMap<Int, Boolean>): Category {
         val items = runCatching {
             context.assets.open("kaomoji.tsv").bufferedReader().useLines { lines ->
                 lines.filter { !it.startsWith("#") }
                     .mapNotNull { it.split('\t').getOrNull(1)?.takeIf(String::isNotBlank) }
-                    .filter { drawable(it, paint) }
+                    .filter { drawable(it, paint, glyphCache) }
                     .toList()
             }
         }.getOrDefault(emptyList())
@@ -115,7 +298,7 @@ object SymbolCatalog {
     }
 
     /** 1字ずつ、この端末のフォントにあるか（重ねて付ける記号は、単独では字がないことがあるので見ない） */
-    private fun drawable(s: String, paint: Paint): Boolean {
+    private fun drawable(s: String, paint: Paint, glyphCache: HashMap<Int, Boolean>): Boolean {
         var i = 0
         while (i < s.length) {
             val cp = s.codePointAt(i)
@@ -124,7 +307,8 @@ object SymbolCatalog {
             if (type == Character.NON_SPACING_MARK.toInt() || type == Character.ENCLOSING_MARK.toInt() ||
                 type == Character.SPACE_SEPARATOR.toInt() || type == Character.FORMAT.toInt()
             ) continue
-            if (!paint.hasGlyph(String(Character.toChars(cp)))) return false
+            val ok = glyphCache[cp] ?: paint.hasGlyph(String(Character.toChars(cp))).also { glyphCache[cp] = it }
+            if (!ok) return false
         }
         return true
     }

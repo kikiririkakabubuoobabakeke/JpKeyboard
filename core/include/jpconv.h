@@ -32,6 +32,10 @@ typedef struct {
     int n_gpu_layers; /* GPU に載せる層の数。0 なら CPU だけ。GPU の機能を組み込んでいないビルドでは無視される */
     /* zenz 用のトークナイザー上書きをしないなら 1。LFM3 など zenz 以外のモデルを読むときに使う */
     int disable_zenz_tokenizer;
+    /* 1 回の decode で同時に logits を取るトークン数の上限。0 以下なら自動（zenz 以外は 1、zenz は min(n_ctx, 512)） */
+    int n_outputs_max;
+    /* 1 なら KV キャッシュを Q8_0 に量子化する（失敗時は F16 へフォールバック）。0 なら F16 */
+    int kv_q8;
 } jpconv_model_params;
 
 /* zenz-v3 のプロンプトに載せる条件。使わないものは NULL か空文字列 */
@@ -60,6 +64,14 @@ jpconv_model *jpconv_model_load(const char *gguf_path, const jpconv_model_params
  * fd は呼び出し側のもので、この関数は閉じない。Windows では使えない（NULL を返す）。
  */
 jpconv_model *jpconv_model_load_fd(int fd, int64_t offset, const jpconv_model_params *params);
+
+/*
+ * 既存モデル（src）の重み・語彙を共有し、KV キャッシュ（推論コンテキスト）だけを新しく作る。
+ * 親と子のどちらを先に jpconv_model_free しても安全に解放される。
+ * params の n_threads / n_seq_max / n_ctx / n_outputs_max / kv_q8 が使われる（NULL なら既定値）。
+ */
+jpconv_model *jpconv_model_fork(jpconv_model *src, const jpconv_model_params *params);
+
 void jpconv_model_free(jpconv_model *model);
 
 /*

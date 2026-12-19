@@ -12,10 +12,8 @@ import java.io.InputStream
  * 語はつなげて1つの文字列にし、各語の始まりの位置だけを持つ
  */
 class EnglishWords private constructor(
-    private val keys: String,          // 小文字にした語をつなげたもの（並びの順）
-    private val keyStarts: IntArray,   // keys の中の各語の始まり。最後に全体の長さ
-    private val words: String,         // 辞書の表記（iPhone、Tokyo など）をつなげたもの
-    private val wordStarts: IntArray,  // words の中の各語の始まり。最後に全体の長さ
+    private val wordsBytes: ByteArray, // 辞書の表記（UTF-8）をつなげたもの（小文字の辞書順）
+    private val starts: IntArray,      // wordsBytes の中の各語の始まり。最後に全体のバイト長
     private val freqs: ByteArray,      // 頻度 0〜255
 ) {
     val size: Int get() = freqs.size
@@ -25,15 +23,23 @@ class EnglishWords private constructor(
      * 打った語と大文字・小文字だけが違う語（iphone → iPhone）は含める
      */
     fun complete(prefix: String, max: Int): List<String> {
-        if (prefix.isEmpty() || max <= 0) return emptyList()
+        if (prefix.isEmpty() || max <= 0 || size == 0) return emptyList()
         val key = prefix.lowercase()
+        var keyAscii = true
+        for (idx in 0 until key.length) {
+            if (key[idx].code >= 0x80) {
+                keyAscii = false
+                break
+            }
+        }
+        val keyBytes = if (keyAscii) ByteArray(key.length) { key[it].code.toByte() } else EMPTY_BYTES
         // 1文字目だけだと範囲が1万語ほどになるので、全部は並べ替えずに上位だけを選ぶ（キーを押すたびに画面のスレッドで呼ぶ）。
         // 打った語そのものや重複を除いたあとで max 個残るよう、少し多めに取る
         val room = max + 4
         val top = IntArray(room)
         var count = 0
-        var i = lowerBound(key)
-        while (i < size && keyStartsWith(i, key)) {
+        var i = lowerBound(key, keyBytes, keyAscii)
+        while (i < size && keyStartsWith(i, key, keyBytes, keyAscii)) {
             val f = freqs[i].toInt() and 0xFF
             if (count < room || f > (freqs[top[count - 1]].toInt() and 0xFF)) {
                 var pos = if (count < room) count++ else room - 1
@@ -54,63 +60,138 @@ class EnglishWords private constructor(
         return out
     }
 
-    private fun word(i: Int): String = words.substring(wordStarts[i], wordStarts[i + 1])
+    private fun word(i: Int): String =
+        String(wordsBytes, starts[i], starts[i + 1] - starts[i], Charsets.UTF_8)
 
     /** i 番目の語（小文字）が key で始まるか */
-    private fun keyStartsWith(i: Int, key: String): Boolean =
-        keyStarts[i + 1] - keyStarts[i] >= key.length && keys.regionMatches(keyStarts[i], key, 0, key.length)
-
-    /** i 番目の語（小文字）と key を辞書順で比べる（String.compareTo と同じ順） */
-    private fun compareKey(i: Int, key: String): Int {
-        val start = keyStarts[i]
-        val length = keyStarts[i + 1] - start
-        for (k in 0 until minOf(length, key.length)) {
-            val diff = keys[start + k] - key[k]
-            if (diff != 0) return diff
+    private fun keyStartsWith(i: Int, key: String, keyBytes: ByteArray, keyAscii: Boolean): Boolean {
+        if (!keyAscii) return word(i).lowercase().startsWith(key)
+        val start = starts[i]
+        val byteLen = starts[i + 1] - start
+        val keyLen = keyBytes.size
+        if (byteLen < keyLen) return false
+        for (k in 0 until keyLen) {
+            val raw = wordsBytes[start + k].toInt()
+            if (raw < 0) return word(i).lowercase().startsWith(key)
+            val lc = if (raw in ASCII_UPPER_A..ASCII_UPPER_Z) raw + ASCII_CASE_DELTA else raw
+            if (lc != keyBytes[k].toInt()) return false
         }
-        return length - key.length
+        return true
     }
 
-    private fun lowerBound(key: String): Int {
+    /** i 番目の語（小文字）と key を辞書順で比べる（String.compareTo と同じ順） */
+    private fun compareKey(i: Int, key: String, keyBytes: ByteArray, keyAscii: Boolean): Int {
+        if (!keyAscii) return word(i).lowercase().compareTo(key)
+        val start = starts[i]
+        val byteLen = starts[i + 1] - start
+        val keyLen = keyBytes.size
+        val limit = if (byteLen < keyLen) byteLen else keyLen
+        for (k in 0 until limit) {
+            val raw = wordsBytes[start + k].toInt()
+            if (raw < 0) return word(i).lowercase().compareTo(key)
+            val lc = if (raw in ASCII_UPPER_A..ASCII_UPPER_Z) raw + ASCII_CASE_DELTA else raw
+            val diff = lc - keyBytes[k].toInt()
+            if (diff != 0) return diff
+        }
+        return byteLen - keyLen
+    }
+
+    private fun lowerBound(key: String, keyBytes: ByteArray, keyAscii: Boolean): Int {
         var lo = 0
         var hi = size
         while (lo < hi) {
             val mid = (lo + hi) ushr 1
-            if (compareKey(mid, key) < 0) lo = mid + 1 else hi = mid
+            if (compareKey(mid, key, keyBytes, keyAscii) < 0) lo = mid + 1 else hi = mid
         }
         return lo
     }
 
     companion object {
+        private const val ASCII_UPPER_A = 'A'.code
+        private const val ASCII_UPPER_Z = 'Z'.code
+        private const val ASCII_CASE_DELTA = 'a'.code - 'A'.code
+        private const val READ_BUF_SIZE = 8192
+        private val EMPTY_BYTES = ByteArray(0)
+
         fun load(input: InputStream): EnglishWords {
-            val keys = StringBuilder(1 shl 21)
-            val words = StringBuilder(1 shl 21)
-            var keyStarts = IntArray(1 shl 18)
-            var wordStarts = IntArray(1 shl 18)
-            var freqs = ByteArray(1 shl 18)
+            val avail = runCatching { input.available() }.getOrDefault(0).coerceAtLeast(0)
+            var wordsBuf = ByteArray(maxOf(256, avail.coerceAtMost(1 shl 22)))
+            var starts = IntArray(maxOf(64, (avail / 9).coerceAtMost(1 shl 18)))
+            var freqs = ByteArray(starts.size)
+            var bytePos = 0
             var n = 0
-            input.bufferedReader().useLines { lines ->
-                for (line in lines) {
-                    val tab = line.indexOf('\t')
-                    if (tab <= 0) continue
-                    if (n + 1 >= keyStarts.size) {
-                        keyStarts = keyStarts.copyOf(keyStarts.size * 2)
-                        wordStarts = wordStarts.copyOf(wordStarts.size * 2)
+
+            val readBuf = ByteArray(READ_BUF_SIZE)
+            var lineWordStart = 0
+            var wordLen = 0
+            var inWord = true
+            var freq = 0
+            var hasFreqDigit = false
+            var validFreq = true
+
+            fun finishLine() {
+                if (!inWord && wordLen > 0) {
+                    if (n + 1 >= starts.size) {
+                        starts = starts.copyOf(starts.size * 2)
                         freqs = freqs.copyOf(freqs.size * 2)
                     }
-                    val word = line.substring(0, tab)
-                    keyStarts[n] = keys.length
-                    wordStarts[n] = words.length
-                    keys.append(word.lowercase())
-                    words.append(word)
-                    freqs[n] = (line.substring(tab + 1).toIntOrNull() ?: 0).coerceIn(0, 255).toByte()
+                    starts[n] = lineWordStart
+                    freqs[n] = (if (validFreq && hasFreqDigit) freq.coerceIn(0, 255) else 0).toByte()
                     n++
+                } else {
+                    bytePos = lineWordStart
+                }
+                lineWordStart = bytePos
+                wordLen = 0
+                inWord = true
+                freq = 0
+                hasFreqDigit = false
+                validFreq = true
+            }
+
+            input.use { stream ->
+                while (true) {
+                    val read = stream.read(readBuf)
+                    if (read <= 0) break
+                    for (idx in 0 until read) {
+                        val b = readBuf[idx]
+                        when (b.toInt()) {
+                            '\n'.code -> finishLine()
+                            '\r'.code -> {}
+                            '\t'.code -> {
+                                if (inWord) {
+                                    inWord = false
+                                } else {
+                                    validFreq = false
+                                }
+                            }
+                            else -> {
+                                if (inWord) {
+                                    if (bytePos >= wordsBuf.size) {
+                                        wordsBuf = wordsBuf.copyOf(wordsBuf.size * 2)
+                                    }
+                                    wordsBuf[bytePos++] = b
+                                    wordLen++
+                                } else if (validFreq) {
+                                    val c = b.toInt()
+                                    if (c in '0'.code..'9'.code) {
+                                        if (freq < 256) freq = freq * 10 + (c - '0'.code)
+                                        hasFreqDigit = true
+                                    } else {
+                                        validFreq = false
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
-            keyStarts[n] = keys.length
-            wordStarts[n] = words.length
+            finishLine()
+            starts[n] = bytePos
             return EnglishWords(
-                keys.toString(), keyStarts.copyOf(n + 1), words.toString(), wordStarts.copyOf(n + 1), freqs.copyOf(n),
+                wordsBytes = if (wordsBuf.size == bytePos) wordsBuf else wordsBuf.copyOf(bytePos),
+                starts = starts.copyOf(n + 1),
+                freqs = freqs.copyOf(n),
             )
         }
 

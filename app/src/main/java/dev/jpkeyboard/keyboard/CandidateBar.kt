@@ -127,6 +127,8 @@ class CandidateBar(
         }
 
     private var toolbarButtons: List<ToolbarButton> = emptyList()
+    private var appliedToolbarButtons: List<ToolbarButton>? = null
+    private var appliedToolbarIconSize: Int = -1
 
     /** 絵を iconScale の大きさで描くようにしたもの（ImageView は絵のもとの大きさのまま真ん中に置く） */
     private fun icon(res: Int): android.graphics.drawable.Drawable {
@@ -161,6 +163,20 @@ class CandidateBar(
         val pinned: List<String> = emptyList(),
     )
 
+    /** 候補セル（[cellPool]）の状態。リスナーはセル生成時に1回だけ登録し、この状態を参照する */
+    private class CandidateCellState(
+        var selected: Boolean? = null,
+        var candidate: String = "",
+        var english: Boolean = false,
+        var textSizePx: Float = -1f,
+    )
+
+    /** 登録語セル（[pinnedPool]）の状態 */
+    private class PinnedCellState(
+        var word: String = "",
+        var textSizePx: Float = -1f,
+    )
+
     private var composing = false
     /** 英単語の予測。入力中でないときに、ツールバーの代わりに出す */
     private var suggestions: List<String> = emptyList()
@@ -174,6 +190,7 @@ class CandidateBar(
     /** 登録した語。入力中の読みで前方一致したもの */
     private var pinned: List<String> = emptyList()
     private var hintView: TextView? = null
+    private var hintTextSizePx: Float = -1f
     private var scrollAnimator: ObjectAnimator? = null
     private var shownAt = 0L
     private var touching = false
@@ -200,7 +217,13 @@ class CandidateBar(
     }
 
     fun setToolbarButtons(buttons: List<ToolbarButton>) {
+        val iconSize = (24 * d * iconScale).toInt().coerceAtLeast(1)
+        if (appliedToolbarButtons == buttons && appliedToolbarIconSize == iconSize && toolbar.childCount == buttons.size) {
+            return
+        }
         toolbarButtons = buttons
+        appliedToolbarButtons = buttons.toList()
+        appliedToolbarIconSize = iconSize
         toolbar.removeAllViews()
         for (b in buttons) {
             toolbar.addView(ImageView(context).apply {
@@ -272,8 +295,9 @@ class CandidateBar(
 
     private fun setCellSelected(cell: TextView, selected: Boolean) {
         // 背景は選択の有無が変わったときだけ作り直す（使い回しのセルは前の状態を覚えている）
-        if (cell.tag == selected) return
-        cell.tag = selected
+        val state = cell.tag as CandidateCellState
+        if (state.selected == selected) return
+        state.selected = selected
         cell.background = if (selected) theme.selectedCell(context) else theme.ripple()
         // 背景の drawable が持つ余白で文字の左右が詰まらないよう、必要なときだけ付け直す
         if (cell.paddingLeft != cellPad || cell.paddingRight != cellPad) {
@@ -357,31 +381,30 @@ class CandidateBar(
         shownAt = SystemClock.uptimeMillis()
         list.removeAllViews()
         candidateViews.clear()
+        val sizePx = textSizePx()
         var dividers = 0
         next.pinned.forEachIndexed { i, word ->
             if (i > 0) list.addView(dividerAt(dividers++))
-            val cell = pinnedCell(i)
+            val cell = pinnedCell(i, sizePx)
+            val state = cell.tag as PinnedCellState
+            state.word = word
             cell.text = word
-            cell.setOnClickListener { onPinned(word) }
             list.addView(cell)
         }
         next.candidates.forEachIndexed { i, c ->
             if (i > 0 || next.pinned.isNotEmpty()) list.addView(dividerAt(dividers++))
-            val cell = candidateCell(i)
+            val cell = candidateCell(i, sizePx)
+            val state = cell.tag as CandidateCellState
+            state.candidate = c
+            state.english = next.english
             cell.text = c
             setCellSelected(cell, !next.english && i == next.selected)
-            cell.setOnClickListener { if (next.english) onSuggestion(c) else onCandidate(c) }
-            cell.setOnLongClickListener {
-                if (!onForget(c)) return@setOnLongClickListener false
-                it.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-                true
-            }
             list.addView(cell)
             candidateViews += cell
         }
         if (next.candidates.isEmpty() && next.hint != null) {
             if (next.pinned.isNotEmpty()) list.addView(dividerAt(dividers++))
-            list.addView(hintCell(next.hint))
+            list.addView(hintCell(next.hint, sizePx))
         }
         updateVisibility()
         updateTrailingPadding()
@@ -498,23 +521,40 @@ class CandidateBar(
         }
     }
 
-    /** index 番目の候補のセル。なければ作る。文字の大きさは候補バーの高さに合わせ直す */
-    private fun candidateCell(index: Int): TextView {
+    /** index 番目の候補のセル。なければ作る。文字の大きさは変わったときだけ合わせ直す */
+    private fun candidateCell(index: Int, sizePx: Float): TextView {
         while (cellPool.size <= index) {
+            val state = CandidateCellState()
             cellPool += TextView(context).apply {
                 typeface = KeyboardFonts.regular(context)
                 setTextColor(textColor)
                 gravity = Gravity.CENTER
                 minWidth = (44 * d).toInt()
                 layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT)
+                tag = state
+                setOnClickListener {
+                    if (state.english) onSuggestion(state.candidate) else onCandidate(state.candidate)
+                }
+                setOnLongClickListener { v ->
+                    if (!onForget(state.candidate)) return@setOnLongClickListener false
+                    v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                    true
+                }
             }
         }
-        return cellPool[index].apply { setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx()) }
+        val cell = cellPool[index]
+        val state = cell.tag as CandidateCellState
+        if (state.textSizePx != sizePx) {
+            state.textSizePx = sizePx
+            cell.setTextSize(TypedValue.COMPLEX_UNIT_PX, sizePx)
+        }
+        return cell
     }
 
     /** index 番目の登録した語のセル。候補と見分けられるよう、アクセントの色で出す */
-    private fun pinnedCell(index: Int): TextView {
+    private fun pinnedCell(index: Int, sizePx: Float): TextView {
         while (pinnedPool.size <= index) {
+            val state = PinnedCellState()
             pinnedPool += TextView(context).apply {
                 typeface = KeyboardFonts.regular(context)
                 setTextColor(theme.accent)
@@ -524,13 +564,21 @@ class CandidateBar(
                 background = theme.ripple()
                 setPadding(cellPad, 0, cellPad, 0)
                 layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT)
+                tag = state
+                setOnClickListener { onPinned(state.word) }
             }
         }
-        return pinnedPool[index].apply { setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx()) }
+        val cell = pinnedPool[index]
+        val state = cell.tag as PinnedCellState
+        if (state.textSizePx != sizePx) {
+            state.textSizePx = sizePx
+            cell.setTextSize(TypedValue.COMPLEX_UNIT_PX, sizePx)
+        }
+        return cell
     }
 
     /** 文節候補がまだないときの読み。候補と区別するため、枠もタップも付けない */
-    private fun hintCell(text: String): View {
+    private fun hintCell(text: String, sizePx: Float): View {
         val view = hintView ?: TextView(context).apply {
             typeface = KeyboardFonts.regular(context)
             setTextColor(theme.hint)
@@ -540,7 +588,10 @@ class CandidateBar(
             layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT)
         }.also { hintView = it }
         view.text = text
-        view.setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx())
+        if (hintTextSizePx != sizePx) {
+            hintTextSizePx = sizePx
+            view.setTextSize(TypedValue.COMPLEX_UNIT_PX, sizePx)
+        }
         return view
     }
 

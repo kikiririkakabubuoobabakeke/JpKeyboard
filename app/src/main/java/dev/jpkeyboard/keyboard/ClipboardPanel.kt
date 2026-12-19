@@ -3,6 +3,8 @@ package dev.jpkeyboard.keyboard
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -35,6 +37,7 @@ class ClipboardPanel(
 ) : LinearLayout(context) {
     private val theme = KeyboardTheme.current(context)
     private val d = resources.displayMetrics.density
+    private val selectedBgColor = KeyboardTheme.mix(theme.background, theme.text, 0.10f)
     private val adapter = Adapter()
     private val list = RecyclerView(context).apply {
         layoutManager = LinearLayoutManager(context)
@@ -118,16 +121,33 @@ class ClipboardPanel(
     /** 開くたびに呼ぶ。いまの履歴を読み直す */
     @SuppressLint("NotifyDataSetChanged")
     fun open() {
-        setSelecting(false)
+        selecting = false
+        selected.clear()
+        reload()
         list.scrollToPosition(0)
     }
 
     /** 履歴を読み直して並べ直す */
     @SuppressLint("NotifyDataSetChanged")
-    private fun reload() {
-        adapter.items = history()
+    fun reload() {
+        adapter.setItems(history())
         selected.retainAll(adapter.items.toSet())
         adapter.notifyDataSetChanged()
+        empty.visibility = if (adapter.items.isEmpty()) View.VISIBLE else View.GONE
+        updateHeader()
+    }
+
+    /** ローカルリストから指定項目を直接削除して差分通知する（履歴全体の再読込を避ける） */
+    fun removeItems(removed: Collection<String>) {
+        if (removed.isEmpty()) return
+        val targets = if (removed is Set<*>) removed else removed.toHashSet()
+        selected.removeAll(targets)
+        for (i in adapter.items.lastIndex downTo 0) {
+            if (adapter.items[i] in targets) {
+                adapter.items.removeAt(i)
+                adapter.notifyItemRemoved(i)
+            }
+        }
         empty.visibility = if (adapter.items.isEmpty()) View.VISIBLE else View.GONE
         updateHeader()
     }
@@ -141,9 +161,13 @@ class ClipboardPanel(
 
     /** 選んで消す状態にする・やめる */
     private fun setSelecting(on: Boolean) {
+        if (selecting == on && selected.isEmpty()) return
         selecting = on
         selected.clear()
-        reload()
+        if (adapter.items.isNotEmpty()) {
+            adapter.notifyItemRangeChanged(0, adapter.items.size)
+        }
+        updateHeader()
     }
 
     private fun updateHeader() {
@@ -160,24 +184,94 @@ class ClipboardPanel(
         val items = selected.toList()
         confirm("${items.size}件を消しますか？") {
             onRemove(items)
-            setSelecting(false)
+            selecting = false
+            selected.clear()
+            removeItems(items)
+            if (adapter.items.isNotEmpty()) {
+                adapter.notifyItemRangeChanged(0, adapter.items.size)
+            }
         }
     }
 
     private fun line() = theme.lineWidth(context).toInt().coerceAtLeast(1)
 
+    /** 表示に必要な先頭部分だけ切り出してから改行を空白に置換する（最大 5,000 文字全体のコピーを避ける） */
+    private fun previewText(s: String): String {
+        var limit = minOf(s.length, MAX_PREVIEW_CHARS)
+        if (limit < s.length && limit > 0 && Character.isHighSurrogate(s[limit - 1])) limit--
+        var hasNewline = false
+        for (i in 0 until limit) {
+            if (s[i] == '\n') {
+                hasNewline = true
+                break
+            }
+        }
+        if (!hasNewline) {
+            return if (limit == s.length) s else s.substring(0, limit)
+        }
+        val sb = StringBuilder(limit)
+        for (i in 0 until limit) {
+            val c = s[i]
+            sb.append(if (c == '\n') ' ' else c)
+        }
+        return sb.toString()
+    }
+
     private companion object {
         const val TITLE = "クリップボード"
+        /** 2行表示＋省略記号に十分な先頭文字数 */
+        const val MAX_PREVIEW_CHARS = 200
     }
 
     private fun divider() = View(context).apply { setBackgroundColor(theme.divider) }
 
-    private inner class Adapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
-        var items: List<String> = emptyList()
+    private inner class Holder(
+        val row: LinearLayout,
+        val text: TextView,
+        val normalBg: Drawable,
+        val selectedBg: Drawable,
+    ) : RecyclerView.ViewHolder(row) {
+        var showingSelectedBg = false
+
+        init {
+            row.setOnClickListener {
+                val pos = bindingAdapterPosition
+                if (pos == RecyclerView.NO_POSITION) return@setOnClickListener
+                val s = adapter.items[pos]
+                if (selecting) {
+                    if (!selected.add(s)) selected.remove(s)
+                    adapter.notifyItemChanged(pos)
+                    updateHeader()
+                } else {
+                    onPick(s)
+                }
+            }
+            row.setOnLongClickListener {
+                if (selecting) return@setOnLongClickListener false
+                val pos = bindingAdapterPosition
+                if (pos == RecyclerView.NO_POSITION) return@setOnLongClickListener false
+                val s = adapter.items[pos]
+                val shown = previewText(s)
+                confirm("「${shown.take(20)}${if (shown.length > 20) "…" else ""}」を消しますか？") {
+                    onRemove(listOf(s))
+                    removeItems(listOf(s))
+                }
+                true
+            }
+        }
+    }
+
+    private inner class Adapter : RecyclerView.Adapter<Holder>() {
+        val items = ArrayList<String>()
+
+        fun setItems(newItems: List<String>) {
+            items.clear()
+            items.addAll(newItems)
+        }
 
         override fun getItemCount() = items.size
 
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
             val text = TextView(parent.context).apply {
                 typeface = KeyboardFonts.regular(context)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
@@ -189,10 +283,12 @@ class ClipboardPanel(
                 val v = (12 * d).toInt()
                 setPadding(h, v, h, v)
             }
+            val normalBg = theme.ripple()
+            val selectedBg = ColorDrawable(selectedBgColor)
             // 行と行の境目は細い線（左右は少し空ける）
             val row = LinearLayout(parent.context).apply {
                 orientation = VERTICAL
-                background = theme.ripple()
+                background = normalBg
                 addView(text, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
                 addView(divider(), LayoutParams(LayoutParams.MATCH_PARENT, line()).apply {
                     marginStart = (16 * d).toInt()
@@ -200,37 +296,19 @@ class ClipboardPanel(
                 })
                 layoutParams = RecyclerView.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
             }
-            return object : RecyclerView.ViewHolder(row) {}
+            return Holder(row, text, normalBg, selectedBg)
         }
 
-        @SuppressLint("NotifyDataSetChanged")
-        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+        override fun onBindViewHolder(holder: Holder, position: Int) {
             val s = items[position]
-            val row = holder.itemView as LinearLayout
             // 改行は見た目だけ空白にして、1〜2行に収める（打ち込むのは元の文字）
-            val shown = s.replace('\n', ' ')
-            val text = row.getChildAt(0) as TextView
+            val shown = previewText(s)
             val on = selecting && s in selected
             // 選んでいる行は先頭に ✓ を付けて、地を少し濃くする
-            text.text = if (selecting) (if (on) "✓  " else "○  ") + shown else shown
-            row.setBackgroundColor(if (on) KeyboardTheme.mix(theme.background, theme.text, 0.10f) else 0)
-            if (!on) row.background = theme.ripple()
-            row.setOnClickListener {
-                if (selecting) {
-                    if (!selected.add(s)) selected.remove(s)
-                    notifyItemChanged(holder.bindingAdapterPosition)
-                    updateHeader()
-                } else {
-                    onPick(s)
-                }
-            }
-            row.setOnLongClickListener {
-                if (selecting) return@setOnLongClickListener false
-                confirm("「${shown.take(20)}${if (shown.length > 20) "…" else ""}」を消しますか？") {
-                    onRemove(listOf(s))
-                    reload()
-                }
-                true
+            holder.text.text = if (selecting) (if (on) "✓  " else "○  ") + shown else shown
+            if (holder.showingSelectedBg != on) {
+                holder.showingSelectedBg = on
+                holder.row.background = if (on) holder.selectedBg else holder.normalBg
             }
         }
     }

@@ -25,13 +25,35 @@ object SymbolSearch {
         val s = strong.map(::normalize).filter { it.isNotEmpty() }.distinct()
         val w = weak.map(::normalize).filter { it.isNotEmpty() && it !in s }.distinct()
         if (s.isEmpty() && w.isEmpty()) return emptyList()
+        val normIndex = SymbolCatalog.normalizedTagIndex(context)
+        val normUserTags: Map<String, List<String>> = if (userTags.isEmpty()) {
+            emptyMap()
+        } else {
+            HashMap<String, List<String>>(userTags.size * 2).apply {
+                for ((k, raw) in userTags) {
+                    if (raw.isNotEmpty()) {
+                        val list = raw.map(::normalize).filter { it.isNotEmpty() }
+                        if (list.isNotEmpty()) put(k, list)
+                    }
+                }
+            }
+        }
         val scored = ArrayList<Pair<String, Int>>()
         for (item in items) {
-            val user = userTags[item].orEmpty().map(::normalize)
-            val tags = SymbolCatalog.defaultTags(context, item).map(::normalize)
+            val user = normUserTags[item]
+            val tags = SymbolCatalog.normalizedDefaultTagsFromIndex(normIndex, item)
+            if (user == null && tags.isEmpty()) continue
             var score = 0
-            for (q in s) score += 3 * (match(q, user) * 2 + match(q, tags))
-            for (q in w) score += match(q, user) * 2 + match(q, tags)
+            for (q in s) {
+                val u = if (user != null) match(q, user) else 0
+                val d = if (tags.isNotEmpty()) match(q, tags) else 0
+                score += 3 * (u * 2 + d)
+            }
+            for (q in w) {
+                val u = if (user != null) match(q, user) else 0
+                val d = if (tags.isNotEmpty()) match(q, tags) else 0
+                score += u * 2 + d
+            }
             if (score > 0) scored += item to score
         }
         // 同じ点なら一覧の並び順のまま（sortedBy は安定）
@@ -41,7 +63,8 @@ object SymbolSearch {
     /** 言葉とタグの合い方。同じなら 4、タグがその言葉で始まるなら 2、含むなら 1。英語の名前は語の単位で見る */
     private fun match(q: String, tags: List<String>): Int {
         var best = 0
-        for (t in tags) {
+        for (i in 0 until tags.size) {
+            val t = tags[i]
             val m = when {
                 t == q -> 4
                 t.startsWith(q) -> 2
@@ -58,8 +81,18 @@ object SymbolSearch {
 
     /** かたかなをひらがなに、英字を小文字に、全角の英数字を半角にそろえ、空白を除く */
     fun normalize(s: String): String {
+        var needsChange = false
+        for (i in 0 until s.length) {
+            val c = s[i]
+            if (c in 'ァ'..'ヶ' || c in '！'..'～' || c.isWhitespace() || c == '　' || c.lowercaseChar() != c) {
+                needsChange = true
+                break
+            }
+        }
+        if (!needsChange) return s
         val b = StringBuilder(s.length)
-        for (c in s) {
+        for (i in 0 until s.length) {
+            val c = s[i]
             when {
                 c in 'ァ'..'ヶ' -> b.append(c - 0x60)
                 c in '！'..'～' -> b.append((c - 0xFEE0).lowercaseChar())

@@ -43,9 +43,15 @@ class CandidatePanel(
 
     fun setItems(items: List<Item>) {
         grid.removeAllViews()
+        val firstPlain = items.indexOfFirst { it.kind == null }
+        val regularFont = KeyboardFonts.regular(context)
+        val boldFont = if (firstPlain >= 0) KeyboardFonts.bold(context) else regularFont
+        val sizeSp = 18f * textScale
+        val padH = (16 * d).toInt()
+        val minW = (64 * d).toInt()
         items.forEachIndexed { i, item ->
             grid.addView(TextView(context).apply {
-                typeface = KeyboardFonts.regular(context)
+                typeface = if (i == firstPlain) boldFont else regularFont
                 text = item.kind?.let { kind ->
                     // 添え書き（「カタカナ」など）は小さく薄く
                     SpannableString("${item.text} $kind").apply {
@@ -54,14 +60,12 @@ class CandidatePanel(
                         setSpan(ForegroundColorSpan(theme.hint), start, length, 0)
                     }
                 } ?: item.text
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f * textScale)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
                 setTextColor(theme.text)
-                if (item.kind == null && items.indexOfFirst { it.kind == null } == i) typeface = KeyboardFonts.bold(context)
                 gravity = Gravity.CENTER
                 maxLines = 1
-                val h = (16 * d).toInt()
-                setPadding(h, 0, h, 0)
-                minWidth = (64 * d).toInt()
+                setPadding(padH, 0, padH, 0)
+                minWidth = minW
                 background = theme.ripple()
                 setOnClickListener { onCandidate(item.text) }
             })

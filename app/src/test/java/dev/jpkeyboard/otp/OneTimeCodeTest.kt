@@ -61,4 +61,29 @@ class OneTimeCodeTest {
     @Test fun pinAsWord() {
         assertEquals("4721", OneTimeCode.extract("Your PIN is 4721"))
     }
+
+    @Test fun analyzeSinglePassMatchesExtractAndHasKeyword() {
+        val hit = OneTimeCode.analyze("認証コードは 654321 です")
+        assertEquals(true, hit.hasKeyword)
+        assertEquals("654321", hit.code)
+        assertEquals(true, OneTimeCode.hasKeyword("認証コードは 654321 です"))
+
+        val kwOnly = OneTimeCode.analyze("認証コードは AB12CD です")
+        assertEquals(true, kwOnly.hasKeyword)
+        assertNull(kwOnly.code)
+
+        val none = OneTimeCode.analyze("クーポンコード 5531 を使うと10%オフ")
+        assertEquals(false, none.hasKeyword)
+        assertNull(none.code)
+        assertEquals(false, OneTimeCode.hasKeyword("クーポンコード 5531 を使うと10%オフ"))
+    }
+
+    @Test fun gmailBoundedReadCapsLargeStream() {
+        val hugeBody = "A".repeat(50_000)
+        val mime = javax.mail.internet.MimeBodyPart().apply {
+            setText(hugeBody, "UTF-8")
+        }
+        val read = GmailImap.readBoundedText(mime)!!
+        assertEquals(12_000, read.length)
+    }
 }

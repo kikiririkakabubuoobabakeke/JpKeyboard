@@ -29,6 +29,8 @@ class SymbolTagsFragment : Fragment() {
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         val ctx = requireContext()
         prefs = Prefs(ctx)
+        // タグ辞書が未ロードなら裏で先読みしておき、ダイアログ表示時の UI ブロックを避ける
+        SymbolCatalog.preloadTagsAsync(ctx)
         val page = SettingsUi.pageScroll(ctx) {
             val box = SettingsUi.card(ctx) {}
             list = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }.also { box.addView(it) }
@@ -139,17 +141,23 @@ class SymbolTagsFragment : Fragment() {
     /** 1つの文字のタグを直す。もとから付いているタグは下に薄く出す（消せない） */
     private fun showTagDialog(ctx: Context, s: String) {
         val tags = field(ctx, "タグ・空白で区切る", prefs.symbolTags[s].orEmpty().joinToString(" "))
-        val defaults = SymbolCatalog.defaultTags(ctx, s)
         val box = padded(ctx, tags)
-        if (defaults.isNotEmpty()) {
-            box.addView(TextView(ctx).apply {
-                text = defaults.take(MAX_SHOWN_DEFAULTS).joinToString(" ")
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                setTextColor(SettingsUi.colorOnSurfaceVariant(ctx))
-                setPadding(SettingsUi.dp(ctx, 4f), SettingsUi.dp(ctx, 8f), SettingsUi.dp(ctx, 4f), 0)
-            })
+        val defaultsView = TextView(ctx).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(SettingsUi.colorOnSurfaceVariant(ctx))
+            setPadding(SettingsUi.dp(ctx, 4f), SettingsUi.dp(ctx, 8f), SettingsUi.dp(ctx, 4f), 0)
+            visibility = View.GONE
         }
-        AppDialogBuilder(ctx)
+        val ready = SymbolCatalog.isTagsReady()
+        if (ready) {
+            val defaults = SymbolCatalog.defaultTags(ctx, s)
+            if (defaults.isNotEmpty()) {
+                defaultsView.text = defaults.take(MAX_SHOWN_DEFAULTS).joinToString(" ")
+                defaultsView.visibility = View.VISIBLE
+            }
+        }
+        box.addView(defaultsView)
+        val dialog = AppDialogBuilder(ctx)
             .setTitle(s)
             .setView(box)
             .setPositiveButton("保存") { _, _ ->
@@ -158,6 +166,16 @@ class SymbolTagsFragment : Fragment() {
             }
             .setNegativeButton("キャンセル", null)
             .show()
+        if (!ready) {
+            SymbolCatalog.preloadTagsAsync(ctx) {
+                if (!dialog.isShowing) return@preloadTagsAsync
+                val defaults = SymbolCatalog.defaultTags(ctx, s)
+                if (defaults.isNotEmpty()) {
+                    defaultsView.text = defaults.take(MAX_SHOWN_DEFAULTS).joinToString(" ")
+                    defaultsView.visibility = View.VISIBLE
+                }
+            }
+        }
     }
 
     private fun saveTags(s: String, text: String) {
@@ -165,7 +183,7 @@ class SymbolTagsFragment : Fragment() {
         prefs.symbolTags = if (tags.isEmpty()) prefs.symbolTags - s else prefs.symbolTags + (s to tags)
     }
 
-    private fun splitTags(text: String) = text.split(Regex("[\\s　、,，]+")).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    private fun splitTags(text: String) = text.split(TAG_SPLIT_REGEX).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
 
     private fun field(ctx: Context, hint: String, value: String) = EditText(ctx).apply {
         this.hint = hint
@@ -187,6 +205,7 @@ class SymbolTagsFragment : Fragment() {
         const val MODE_KAOMOJI = "kaomoji"
         const val MODE_TAGS = "tags"
         private const val MAX_SHOWN_DEFAULTS = 16
+        private val TAG_SPLIT_REGEX = Regex("[\\s　、,，]+")
 
         fun create(mode: String, symbol: String? = null) = SymbolTagsFragment().apply {
             arguments = Bundle().apply {
