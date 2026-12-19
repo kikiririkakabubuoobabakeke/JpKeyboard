@@ -29,6 +29,7 @@ make -C core -j4 ARCH_FLAGS="-mavx2 -mfma -mf16c" all
 
 ### Android (`arm64-v8a` / Android 15+ 16 KB page support)
 - **ARM64 NEON SIMD kernels** (`-march=armv8.2-a+dotprod+fp16+i8mm`, no SVE for Snapdragon 8 Elite / Oryon compatibility): hand-tuned NEON implementations for `MATQUANT_BP4` (with 4-token prefill micro-batching and zero-touch bit-plane skipping), `Q4`/`Q5`/`Q6`/`Q8`, hardware `vcvt_f32_f16` FP16 ops, RMSNorm, and `dot`/`axpy`.
+- **Unpacked loop weights on ARM64**: `MATQUANT_BP4` tensors are expanded once at load to one byte per weight (about 10 MB for the 25M model) instead of re-assembling bit-planes on every multiply. 2/3-bit schedules mask the low bits of the same buffer, so results are identical. x86 still reads the bit-planes directly.
 - **Direct APK `mmap` (`kkc_loop_model_load_fd`)**: `app/build.gradle.kts` sets `noCompress += "kkcl"` so `.kkcl` models in `models/` are mapped straight from `AssetFileDescriptor` without extracting to internal storage, with automatic `sysconf(_SC_PAGESIZE)` rounding for 16 KB page devices.
 - **FP16 KV cache** (`fp16Kv = true` by default in `NativeLoopConverter` / `jpconv_loop_adapter`): halves KV cache RAM and attention memory bandwidth on mobile.
 - **JNI / Kotlin bridge**: `app/src/main/cpp/jpconv_jni.cpp` + `app/src/main/java/dev/jpkeyboard/engine/NativeLoopConverter.kt`.

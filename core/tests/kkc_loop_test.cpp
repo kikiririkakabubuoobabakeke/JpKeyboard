@@ -6,6 +6,8 @@
 #include <fstream>
 #include <random>
 #include <string>
+#include <chrono>
+#include <thread>
 #include <vector>
 
 #if !defined(_WIN32)
@@ -59,6 +61,25 @@ void test_json_parser() {
     EXPECT_TRUE(root["arr"].as_arr().size() == 3);
     EXPECT_TRUE(root["obj"]["k"].as_str() == "v");
     std::printf("[PASS] test_json_parser\n");
+}
+
+// 塊の取りこぼし・二重実行がなく、寝ているスレッドがいても終わる
+void test_thread_pool() {
+    for (int threads : {1, 2, 3, 6}) {
+        kkcloop::ThreadPool pool(threads);
+        bool ok = true;
+        for (int round = 0; round < 20000; ++round) {
+            const size_t total = 1 + static_cast<size_t>(round * 37 % 257);
+            std::vector<int> hits(total, 0);
+            pool.parallel_for(total, 3, [&](int, size_t a, size_t b) {
+                for (size_t i = a; i < b; ++i) ++hits[i];
+            });
+            for (int h : hits) ok = ok && h == 1;
+            if (round % 2000 == 0) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        EXPECT_TRUE(ok);
+    }
+    std::printf("[PASS] test_thread_pool\n");
 }
 
 void test_quant_kernels() {
@@ -126,6 +147,21 @@ void test_quant_kernels() {
                 EXPECT_NEAR(y1[static_cast<size_t>(m) * R + r], ref, 1e-2f);
                 EXPECT_NEAR(y4[static_cast<size_t>(m) * R + r], y1[static_cast<size_t>(m) * R + r], 1e-5f);
             }
+        }
+    }
+
+    // 展開した重みでも、ビット面から読んだときと同じ結果になる
+    std::vector<uint8_t> flat(kkcloop::matquant_unpacked_size(tv));
+    EXPECT_TRUE(flat.size() == R * D);
+    kkcloop::unpack_matquant_bp4(tv, flat.data());
+    kkcloop::TensorView uv = tv;
+    uv.unpacked = flat.data();
+    for (int bits : {2, 3, 4}) {
+        for (int m_count : {1, 2, M}) {
+            std::vector<float> a(static_cast<size_t>(m_count) * R), b(static_cast<size_t>(m_count) * R);
+            kkcloop::linear_forward(pool1, tv, x.data(), m_count, a.data(), bits);
+            kkcloop::linear_forward(pool4, uv, x.data(), m_count, b.data(), bits);
+            for (size_t i = 0; i < a.size(); ++i) EXPECT_TRUE(a[i] == b[i]);
         }
     }
 
@@ -541,6 +577,7 @@ void test_model_integration(const char *model_path) {
 
 int main(int argc, char **argv) {
     test_json_parser();
+    test_thread_pool();
     test_quant_kernels();
     if (argc >= 2) {
         test_model_integration(argv[1]);

@@ -1,6 +1,7 @@
 #include "kkc_loop_kernels.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 
@@ -350,20 +351,26 @@ void fp32_to_fp16_vec(const float *src, uint16_t *dst, int n) {
 
 // ------------------------------------------------------------------ ThreadPool (Lock-free fast path!)
 
+namespace {
+// 次の仕事を寝ずに待つ時間。1回の変換の中では行列積が数十µs以内に続くので、その間は寝ない
+// （寝て起きるほうが高くつく）。変換が終われば、すぐ寝て電池を使わない
+constexpr auto kWorkerSpin = std::chrono::microseconds(100);
+constexpr int kMainSpins = 2000;
+}  // namespace
+
 ThreadPool::ThreadPool(int n_threads)
     : n_threads_(std::max(1, n_threads)) {
     init_kernels();
     workers_.reserve(static_cast<size_t>(n_threads_ - 1));
     for (int t = 1; t < n_threads_; ++t) {
-        workers_.emplace_back(&ThreadPool::worker_loop, this, t);
+        workers_.emplace_back(&ThreadPool::worker_loop, this);
     }
 }
 
 ThreadPool::~ThreadPool() {
-    stop_.store(true, std::memory_order_seq_cst);
     {
         std::lock_guard<std::mutex> lk(mtx_);
-        epoch_.fetch_add(1, std::memory_order_seq_cst);
+        stop_.store(true, std::memory_order_seq_cst);
     }
     cv_start_.notify_all();
     for (auto &w : workers_) {
@@ -371,68 +378,63 @@ ThreadPool::~ThreadPool() {
     }
 }
 
-void ThreadPool::dispatch(int active, const std::function<void(int)> &task) {
-#if defined(__ANDROID__)
-    constexpr int kMainSpinLimit = 600;
-#else
-    constexpr int kMainSpinLimit = 4000;
-#endif
-    current_task_ = &task;
-    active_workers_.store(active, std::memory_order_relaxed);
-    remaining_.store(active - 1, std::memory_order_release);
+uint32_t ThreadPool::run_chunks() {
+    uint64_t s = state_.load(std::memory_order_acquire);
+    for (;;) {
+        const uint32_t next = static_cast<uint32_t>((s >> 16) & 0xFFFFu);
+        const uint32_t count = static_cast<uint32_t>(s & 0xFFFFu);
+        if (next >= count) return static_cast<uint32_t>(s >> 32);
+        if (!state_.compare_exchange_weak(s, s + (1ull << 16), std::memory_order_acq_rel, std::memory_order_acquire)) continue;
+        (*task_)(static_cast<int>(next));
+        done_.fetch_add(1, std::memory_order_release);
+        s = state_.load(std::memory_order_acquire);
+    }
+}
 
-    // Lock-free wake: only lock mutex & syscall if at least one worker is asleep!
-    epoch_.fetch_add(1, std::memory_order_seq_cst);
+void ThreadPool::dispatch(int n_chunks, const std::function<void(int)> &task) {
+    task_ = &task;
+    done_.store(0, std::memory_order_relaxed);
+    const uint64_t id = (state_.load(std::memory_order_relaxed) >> 32) + 1;
+    state_.store((id << 32) | static_cast<uint64_t>(n_chunks), std::memory_order_seq_cst);
     if (sleeping_.load(std::memory_order_seq_cst) > 0) {
-        std::lock_guard<std::mutex> lk(mtx_);
+        { std::lock_guard<std::mutex> lk(mtx_); }
         cv_start_.notify_all();
     }
 
-    task(0);
+    run_chunks();
 
+    // ほかのスレッドが取った塊が終わるのだけを待つ
     int spins = 0;
-    while (remaining_.load(std::memory_order_acquire) > 0) {
-        if (++spins < kMainSpinLimit) {
+    while (done_.load(std::memory_order_acquire) < n_chunks) {
+        if (++spins < kMainSpins) {
             cpu_relax();
         } else {
             std::this_thread::yield();
         }
     }
-    current_task_ = nullptr;
 }
 
-void ThreadPool::worker_loop(int tid) {
-#if defined(__ANDROID__)
-    constexpr int kWorkerSpinLimit = 1000;
-#else
-    constexpr int kWorkerSpinLimit = 8000;
-#endif
-    uint64_t seen = 0;
-    for (;;) {
-        int spins = 0;
-        while (epoch_.load(std::memory_order_acquire) == seen && !stop_.load(std::memory_order_relaxed)) {
-            if (++spins < kWorkerSpinLimit) {
+void ThreadPool::worker_loop() {
+    uint32_t seen = 0;
+    const auto has_new = [&] { return static_cast<uint32_t>(state_.load(std::memory_order_seq_cst) >> 32) != seen; };
+    while (!stop_.load(std::memory_order_acquire)) {
+        if (has_new()) {
+            seen = run_chunks();
+            continue;
+        }
+        const auto until = std::chrono::steady_clock::now() + kWorkerSpin;
+        bool found = false;
+        while (!found && std::chrono::steady_clock::now() < until) {
+            for (int i = 0; i < 64 && !found; ++i) {
                 cpu_relax();
-            } else {
-                sleeping_.fetch_add(1, std::memory_order_seq_cst);
-                {
-                    std::unique_lock<std::mutex> lk(mtx_);
-                    cv_start_.wait(lk, [&] {
-                        return epoch_.load(std::memory_order_seq_cst) != seen ||
-                               stop_.load(std::memory_order_seq_cst);
-                    });
-                }
-                sleeping_.fetch_sub(1, std::memory_order_release);
-                break;
+                found = has_new();
             }
         }
-        if (stop_.load(std::memory_order_acquire)) return;
-        seen = epoch_.load(std::memory_order_acquire);
-        const int active = active_workers_.load(std::memory_order_relaxed);
-        if (tid < active && current_task_ != nullptr) {
-            (*current_task_)(tid);
-            remaining_.fetch_sub(1, std::memory_order_release);
-        }
+        if (found) continue;
+        std::unique_lock<std::mutex> lk(mtx_);
+        sleeping_.fetch_add(1, std::memory_order_seq_cst);
+        cv_start_.wait(lk, [&] { return has_new() || stop_.load(std::memory_order_seq_cst); });
+        sleeping_.fetch_sub(1, std::memory_order_seq_cst);
     }
 }
 
@@ -1576,7 +1578,8 @@ void gemm_q6_rows(const uint8_t *data, size_t NG, size_t r0, size_t r1,
 // ---- MATQUANT_BP4 (G=64, runtime active_bits in {2, 3, 4}, true zero-touch bit-plane slicing!) ----
 template <int ACTIVE_BITS>
 void gemm_matquant_bp4_rows(const uint8_t *data, size_t R, size_t NG, size_t r0, size_t r1,
-                            const Q8Scratch &sc, int M, float *y) {
+                            const Q8Scratch &sc, int M, float *y, const uint8_t *unpacked) {
+    (void)unpacked;
     static_assert(ACTIVE_BITS >= 2 && ACTIVE_BITS <= 4, "ACTIVE_BITS must be 2, 3, or 4");
     const size_t N = R * NG;
     const size_t off_p3 = align_up(N * 4);
@@ -1631,6 +1634,22 @@ void gemm_matquant_bp4_rows(const uint8_t *data, size_t R, size_t NG, size_t r0,
             }
         });
 #elif defined(KKC_USE_NEON_DOTPROD)
+    if (unpacked) {
+        // 2・3ビットは、4ビット値の下位ビットを落としたものと同じ
+        const uint8x16_t keep = vdupq_n_u8(ACTIVE_BITS == 2 ? 0x0C : (ACTIVE_BITS == 3 ? 0x0E : 0x0F));
+        gemm_q8_batched_impl(NG, r0, r1, sc.xq.data(), sc.xsc.data(), sc.xsum.data(), M, y, R,
+            [&](size_t r, size_t g, float &sc_w, float &eff_xm, int8x16_t &w0, int8x16_t &w1, int8x16_t &w2, int8x16_t &w3) {
+                const size_t idx = r * NG + g;
+                sc_w = fp16_to_fp32(meta[2 * idx]);
+                eff_xm = fp16_to_fp32(meta[2 * idx + 1]) + kMid * sc_w;
+                const uint8_t *u = unpacked + idx * 64;
+                w0 = vreinterpretq_s8_u8(vandq_u8(vld1q_u8(u), keep));
+                w1 = vreinterpretq_s8_u8(vandq_u8(vld1q_u8(u + 16), keep));
+                w2 = vreinterpretq_s8_u8(vandq_u8(vld1q_u8(u + 32), keep));
+                w3 = vreinterpretq_s8_u8(vandq_u8(vld1q_u8(u + 48), keep));
+            });
+        return;
+    }
     gemm_q8_batched_impl(NG, r0, r1, sc.xq.data(), sc.xsc.data(), sc.xsum.data(), M, y, R,
         [&](size_t r, size_t g, float &sc_w, float &eff_xm, int8x16_t &w0, int8x16_t &w1, int8x16_t &w2, int8x16_t &w3) {
             const size_t idx = r * NG + g;
@@ -1676,6 +1695,36 @@ void gemm_matquant_bp4_rows(const uint8_t *data, size_t R, size_t NG, size_t r0,
 
 }  // namespace
 
+bool matquant_prefers_unpacked() {
+#if defined(KKC_USE_NEON_DOTPROD)
+    return true;
+#else
+    return false;
+#endif
+}
+
+size_t matquant_unpacked_size(const TensorView &w) {
+    if (w.dtype != KKCL_DTYPE_MATQUANT_BP4 || w.ndim != 2 || (w.group_size != 0 && w.group_size != 64)) return 0;
+    const size_t N = w.rows() * ((w.cols() + 63) / 64);
+    if (w.data_bytes < align_up(N * 4) + 3 * align_up(N * 8) + N * 8) return 0;
+    return N * 64;
+}
+
+void unpack_matquant_bp4(const TensorView &w, uint8_t *out) {
+    const size_t N = matquant_unpacked_size(w) / 64;
+    const size_t off_p3 = align_up(N * 4);
+    const size_t p_stride = align_up(N * 8);
+    const uint64_t *planes[4];  // 値の 8, 4, 2, 1 の位
+    for (size_t k = 0; k < 4; ++k) planes[k] = reinterpret_cast<const uint64_t *>(w.data + off_p3 + k * p_stride);
+    for (size_t i = 0; i < N; ++i) {
+        const uint64_t p3 = planes[0][i], p2 = planes[1][i], p1 = planes[2][i], p0 = planes[3][i];
+        for (int j = 0; j < 64; ++j) {
+            out[i * 64 + static_cast<size_t>(j)] = static_cast<uint8_t>(
+                (((p3 >> j) & 1ull) << 3) | (((p2 >> j) & 1ull) << 2) | (((p1 >> j) & 1ull) << 1) | ((p0 >> j) & 1ull));
+        }
+    }
+}
+
 void linear_forward(ThreadPool &pool,
                     const TensorView &w,
                     const float *x,
@@ -1684,7 +1733,10 @@ void linear_forward(ThreadPool &pool,
                     int active_bits) {
     const size_t R = w.rows();
     const size_t D = w.cols();
-    constexpr size_t kGrain = 32;
+    // 1つの塊が小さすぎると受け渡しのほうが高くつくので、掛け算の回数で下限を決める
+    constexpr size_t kMinChunkMacs = 48 * 1024;
+    const size_t row_macs = std::max<size_t>(1, D * static_cast<size_t>(M));
+    const size_t kGrain = std::max<size_t>(16, (kMinChunkMacs + row_macs - 1) / row_macs);
 
     if (w.dtype == KKCL_DTYPE_F32) {
         const float *wf = reinterpret_cast<const float *>(w.data);
@@ -1714,15 +1766,15 @@ void linear_forward(ThreadPool &pool,
             const int b = std::max(2, std::min(4, active_bits));
             if (b == 2) {
                 pool.parallel_for(R, kGrain, [&](int, size_t r0, size_t r1) {
-                    gemm_matquant_bp4_rows<2>(w.data, R, NG, r0, r1, sc, M, y);
+                    gemm_matquant_bp4_rows<2>(w.data, R, NG, r0, r1, sc, M, y, w.unpacked);
                 });
             } else if (b == 3) {
                 pool.parallel_for(R, kGrain, [&](int, size_t r0, size_t r1) {
-                    gemm_matquant_bp4_rows<3>(w.data, R, NG, r0, r1, sc, M, y);
+                    gemm_matquant_bp4_rows<3>(w.data, R, NG, r0, r1, sc, M, y, w.unpacked);
                 });
             } else {
                 pool.parallel_for(R, kGrain, [&](int, size_t r0, size_t r1) {
-                    gemm_matquant_bp4_rows<4>(w.data, R, NG, r0, r1, sc, M, y);
+                    gemm_matquant_bp4_rows<4>(w.data, R, NG, r0, r1, sc, M, y, w.unpacked);
                 });
             }
             return;
