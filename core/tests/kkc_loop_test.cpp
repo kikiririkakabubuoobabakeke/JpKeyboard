@@ -122,8 +122,9 @@ void test_quant_kernels() {
             kkcloop::dequant_row(tv, r, row.data(), bits);
             for (int m = 0; m < M; ++m) {
                 float ref = kkcloop::dot_f32(row.data(), x.data() + static_cast<size_t>(m) * D, static_cast<int>(D));
-                EXPECT_NEAR(y1[static_cast<size_t>(m) * R + r], ref, 1e-4f);
-                EXPECT_NEAR(y4[static_cast<size_t>(m) * R + r], ref, 1e-4f);
+                // Q8_64 activation quantization has ~0.2% relative error vs exact FP32 dot
+                EXPECT_NEAR(y1[static_cast<size_t>(m) * R + r], ref, 1e-2f);
+                EXPECT_NEAR(y4[static_cast<size_t>(m) * R + r], y1[static_cast<size_t>(m) * R + r], 1e-5f);
             }
         }
     }
@@ -156,7 +157,7 @@ void test_quant_kernels() {
             kkcloop::dequant_row(qv, r, row.data());
             for (int m = 0; m < M; ++m) {
                 float ref = kkcloop::dot_f32(row.data(), x.data() + static_cast<size_t>(m) * D, static_cast<int>(D));
-                EXPECT_NEAR(y[static_cast<size_t>(m) * R + r], ref, 1e-4f);
+                EXPECT_NEAR(y[static_cast<size_t>(m) * R + r], ref, 1e-2f);
             }
         }
     }
@@ -263,6 +264,57 @@ void test_model_integration(const char *model_path) {
         std::printf("  FP16 KV test: %s (f32=%.3f vs f16=%.3f)\n", buf2, sc1[0], sc2[0]);
         kkc_loop_session_free(s_f32);
         kkc_loop_session_free(s_f16);
+    }
+
+    // 4. Verify kkc_loop_refine speculative draft-and-verify matches exact [4,4,4] verifier & scores!
+    {
+        kkc_loop_session *sv = kkc_loop_session_create_ex(m, 512, 1);
+        kkc_loop_session *sd = kkc_loop_session_create_ex(m, 512, 1);
+        kkc_loop_session *sg = kkc_loop_session_create_ex(m, 512, 1);
+        EXPECT_TRUE(sv && sd && sg);
+
+        kkc_loop_request req{};
+        req.left_context = "歯が痛いので、";
+        req.reading = "きょうはいしゃにいく";
+        req.step_bits[0] = 4; req.step_bits[1] = 4; req.step_bits[2] = 4;
+        req.n_step_bits = 3;
+        req.reuse_prefix_kv = 1;
+
+        kkc_loop_decode_params dp{1, 32, 1};
+        int ng = kkc_loop_convert(sg, &req, &dp, buf1, sizeof(buf1), sc1, 1, nullptr);
+        EXPECT_TRUE(ng == 1);
+
+        // Speculative self-draft [2,2,2] -> verify [4,4,4] (alts=0: MUST be bit-exact top-1 match with greedy!)
+        kkc_loop_refine_params rp = kkc_loop_refine_default_params();
+        rp.n_alternatives = 0;
+        kkc_loop_refine_timing rt{};
+        int nr0 = kkc_loop_refine(sv, sd, &req, nullptr, 0, &rp, buf2, sizeof(buf2), sc2, 4, &rt);
+        EXPECT_TRUE(nr0 == 1);
+        EXPECT_TRUE(std::string(buf1) == std::string(buf2));
+        EXPECT_NEAR(sc1[0], sc2[0], 1e-3f);
+
+        // Speculative refine with an intentionally wrong external draft + alts=4 -> verifier corrects it!
+        const char *bad_drafts[] = {"強廃車に行く", "今日歯医者に行く"};
+        rp.n_alternatives = 4;
+        int nr1 = kkc_loop_refine(sv, sd, &req, bad_drafts, 2, &rp, buf2, sizeof(buf2), sc2, 8, &rt);
+        EXPECT_TRUE(nr1 >= 2);
+        std::vector<const char *> ptrs;
+        for (int i = 0, off = 0; i < nr1; ++i) {
+            ptrs.push_back(buf2 + off);
+            off += static_cast<int>(std::strlen(buf2 + off)) + 1;
+        }
+        std::vector<float> ref_sc(static_cast<size_t>(nr1));
+        int src = kkc_loop_score(sg, &req, ptrs.data(), nr1, ref_sc.data());
+        EXPECT_TRUE(src == KKC_LOOP_OK);
+        for (int i = 0; i < nr1; ++i) {
+            EXPECT_NEAR(sc2[i], ref_sc[static_cast<size_t>(i)], 1e-3f);
+        }
+        std::printf("  refine test: top1=%s (%.3f, ref=%.3f, cands=%d, accepted=%d/%d, total=%.1fms)\n",
+                    ptrs[0], sc2[0], ref_sc[0], nr1, rt.draft_tokens_accepted, rt.total_output_tokens, rt.total_ms);
+
+        kkc_loop_session_free(sv);
+        kkc_loop_session_free(sd);
+        kkc_loop_session_free(sg);
     }
 
 #if !defined(_WIN32)

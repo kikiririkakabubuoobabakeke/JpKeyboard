@@ -59,6 +59,25 @@ int jpconv_loop_score(jpconv_loop_engine *engine,
                       const char *const *candidates, int n_candidates,
                       float *scores);
 
+/*
+ * Zenz-style speculative draft-and-verify conversion (DICT_LITE / PREV_LITE):
+ * Verifies `drafts[0]` in a single batched pass at final (or prefix) precision,
+ * directly finishes any tail with the same session (preserving KV cache),
+ * extracts & scores ambiguous runner-up branches (`n_alternatives`), and scores `drafts[1..]`.
+ */
+int jpconv_loop_refine(jpconv_loop_engine *engine,
+                       const jpconv_conditions *cond,
+                       const char *reading,
+                       const kkc_loop_entry *entries, int n_entries,
+                       const kkc_loop_soft_char *soft_chars, int n_soft_chars,
+                       const char *const *drafts, int n_drafts,
+                       int is_prefix,
+                       int n_alternatives,
+                       int max_tokens,
+                       char *out, int out_size,
+                       float *scores, int max_candidates,
+                       kkc_loop_refine_timing *timing_out);
+
 #ifdef __cplusplus
 }
 #endif

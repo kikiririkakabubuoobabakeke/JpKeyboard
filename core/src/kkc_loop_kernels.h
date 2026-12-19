@@ -70,6 +70,7 @@ private:
     std::atomic<uint64_t> epoch_{0};
     std::atomic<int> active_workers_{0};
     std::atomic<int> remaining_{0};
+    std::atomic<int> sleeping_{0};
     const std::function<void(int)> *current_task_ = nullptr;
 };
 

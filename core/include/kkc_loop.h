@@ -98,9 +98,35 @@ typedef struct {
     int generated_tokens;
 } kkc_loop_timing;
 
+/* Speculative draft-and-verify parameters (mirroring jpconv_refine) */
+typedef struct {
+    int max_tokens;            /* <= 0 defaults to 64 */
+    int max_rounds;            /* <= 0 defaults to 6 */
+    int n_alternatives;        /* branch alternatives from ambiguous positions (default 4; 0 = greedy top-1 only) */
+    float alt_min_ratio;       /* min prob ratio vs argmax to branch (default 0.25f) */
+    int draft_step_bits[8];    /* MatQuant bit schedule for internal drafter (default {2,2,2}) */
+    int n_draft_step_bits;     /* 0 = default {2,2,2} if MatQuant else same as verifier */
+    int self_draft_when_empty; /* 1 = if no drafts passed, generate draft via drafter_session first */
+    int score_extra_drafts;    /* 1 = also score drafts[1..n_drafts-1] with verifier (default 1) */
+} kkc_loop_refine_params;
+
+typedef struct {
+    double draft_ms;
+    double verify_ms;
+    double alt_ms;
+    double total_ms;
+    int prompt_tokens;
+    int reused_tokens;
+    int verify_rounds;
+    int verify_tokens_fed;
+    int draft_tokens_accepted;
+    int total_output_tokens;
+} kkc_loop_refine_timing;
+
 /* Helpers for default params */
 kkc_loop_model_params kkc_loop_model_default_params(void);
 kkc_loop_decode_params kkc_loop_decode_default_params(void);
+kkc_loop_refine_params kkc_loop_refine_default_params(void);
 
 /* Model lifecycle */
 kkc_loop_model *kkc_loop_model_load(const char *kkcl_path, const kkc_loop_model_params *params);
@@ -173,6 +199,26 @@ int kkc_loop_score(kkc_loop_session *session,
                    const kkc_loop_request *req,
                    const char *const *candidates, int n_candidates,
                    float *scores_out);
+
+/*
+ * Zenz-style speculative draft-and-verify conversion:
+ *   1. Uses `drafts[0]` (e.g. dictionary candidate or previous-keystroke output) or internal fast
+ *      MatQuant self-drafting (`drafter_session` at [2,2,2]) to propose a full candidate.
+ *   2. Verifies all draft tokens in ONE batched forward pass on `verifier_session` (e.g. [4,4,4]),
+ *      replacing the first mismatch and rewriting any remaining suffix with the fast drafter.
+ *   3. Extracts ambiguous runner-up branches (`alt_min_ratio`, default 0.25) from the verifier pass,
+ *      completes them with the fast drafter, and prefix-reuses verifier KV to score them + extra drafts.
+ *   4. Returns candidates sorted by exact verifier log-probability (top-1 + rich N-best).
+ * `drafter_session` may be NULL (falls back to verifier for tail rewrites/completions).
+ */
+int kkc_loop_refine(kkc_loop_session *verifier_session,
+                    kkc_loop_session *drafter_session,
+                    const kkc_loop_request *req,
+                    const char *const *drafts, int n_drafts,
+                    const kkc_loop_refine_params *params,
+                    char *out_buf, int out_buf_size,
+                    float *scores_out, int max_cands,
+                    kkc_loop_refine_timing *timing_out);
 
 #ifdef __cplusplus
 }

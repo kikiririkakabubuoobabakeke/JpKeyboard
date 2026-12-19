@@ -117,6 +117,10 @@ class ConversionEngine(private val context: Context) {
     /** 打っている途中の確かめ直しの進み具合と、そのときの読み（推論のスレッドだけで触る） */
     private var chunks: Chunks? = null
     private var chunksReading: String = String()
+    /** Looped KKC の直前打鍵結果（推論スレッド専用。次打鍵の投機的ドラフトに使う） */
+    private var lastLoopLeft: String = ""
+    private var lastLoopReading: String = ""
+    private var lastLoopTop: String = ""
 
     /**
      * ライブ変換の最初の文節：文節の切れ目までの読みと、その読みを辞書だけで変換した候補。
@@ -726,19 +730,39 @@ class ConversionEngine(private val context: Context) {
             }
         }
 
-        // 1. 下書き（高速 [2,2,2] prefix）。immediate / ライブ変換の下書き非表示時は省く
+        // 直前打鍵の変換結果（同じ文脈で読みが伸びているときは投機的ドラフトとして 0ms で使える）
+        val prevDraft = if (lastLoopLeft == leftContext && lastLoopTop.isNotEmpty() &&
+            lastLoopReading.isNotEmpty() && reading.startsWith(lastLoopReading)
+        ) {
+            lastLoopTop
+        } else {
+            null
+        }
+        val dictDrafts = allFromDict.take(DICTIONARY_CANDIDATES)
+
+        // 1. 下書き（高速 [2,2,2] prefix、専用 prefix_session で KV キャッシュ維持）。
+        //    immediate / ライブ変換の下書き非表示時は省き、zenz の DICT_SMALL_LITE と同じく辞書/直前結果を下書きに使う
+        var stage1Top: String? = null
         if (!immediate && !draftForVerifierOnly) {
             val t0 = SystemClock.elapsedRealtime()
             val draftScores = FloatArray(MAX_CANDIDATES)
-            val raw = NativeLoopConverter.generate(
+            val initDrafts = listOfNotNull(prevDraft).ifEmpty { dictDrafts.take(1) }
+            val raw = NativeLoopConverter.refine(
                 lh, leftContext, reading,
                 entrySurfaces, entryReadings, entryClasses, entrySlots,
                 softPositions, softChars, softWeights,
-                isPrefix = true, beamSize = 1, maxTokens = maxTokens, scoresOut = draftScores,
+                drafts = if (initDrafts.isEmpty()) null else initDrafts.toTypedArray(),
+                isPrefix = true, nAlternatives = 0, maxTokens = maxTokens, scoresOut = draftScores,
             ) ?: return
             if (latest.get() != id) return
             val best = if (raw.isEmpty()) 0f else draftScores.take(raw.size).max()
             val kept = raw.filterIndexed { i, _ -> draftScores[i] >= best - DROP_MARGIN }
+            stage1Top = kept.firstOrNull()
+            if (stage1Top != null) {
+                lastLoopLeft = leftContext
+                lastLoopReading = reading
+                lastLoopTop = stage1Top
+            }
             val draftCands = when {
                 dictionaryFirst && listedDict.isNotEmpty() -> (listedDict.take(DICTIONARY_FIRST_CANDIDATES) + kept).distinct()
                 kept.isNotEmpty() -> kept
@@ -748,30 +772,41 @@ class ConversionEngine(private val context: Context) {
             deliver(id, Result(reading, draftCands, reranked = false), onResult)
         }
 
-        // 2. 確定変換（高精度 [4,4,4] final ビーム探索）
+        // 2. 確定変換（zenz の DICT_SMALL_LITE と同じ投機的下書き検証＋一括別候補抽出 @ [4,4,4]）
         val wait = if (immediate) 0L else (rerankDelayMs - (SystemClock.elapsedRealtime() - requestedAt)).coerceAtLeast(0L)
         val future = worker.schedule({
             if (latest.get() != id) return@schedule
             val curLh = loopHandle
             if (curLh == 0L) return@schedule
             val t1 = SystemClock.elapsedRealtime()
-            val finalBeam = if (branches > BRANCHES) 4 else 2
+            val nAlts = if (branches > BRANCHES) 6 else ALTERNATIVES
+            val refineDrafts = buildList {
+                if (stage1Top != null) add(stage1Top)
+                addAll(dictDrafts)
+                if (prevDraft != null) add(prevDraft)
+            }.distinct()
             val finalScores = FloatArray(MAX_CANDIDATES)
-            val raw = NativeLoopConverter.generate(
+            val raw = NativeLoopConverter.refine(
                 curLh, leftContext, reading,
                 entrySurfaces, entryReadings, entryClasses, entrySlots,
                 softPositions, softChars, softWeights,
-                isPrefix = false, beamSize = finalBeam, maxTokens = maxTokens, scoresOut = finalScores,
+                drafts = if (refineDrafts.isEmpty()) null else refineDrafts.toTypedArray(),
+                isPrefix = false, nAlternatives = nAlts, maxTokens = maxTokens, scoresOut = finalScores,
             ) ?: return@schedule
             if (latest.get() != id) return@schedule
             val best = if (raw.isEmpty()) 0f else finalScores.take(raw.size).max()
             val kept = raw.filterIndexed { i, _ -> finalScores[i] >= best - DROP_MARGIN }
+            if (kept.isNotEmpty()) {
+                lastLoopLeft = leftContext
+                lastLoopReading = reading
+                lastLoopTop = kept[0]
+            }
             val candidates = if (dictionaryFirst && listedDict.isNotEmpty()) {
                 (listedDict.take(DICTIONARY_FIRST_CANDIDATES) + kept).distinct()
             } else {
                 (kept + if (systemDict) listedDict else emptyList()).ifEmpty { listOf(reading) }.distinct()
             }
-            Log.d(TAG, "loop final [4,4,4] beam=$finalBeam ${SystemClock.elapsedRealtime() - t1}ms len=${reading.length} ctx=${leftContext.length} n=${candidates.size}")
+            Log.d(TAG, "loop refine [4,4,4] alts=$nAlts drafts=${refineDrafts.size} ${SystemClock.elapsedRealtime() - t1}ms len=${reading.length} ctx=${leftContext.length} n=${candidates.size}")
             val refinedClause = liveClause(dict, clauseOf, reading, kept.ifEmpty { candidates })
             deliver(id, Result(reading, candidates, reranked = true, clause = refinedClause), onResult, key)
         }, wait, TimeUnit.MILLISECONDS)

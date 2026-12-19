@@ -102,12 +102,62 @@ double ms_since(std::chrono::steady_clock::time_point t0) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
-float log_sum_exp(const float *logits, int n) {
+constexpr float kExpCutoff = -22.0f;
+
+size_t count_utf8_chars(std::string_view s) {
+    size_t n = 0;
+    for (unsigned char c : s) {
+        if ((c & 0xC0u) != 0x80u) ++n;
+    }
+    return n;
+}
+
+float log_sum_exp_with_max(const float *logits, int n, float mx) {
+    float s = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        const float d = logits[i] - mx;
+        if (d >= kExpCutoff) s += std::exp(d);
+    }
+    return mx + std::log(s);
+}
+
+struct LogitsStats {
+    int32_t argmax;
+    float max_val;
+    float lse;
+};
+
+LogitsStats analyze_logits(const float *logits, int n) {
+    int best = 0;
     float mx = logits[0];
-    for (int i = 1; i < n; ++i) if (logits[i] > mx) mx = logits[i];
-    double s = 0.0;
-    for (int i = 0; i < n; ++i) s += std::exp(static_cast<double>(logits[i] - mx));
-    return mx + static_cast<float>(std::log(s));
+    for (int i = 1; i < n; ++i) {
+        if (logits[i] > mx) { mx = logits[i]; best = i; }
+    }
+    return {static_cast<int32_t>(best), mx, log_sum_exp_with_max(logits, n, mx)};
+}
+
+// 2-pass zero-alloc top-k + pruned log-sum-exp (mirroring jpconv.cpp)
+float analyze_logits_topk(const float *logits, int n, int k, int *top_out, int &top_count) {
+    k = std::min(k, n);
+    top_count = 0;
+    if (k <= 0) return -std::numeric_limits<float>::infinity();
+    float thresh = -std::numeric_limits<float>::infinity();
+    for (int i = 0; i < n; ++i) {
+        const float v = logits[i];
+        if (top_count == k && !(v > thresh)) continue;
+        int pos = top_count;
+        while (pos > 0 && logits[top_out[pos - 1]] < v) --pos;
+        const int shift_end = top_count < k ? top_count : k - 1;
+        for (int j = shift_end; j > pos; --j) top_out[j] = top_out[j - 1];
+        top_out[pos] = i;
+        if (top_count < k) ++top_count;
+        if (top_count == k) thresh = logits[top_out[k - 1]];
+    }
+    return log_sum_exp_with_max(logits, n, logits[top_out[0]]);
+}
+
+float log_sum_exp(const float *logits, int n) {
+    return analyze_logits(logits, n).lse;
 }
 
 // ---- Model Config & Tokenizer ----
@@ -412,12 +462,18 @@ struct kkc_loop_session {
     std::vector<int8_t> cached_seg;       // [len]
     std::vector<int> cached_step_bits;
 
+    // Precomputed RoPE tables for [0 .. max_ctx)
+    std::vector<float> rope_cos_table;
+    std::vector<float> rope_sin_table;
+
     // Scratch buffers reused across forward calls (avoid allocations per token!)
     std::vector<float> buf_x;
     std::vector<float> buf_h;
     std::vector<float> buf_h2;
+    std::vector<float> buf_tmp_emb;
     std::vector<float> buf_qkv;
     std::vector<float> buf_attn_out;
+    std::vector<float> buf_gate;
     std::vector<float> buf_ffn_up;
     std::vector<float> buf_ffn_mid;
     std::vector<float> buf_ffn_out;
@@ -426,6 +482,8 @@ struct kkc_loop_session {
     std::vector<float> buf_ek;
     std::vector<float> buf_ev;
     std::vector<float> buf_eu;
+    std::vector<float> buf_eg_qn;
+    std::vector<float> buf_eg_kn;
     std::vector<float> buf_cos;
     std::vector<float> buf_sin;
     std::vector<float> buf_scores;
@@ -774,30 +832,35 @@ void causal_taps_step(const float *x, int M, int d, int cur_len, int max_ctx,
         std::memcpy(hist.data() + static_cast<size_t>(p) * d, x + static_cast<size_t>(m) * d, static_cast<size_t>(d) * sizeof(float));
     }
     // 2. Compute depthwise causal conv + residual add: out = x + (silu(conv) or conv)
+    float conv_stack[1024];
+    std::vector<float> conv_heap;
+    float *conv = conv_stack;
+    if (d > 1024) {
+        conv_heap.resize(static_cast<size_t>(d));
+        conv = conv_heap.data();
+    }
     for (int m = 0; m < M; ++m) {
         int p = cur_len + m;
         float *yo = out_residual + static_cast<size_t>(m) * d;
         const float *xm = x + static_cast<size_t>(m) * d;
-        // Initialize conv accumulator with tap 0 (always valid since p >= 0)
         const float *w0 = w;
         const float *h0 = hist.data() + static_cast<size_t>(std::min(p, max_ctx - 1)) * d;
-        std::vector<float> conv(static_cast<size_t>(d));
-        for (int i = 0; i < d; ++i) conv[static_cast<size_t>(i)] = h0[i] * w0[i];
+        for (int i = 0; i < d; ++i) conv[i] = h0[i] * w0[i];
         for (int j = 1; j < taps; ++j) {
             int sp = p - j * dil;
             if (sp < 0) break;
             const float *wj = w + static_cast<size_t>(j) * d;
             const float *hj = hist.data() + static_cast<size_t>(std::min(sp, max_ctx - 1)) * d;
-            for (int i = 0; i < d; ++i) conv[static_cast<size_t>(i)] += hj[i] * wj[i];
+            for (int i = 0; i < d; ++i) conv[i] += hj[i] * wj[i];
         }
         if (act_silu) {
             for (int i = 0; i < d; ++i) {
-                float v = conv[static_cast<size_t>(i)];
+                float v = conv[i];
                 yo[i] = xm[i] + v / (1.0f + std::exp(-v));
             }
         } else {
             for (int i = 0; i < d; ++i) {
-                yo[i] = xm[i] + conv[static_cast<size_t>(i)];
+                yo[i] = xm[i] + conv[i];
             }
         }
     }
@@ -818,8 +881,13 @@ void gather_ngram_step(const kkc_loop_model *m,
     const int64_t exact_total_rows = E * static_cast<int64_t>(g.exact_heads);
     const int n_ord = static_cast<int>(g.orders.size());
 
-    std::vector<int64_t> prev(static_cast<size_t>(maxn));
-    std::vector<int64_t> idx(static_cast<size_t>(L));
+    int64_t prev_stack[16];
+    int64_t idx_stack[64];
+    std::vector<int64_t> prev_heap, idx_heap;
+    int64_t *prev = prev_stack;
+    int64_t *idx = idx_stack;
+    if (maxn > 16) { prev_heap.resize(static_cast<size_t>(maxn)); prev = prev_heap.data(); }
+    if (L > 64) { idx_heap.resize(static_cast<size_t>(L)); idx = idx_heap.data(); }
 
     for (int t = 0; t < M; ++t) {
         const int p = cur_len + t;
@@ -891,7 +959,8 @@ int run_forward_step_locked(kkc_loop_session *s,
                             int n_step_bits,
                             float *logits_out,
                             int all_logits,
-                            uint64_t start_gen) {
+                            uint64_t start_gen,
+                            int logits_from = -1) {
     kkc_loop_model *m = s->model;
     const ModelCfg &c = m->cfg;
     if (M <= 0 || s->len + M > s->max_ctx) return KKC_LOOP_ERR_INVALID;
@@ -917,7 +986,7 @@ int run_forward_step_locked(kkc_loop_session *s,
     s->buf_ffn_out.resize(Md);
 
     // 1. Soft keystroke input embedding + entropy bucket embedding (embed_in)
-    std::vector<float> tmp_emb(static_cast<size_t>(d));
+    s->buf_tmp_emb.resize(static_cast<size_t>(d));
     const float inv_log3 = 1.0f / std::log(3.0f);
     for (int t = 0; t < M; ++t) {
         float *x0 = s->buf_x.data() + static_cast<size_t>(t) * d;
@@ -929,8 +998,8 @@ int run_forward_step_locked(kkc_loop_session *s,
             ent -= wj * std::log(wc);
             if (wj != 0.0f) {
                 int32_t tid = std::max(0, std::min(c.vocab_size - 1, alt_ids[t * 3 + j]));
-                dequant_row(m->embed_w, static_cast<size_t>(tid), tmp_emb.data());
-                axpy_f32(x0, tmp_emb.data(), wj, d);
+                dequant_row(m->embed_w, static_cast<size_t>(tid), s->buf_tmp_emb.data());
+                axpy_f32(x0, s->buf_tmp_emb.data(), wj, d);
             }
         }
         int bucket = 0;
@@ -990,20 +1059,10 @@ int run_forward_step_locked(kkc_loop_session *s,
         }
     }
 
-    // 3. RoPE cos / sin tables for positions [cur_len .. cur_len + M - 1]
+    // 3. Precomputed RoPE cos / sin pointers for positions [cur_len .. cur_len + M - 1]
     const int half = c.rot_dim / 2;
-    s->buf_cos.resize(static_cast<size_t>(M) * half);
-    s->buf_sin.resize(static_cast<size_t>(M) * half);
-    for (int t = 0; t < M; ++t) {
-        const float pos_f = static_cast<float>(cur_len + t);
-        float *cp = s->buf_cos.data() + static_cast<size_t>(t) * half;
-        float *sp = s->buf_sin.data() + static_cast<size_t>(t) * half;
-        for (int i = 0; i < half; ++i) {
-            float ang = pos_f * m->rope_inv_freq[static_cast<size_t>(i)];
-            cp[i] = std::cos(ang);
-            sp[i] = std::sin(ang);
-        }
-    }
+    const float *rope_cos_base = s->rope_cos_table.data() + static_cast<size_t>(cur_len) * half;
+    const float *rope_sin_base = s->rope_sin_table.data() + static_cast<size_t>(cur_len) * half;
 
     // 4. AttnRes state history
     const size_t n_sched = c.sched.size();
@@ -1016,7 +1075,10 @@ int run_forward_step_locked(kkc_loop_session *s,
     auto apply_attn_res = [&](size_t pool_idx, size_t n_states) {
         const AttnResWeights &ar = m->attn_res[std::min(pool_idx, m->attn_res.size() - 1)];
         const float inv_sqrt_d = 1.0f / std::sqrt(static_cast<float>(d));
-        std::vector<float> scores(n_states);
+        float scores_stack[64];
+        std::vector<float> scores_heap;
+        float *scores = scores_stack;
+        if (n_states > 64) { scores_heap.resize(n_states); scores = scores_heap.data(); }
         const int K = static_cast<int>(n_states);
         for (int t = 0; t < M; ++t) {
             float mx = -std::numeric_limits<float>::infinity();
@@ -1030,20 +1092,20 @@ int run_forward_step_locked(kkc_loop_session *s,
                     int pad = K - ar.bias_len;
                     if (k >= pad) sc += ar.bias[k - pad];
                 }
-                scores[static_cast<size_t>(k)] = sc;
+                scores[k] = sc;
                 if (sc > mx) mx = sc;
             }
             float sum = 0.0f;
             for (int k = 0; k < K; ++k) {
-                scores[static_cast<size_t>(k)] = std::exp(scores[static_cast<size_t>(k)] - mx);
-                sum += scores[static_cast<size_t>(k)];
+                scores[k] = std::exp(scores[k] - mx);
+                sum += scores[k];
             }
             float inv = 1.0f / sum;
             float *xt = s->buf_x.data() + static_cast<size_t>(t) * d;
             std::memset(xt, 0, static_cast<size_t>(d) * sizeof(float));
             for (int k = 0; k < K; ++k) {
                 axpy_f32(xt, s->buf_states[static_cast<size_t>(k)].data() + static_cast<size_t>(t) * d,
-                         scores[static_cast<size_t>(k)] * inv, d);
+                         scores[k] * inv, d);
             }
         }
     };
@@ -1094,16 +1156,17 @@ int run_forward_step_locked(kkc_loop_session *s,
                 s->buf_ek.resize(Md);
                 s->buf_eu.resize(Md);
                 linear_forward(*m->pool, ew.wk_w, s->buf_mem.data(), M, s->buf_ek.data());
-                std::vector<float> qn(static_cast<size_t>(d)), kn(static_cast<size_t>(d));
+                s->buf_eg_qn.resize(static_cast<size_t>(d));
+                s->buf_eg_kn.resize(static_cast<size_t>(d));
                 for (int t = 0; t < M; ++t) {
                     const float *xt = s->buf_x.data() + static_cast<size_t>(t) * d;
                     const float *kt = s->buf_ek.data() + static_cast<size_t>(t) * d;
                     const float *vt = s->buf_ev.data() + static_cast<size_t>(t) * d;
                     float *ut = s->buf_eu.data() + static_cast<size_t>(t) * d;
                     // Engram nq/nk use RMSNorm(d) default eps=1e-5
-                    rms_norm_vec(xt, ew.nq_w, nullptr, 1e-5f, d, qn.data());
-                    rms_norm_vec(kt, ew.nk_w, nullptr, 1e-5f, d, kn.data());
-                    float g_logit = dot_f32(qn.data(), kn.data(), d) * inv_sqrt_d;
+                    rms_norm_vec(xt, ew.nq_w, nullptr, 1e-5f, d, s->buf_eg_qn.data());
+                    rms_norm_vec(kt, ew.nk_w, nullptr, 1e-5f, d, s->buf_eg_kn.data());
+                    float g_logit = dot_f32(s->buf_eg_qn.data(), s->buf_eg_kn.data(), d) * inv_sqrt_d;
                     float gate = 1.0f / (1.0f + std::exp(-g_logit));
                     for (int i = 0; i < d; ++i) ut[i] = gate * vt[i];
                 }
@@ -1163,8 +1226,8 @@ int run_forward_step_locked(kkc_loop_session *s,
                 float *q_base = s->buf_qkv.data() + static_cast<size_t>(t) * qkv_dim;
                 float *k_base = q_base + H * hd;
                 float *v_base = k_base + Hk * hd;
-                const float *cp = s->buf_cos.data() + static_cast<size_t>(t) * half;
-                const float *sp = s->buf_sin.data() + static_cast<size_t>(t) * half;
+                const float *cp = rope_cos_base + static_cast<size_t>(t) * half;
+                const float *sp = rope_sin_base + static_cast<size_t>(t) * half;
 
                 for (int h = 0; h < H; ++h) {
                     float *qh = q_base + h * hd;
@@ -1199,37 +1262,40 @@ int run_forward_step_locked(kkc_loop_session *s,
                 std::memset(oh, 0, static_cast<size_t>(hd) * sizeof(float));
 
                 const int t_start = is_local ? std::max(0, p - c.window + 1) : 0;
-                std::vector<float> sc_local(static_cast<size_t>(p + 1));
+                float sc_stack[512];
+                std::vector<float> sc_heap;
+                float *sc_local = sc_stack;
+                if (p + 1 > 512) { sc_heap.resize(static_cast<size_t>(p + 1)); sc_local = sc_heap.data(); }
                 float mx = -std::numeric_limits<float>::infinity();
                 for (int kv = t_start; kv <= p; ++kv) {
                     if (is_segment) {
                         int8_t ks = s->seg_hist[static_cast<size_t>(kv)];
                         bool full = (ks == 0 || ks == 2 || ks == 3);
                         if (!full && (p - kv >= c.window)) {
-                            sc_local[static_cast<size_t>(kv)] = -std::numeric_limits<float>::infinity();
+                            sc_local[kv] = -std::numeric_limits<float>::infinity();
                             continue;
                         }
                     }
                     float sc = s->fp16_kv
                         ? dot_f32_f16(qh, ck16 + static_cast<size_t>(kv) * kv_stride + kh * hd, hd) * inv_sqrt_hd
                         : dot_f32(qh, ck + static_cast<size_t>(kv) * kv_stride + kh * hd, hd) * inv_sqrt_hd;
-                    sc_local[static_cast<size_t>(kv)] = sc;
+                    sc_local[kv] = sc;
                     if (sc > mx) mx = sc;
                 }
                 float sum = 0.0f;
                 for (int kv = t_start; kv <= p; ++kv) {
-                    float sc = sc_local[static_cast<size_t>(kv)];
+                    float sc = sc_local[kv];
                     if (sc > -1e30f) {
                         float w = std::exp(sc - mx);
-                        sc_local[static_cast<size_t>(kv)] = w;
+                        sc_local[kv] = w;
                         sum += w;
                     } else {
-                        sc_local[static_cast<size_t>(kv)] = 0.0f;
+                        sc_local[kv] = 0.0f;
                     }
                 }
                 float inv = 1.0f / std::max(sum, 1e-30f);
                 for (int kv = t_start; kv <= p; ++kv) {
-                    float w = sc_local[static_cast<size_t>(kv)] * inv;
+                    float w = sc_local[kv] * inv;
                     if (w != 0.0f) {
                         if (s->fp16_kv) {
                             axpy_f32_f16(oh, cv16 + static_cast<size_t>(kv) * kv_stride + kh * hd, w, hd);
@@ -1254,11 +1320,11 @@ int run_forward_step_locked(kkc_loop_session *s,
 
             // Optional sigmoid head output gate
             if (bw.gate_w.valid()) {
-                std::vector<float> gate_logits(static_cast<size_t>(M) * H);
-                linear_forward(*m->pool, bw.gate_w, attn_in, M, gate_logits.data(), active_bits);
+                s->buf_gate.resize(static_cast<size_t>(M) * H);
+                linear_forward(*m->pool, bw.gate_w, attn_in, M, s->buf_gate.data(), active_bits);
                 for (int t = 0; t < M; ++t) {
                     for (int h = 0; h < H; ++h) {
-                        float gl = gate_logits[static_cast<size_t>(t) * H + h] + (bw.gate_b ? bw.gate_b[h] : 0.0f);
+                        float gl = s->buf_gate[static_cast<size_t>(t) * H + h] + (bw.gate_b ? bw.gate_b[h] : 0.0f);
                         float gval = 1.0f / (1.0f + std::exp(-gl));
                         float *oh = s->buf_attn_out.data() + static_cast<size_t>(t) * H * hd + h * hd;
                         for (int i = 0; i < hd; ++i) oh[i] *= gval;
@@ -1310,19 +1376,15 @@ int run_forward_step_locked(kkc_loop_session *s,
     std::memcpy(s->cached_seg.data() + cur_len, seg, static_cast<size_t>(M) * sizeof(int8_t));
     s->len = cur_len + M;
 
-    // Final RMSNorm + tied LM head logits
+    // Final RMSNorm + tied LM head logits (only for requested suffix [lfrom .. M))
     if (logits_out) {
-        if (all_logits) {
-            for (int t = 0; t < M; ++t) {
-                rms_norm_vec(s->buf_x.data() + static_cast<size_t>(t) * d, m->final_norm_w, nullptr, c.norm_eps, d,
-                             s->buf_h.data() + static_cast<size_t>(t) * d);
-            }
-            linear_forward(*m->pool, m->embed_w, s->buf_h.data(), M, logits_out);
-        } else {
-            rms_norm_vec(s->buf_x.data() + static_cast<size_t>(M - 1) * d, m->final_norm_w, nullptr, c.norm_eps, d,
-                         s->buf_h.data());
-            linear_forward(*m->pool, m->embed_w, s->buf_h.data(), 1, logits_out);
+        const int lfrom = (logits_from >= 0) ? std::min(logits_from, M - 1) : (all_logits ? 0 : (M - 1));
+        const int lcount = M - lfrom;
+        for (int t = 0; t < lcount; ++t) {
+            rms_norm_vec(s->buf_x.data() + static_cast<size_t>(lfrom + t) * d, m->final_norm_w, nullptr, c.norm_eps, d,
+                         s->buf_h.data() + static_cast<size_t>(t) * d);
         }
+        linear_forward(*m->pool, m->embed_w, s->buf_h.data(), lcount, logits_out);
     }
     return KKC_LOOP_OK;
 }
@@ -1590,6 +1652,22 @@ kkc_loop_decode_params kkc_loop_decode_default_params(void) {
     return p;
 }
 
+kkc_loop_refine_params kkc_loop_refine_default_params(void) {
+    kkc_loop_refine_params p;
+    std::memset(&p, 0, sizeof(p));
+    p.max_tokens = 64;
+    p.max_rounds = 6;
+    p.n_alternatives = 4;
+    p.alt_min_ratio = 0.25f;
+    p.draft_step_bits[0] = 2;
+    p.draft_step_bits[1] = 2;
+    p.draft_step_bits[2] = 2;
+    p.n_draft_step_bits = 3;
+    p.self_draft_when_empty = 1;
+    p.score_extra_drafts = 1;
+    return p;
+}
+
 static kkc_loop_model *finish_model_init(std::unique_ptr<kkc_loop_model> m, int n_threads) {
     kkcloop::KkclFileHeader hdr {};
     std::memcpy(&hdr, m->mapped_base, sizeof(hdr));
@@ -1654,6 +1732,7 @@ kkc_loop_model *kkc_loop_model_load(const char *kkcl_path, const kkc_loop_model_
             close(fd);
             return nullptr;
         }
+        madvise(ptr, static_cast<size_t>(st.st_size), MADV_WILLNEED);
         m->mmap_fd = fd;
         m->mmap_raw = ptr;
         m->mmap_raw_size = static_cast<size_t>(st.st_size);
@@ -1705,6 +1784,7 @@ kkc_loop_model *kkc_loop_model_load_fd(int fd, int64_t offset, int64_t length, c
         const size_t map_len = delta + static_cast<size_t>(use_len);
         void *raw = mmap(nullptr, map_len, PROT_READ, MAP_PRIVATE, fd, static_cast<off_t>(map_off));
         if (raw == MAP_FAILED) return nullptr;
+        madvise(raw, map_len, MADV_WILLNEED);
         // Caller owns fd; mmap remains valid even after caller closes fd
         m->mmap_fd = -1;
         m->mmap_raw = raw;
@@ -1800,6 +1880,21 @@ kkc_loop_session *kkc_loop_session_create_ex(kkc_loop_model *model, int max_ctx,
     s->seg_hist.assign(static_cast<size_t>(max_ctx), -1);
     s->key_hist.assign(static_cast<size_t>(max_ctx), 0);
     s->buf_logits.resize(static_cast<size_t>(c.vocab_size));
+
+    // Precompute RoPE cos/sin table once for all positions [0 .. max_ctx)
+    const int half = c.rot_dim / 2;
+    s->rope_cos_table.resize(static_cast<size_t>(max_ctx) * half);
+    s->rope_sin_table.resize(static_cast<size_t>(max_ctx) * half);
+    for (int p = 0; p < max_ctx; ++p) {
+        const float pf = static_cast<float>(p);
+        float *cp = s->rope_cos_table.data() + static_cast<size_t>(p) * half;
+        float *sp = s->rope_sin_table.data() + static_cast<size_t>(p) * half;
+        for (int i = 0; i < half; ++i) {
+            const float ang = pf * model->rope_inv_freq[static_cast<size_t>(i)];
+            cp[i] = std::cos(ang);
+            sp[i] = std::sin(ang);
+        }
+    }
     return s.release();
 }
 
@@ -1952,16 +2047,20 @@ int kkc_loop_convert(kkc_loop_session *session,
             };
             std::vector<Cand> cands;
             const int topk_per_beam = std::min(V, beam_size * 2);
-            std::vector<int> idx(static_cast<size_t>(V));
-            for (int v = 0; v < V; ++v) idx[static_cast<size_t>(v)] = v;
+            int top_stack[32];
+            std::vector<int> top_heap;
+            int *top_ptr = top_stack;
+            if (topk_per_beam > 32) {
+                top_heap.resize(static_cast<size_t>(topk_per_beam));
+                top_ptr = top_heap.data();
+            }
 
             for (size_t b = 0; b < beams.size(); ++b) {
                 const float *lg = beams[b].logits.data();
-                const float lse = kkcloop::log_sum_exp(lg, V);
-                std::partial_sort(idx.begin(), idx.begin() + topk_per_beam, idx.end(),
-                                  [&](int a, int c) { return lg[a] > lg[c]; });
-                for (int k = 0; k < topk_per_beam; ++k) {
-                    int t = idx[static_cast<size_t>(k)];
+                int top_count = 0;
+                const float lse = kkcloop::analyze_logits_topk(lg, V, topk_per_beam, top_ptr, top_count);
+                for (int k = 0; k < top_count; ++k) {
+                    int t = top_ptr[k];
                     cands.push_back({static_cast<int>(b), t, beams[b].score + (lg[t] - lse)});
                 }
             }
@@ -2124,6 +2223,617 @@ int kkc_loop_score(kkc_loop_session *session,
 
     kkc_loop_session_truncate(session, prompt_len);
     return KKC_LOOP_OK;
+}
+
+}  // extern "C"
+
+namespace {
+
+// Helper to encode an external draft surface string into model token IDs (handling <Ek> slots if present)
+void encode_draft_tokens(const kkc_loop_model *m, const kkcloop::EncodedPrompt &prompt,
+                         const char *text, std::vector<int32_t> &out) {
+    out.clear();
+    if (!text || !*text) return;
+    std::string_view sv(text);
+    bool has_slots = false;
+    for (int s = 0; s < 16; ++s) {
+        if (!prompt.slot_surfaces[s].empty()) { has_slots = true; break; }
+    }
+    if (!has_slots) {
+        m->tok.encode_text(sv, out);
+        return;
+    }
+    size_t pos = 0;
+    while (pos < sv.size()) {
+        int matched_slot = -1;
+        size_t matched_len = 0;
+        for (int s = 0; s < 16; ++s) {
+            const std::string &sf = prompt.slot_surfaces[s];
+            if (!sf.empty() && sf.size() > matched_len && sv.substr(pos, sf.size()) == sf) {
+                matched_slot = s;
+                matched_len = sf.size();
+            }
+        }
+        if (matched_slot >= 0) {
+            out.push_back(m->tok.slot_ids[static_cast<size_t>(matched_slot)]);
+            pos += matched_len;
+        } else {
+            // Find next potential slot match or advance by 1 UTF-8 char
+            size_t next_pos = pos;
+            char32_t cp = 0;
+            if (!kkcloop::next_codepoint(sv, next_pos, cp)) { ++pos; continue; }
+            std::vector<int32_t> tmp;
+            m->tok.encode_text(sv.substr(pos, next_pos - pos), tmp);
+            out.insert(out.end(), tmp.begin(), tmp.end());
+            pos = next_pos;
+        }
+    }
+}
+
+// Incremental KV-preserving track for prompt + output tokens (mirroring jpconv.cpp Track)
+class RefineTrack {
+public:
+    RefineTrack(kkc_loop_session *s, const kkcloop::EncodedPrompt &prompt,
+                const std::vector<int> &bits, bool reuse_prefix, bool reuse_across_bits, uint64_t start_gen)
+        : s_(s), prompt_(prompt), bits_(bits),
+          reuse_prefix_(reuse_prefix), reuse_across_bits_(reuse_across_bits), start_gen_(start_gen) {}
+
+    // Ensure session holds prompt + tokens, computing logits predicting tokens[from .. tokens.size()]
+    int feed(const std::vector<int32_t> &tokens, size_t from) {
+        const int plen = prompt_.len;
+        const int V = s_->model->cfg.vocab_size;
+        const size_t n_tok = tokens.size();
+        if (from > n_tok) return KKC_LOOP_ERR_INVALID;
+        if (plen + static_cast<int>(n_tok) > s_->max_ctx) return KKC_LOOP_ERR_INVALID;
+
+        int lfrom = 0;
+        int M = 0;
+        if (!prompt_fed_) {
+            int lcp = 0;
+            if (reuse_prefix_) {
+                if (from == 0) {
+                    lcp = kkcloop::compute_lcp(s_, prompt_, bits_, reuse_across_bits_);
+                } else {
+                    // Can reuse full prompt if exact match since we don't need prompt[plen-1] logits
+                    if (reuse_across_bits_ || s_->cached_step_bits == bits_) {
+                        const int lim = std::min(s_->len, plen);
+                        for (; lcp < lim; ++lcp) {
+                            if (s_->cached_seg[static_cast<size_t>(lcp)] != prompt_.seg[static_cast<size_t>(lcp)]) break;
+                            bool same = true;
+                            for (int j = 0; j < 3; ++j) {
+                                if (s_->cached_alt_ids[static_cast<size_t>(lcp) * 3 + j] != prompt_.alt_ids[static_cast<size_t>(lcp) * 3 + j] ||
+                                    std::fabs(s_->cached_alt_w[static_cast<size_t>(lcp) * 3 + j] - prompt_.alt_w[static_cast<size_t>(lcp) * 3 + j]) > 1e-6f) {
+                                    same = false;
+                                    break;
+                                }
+                            }
+                            if (!same) break;
+                        }
+                    }
+                }
+            }
+            reused_tokens_ = lcp;
+            kkc_loop_session_truncate(s_, lcp);
+            s_->cached_step_bits = bits_;
+
+            const int p_new = plen - lcp;
+            M = p_new + static_cast<int>(n_tok);
+            lfrom = p_new + static_cast<int>(from) - 1;
+            aids_.resize(static_cast<size_t>(M) * 3);
+            aw_.resize(static_cast<size_t>(M) * 3);
+            seg_.resize(static_cast<size_t>(M));
+            if (p_new > 0) {
+                std::memcpy(aids_.data(), prompt_.alt_ids.data() + static_cast<size_t>(lcp) * 3, static_cast<size_t>(p_new) * 3 * sizeof(int32_t));
+                std::memcpy(aw_.data(), prompt_.alt_w.data() + static_cast<size_t>(lcp) * 3, static_cast<size_t>(p_new) * 3 * sizeof(float));
+                std::memcpy(seg_.data(), prompt_.seg.data() + lcp, static_cast<size_t>(p_new));
+            }
+            for (size_t i = 0; i < n_tok; ++i) {
+                const size_t o = static_cast<size_t>(p_new) + i;
+                aids_[o * 3 + 0] = tokens[i]; aids_[o * 3 + 1] = 0; aids_[o * 3 + 2] = 0;
+                aw_[o * 3 + 0] = 1.0f; aw_[o * 3 + 1] = 0.0f; aw_[o * 3 + 2] = 0.0f;
+                seg_[o] = KKC_SEG_OUT;
+            }
+        } else if (from == 0) {
+            kkc_loop_session_truncate(s_, plen - 1);
+            M = 1 + static_cast<int>(n_tok);
+            lfrom = 0;
+            aids_.resize(static_cast<size_t>(M) * 3);
+            aw_.resize(static_cast<size_t>(M) * 3);
+            seg_.resize(static_cast<size_t>(M));
+            for (int j = 0; j < 3; ++j) {
+                aids_[j] = prompt_.alt_ids[static_cast<size_t>(plen - 1) * 3 + j];
+                aw_[j] = prompt_.alt_w[static_cast<size_t>(plen - 1) * 3 + j];
+            }
+            seg_[0] = prompt_.seg[static_cast<size_t>(plen - 1)];
+            for (size_t i = 0; i < n_tok; ++i) {
+                const size_t o = 1 + i;
+                aids_[o * 3 + 0] = tokens[i]; aids_[o * 3 + 1] = 0; aids_[o * 3 + 2] = 0;
+                aw_[o * 3 + 0] = 1.0f; aw_[o * 3 + 1] = 0.0f; aw_[o * 3 + 2] = 0.0f;
+                seg_[o] = KKC_SEG_OUT;
+            }
+        } else {
+            size_t keep = 0;
+            while (keep < fed_.size() && keep < n_tok && fed_[keep] == tokens[keep]) ++keep;
+            const size_t start = std::min(keep, from - 1);
+            kkc_loop_session_truncate(s_, plen + static_cast<int>(start));
+            M = static_cast<int>(n_tok - start);
+            lfrom = static_cast<int>((from - 1) - start);
+            aids_.resize(static_cast<size_t>(M) * 3);
+            aw_.resize(static_cast<size_t>(M) * 3);
+            seg_.resize(static_cast<size_t>(M));
+            for (int i = 0; i < M; ++i) {
+                aids_[static_cast<size_t>(i) * 3 + 0] = tokens[start + static_cast<size_t>(i)];
+                aids_[static_cast<size_t>(i) * 3 + 1] = 0;
+                aids_[static_cast<size_t>(i) * 3 + 2] = 0;
+                aw_[static_cast<size_t>(i) * 3 + 0] = 1.0f;
+                aw_[static_cast<size_t>(i) * 3 + 1] = 0.0f;
+                aw_[static_cast<size_t>(i) * 3 + 2] = 0.0f;
+                seg_[static_cast<size_t>(i)] = KKC_SEG_OUT;
+            }
+        }
+
+        const int n_out = M - lfrom;
+        logits_buf_.resize(static_cast<size_t>(n_out) * V);
+        int rc = kkcloop::run_forward_step_locked(
+            s_, aids_.data(), aw_.data(), seg_.data(), M,
+            bits_.data(), static_cast<int>(bits_.size()),
+            logits_buf_.data(), 1, start_gen_, lfrom);
+        if (rc != KKC_LOOP_OK) {
+            prompt_fed_ = false;
+            fed_.clear();
+            return rc;
+        }
+        prompt_fed_ = true;
+        fed_ = tokens;
+        logits_from_tok_ = from;
+        total_fed_ += M;
+        return KKC_LOOP_OK;
+    }
+
+    const float *logits_for(size_t i) const {
+        const int V = s_->model->cfg.vocab_size;
+        return logits_buf_.data() + (i - logits_from_tok_) * static_cast<size_t>(V);
+    }
+
+    template <typename PickFn>
+    int extend(std::vector<int32_t> &tokens, size_t max_tokens, size_t max_chars, bool &ended, PickFn &&pick) {
+        ended = false;
+        if (int rc = feed(tokens, tokens.size()); rc != KKC_LOOP_OK) return rc;
+        const kkcloop::Tokenizer &tk = s_->model->tok;
+        const int32_t eos = tk.eos;
+        size_t chars = kkcloop::count_utf8_chars(tk.decode(tokens, prompt_.slot_surfaces));
+        const float *lg = logits_for(tokens.size());
+        while (true) {
+            const int32_t t = pick(lg);
+            if (t == eos) {
+                ended = true;
+                break;
+            }
+            tokens.push_back(t);
+            const auto &piece = (t >= 0 && t < static_cast<int32_t>(tk.tokens.size())) ? tk.tokens[static_cast<size_t>(t)] : std::string();
+            auto slot_it = tk.slot_id_to_idx.find(t);
+            if (slot_it != tk.slot_id_to_idx.end() && !prompt_.slot_surfaces[slot_it->second].empty()) {
+                chars += kkcloop::count_utf8_chars(prompt_.slot_surfaces[slot_it->second]);
+            } else {
+                chars += kkcloop::count_utf8_chars(piece);
+            }
+            if (tokens.size() >= max_tokens || chars > max_chars) break;
+            int32_t a_id[3] = {t, 0, 0};
+            float a_w[3] = {1.0f, 0.0f, 0.0f};
+            int8_t sg = KKC_SEG_OUT;
+            int rc = kkcloop::run_forward_step_locked(
+                s_, a_id, a_w, &sg, 1,
+                bits_.data(), static_cast<int>(bits_.size()),
+                s_->buf_logits.data(), 0, start_gen_, 0);
+            if (rc != KKC_LOOP_OK) return rc;
+            fed_.push_back(t);
+            total_fed_ += 1;
+            lg = s_->buf_logits.data();
+        }
+        return KKC_LOOP_OK;
+    }
+
+    void finish_prompt_only() {
+        if (prompt_fed_ && s_->len >= prompt_.len) {
+            kkc_loop_session_truncate(s_, prompt_.len);
+        } else if (s_->len > prompt_.len) {
+            kkc_loop_session_truncate(s_, prompt_.len);
+        }
+    }
+
+    int reused_tokens() const { return reused_tokens_; }
+    int total_fed() const { return total_fed_; }
+    const std::vector<int32_t> &fed() const { return fed_; }
+
+private:
+    kkc_loop_session *s_;
+    const kkcloop::EncodedPrompt &prompt_;
+    std::vector<int> bits_;
+    bool reuse_prefix_;
+    bool reuse_across_bits_;
+    uint64_t start_gen_;
+    bool prompt_fed_ = false;
+    std::vector<int32_t> fed_;
+    std::vector<float> logits_buf_;
+    size_t logits_from_tok_ = 0;
+    int reused_tokens_ = 0;
+    int total_fed_ = 0;
+    std::vector<int32_t> aids_;
+    std::vector<float> aw_;
+    std::vector<int8_t> seg_;
+};
+
+}  // namespace
+
+extern "C" {
+
+int kkc_loop_refine(kkc_loop_session *verifier_session,
+                    kkc_loop_session *drafter_session,
+                    const kkc_loop_request *req,
+                    const char *const *drafts, int n_drafts,
+                    const kkc_loop_refine_params *params_in,
+                    char *out_buf, int out_buf_size,
+                    float *scores_out, int max_cands,
+                    kkc_loop_refine_timing *timing_out) {
+    if (!verifier_session || !req || !out_buf || out_buf_size <= 0 || max_cands <= 0) return KKC_LOOP_ERR_INVALID;
+    if (n_drafts < 0 || (n_drafts > 0 && !drafts)) return KKC_LOOP_ERR_INVALID;
+    kkc_loop_model *m = verifier_session->model;
+    if (drafter_session && drafter_session->model != m) return KKC_LOOP_ERR_INVALID;
+    if (drafter_session == verifier_session) drafter_session = nullptr;
+
+    const kkc_loop_refine_params params = params_in ? *params_in : kkc_loop_refine_default_params();
+    const uint64_t start_gen = m->cancel_gen.load(std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lk(m->infer_mutex);
+
+    const auto t_total0 = std::chrono::steady_clock::now();
+    double draft_ms = 0.0;
+    double verify_ms = 0.0;
+    double alt_ms = 0.0;
+
+    const int V = m->cfg.vocab_size;
+    const int32_t eos = m->tok.eos;
+    const int T = std::max(1, m->cfg.loop.T);
+
+    std::vector<int> v_bits;
+    if (req->n_step_bits > 0) {
+        v_bits.assign(req->step_bits, req->step_bits + std::min(8, req->n_step_bits));
+    } else {
+        v_bits.assign(static_cast<size_t>(T), 4);
+    }
+
+    std::vector<int> d_bits;
+    if (params.n_draft_step_bits > 0) {
+        d_bits.assign(params.draft_step_bits, params.draft_step_bits + std::min(8, params.n_draft_step_bits));
+    } else if (m->has_matquant) {
+        d_bits.assign(static_cast<size_t>(T), 2);
+    } else {
+        d_bits = v_bits;
+    }
+
+    auto prompt = kkcloop::encode_request(m, req);
+    const int min_ctx = drafter_session ? std::min(verifier_session->max_ctx, drafter_session->max_ctx) : verifier_session->max_ctx;
+    if (prompt.len <= 0 || prompt.len + 2 >= min_ctx) return KKC_LOOP_ERR_INVALID;
+
+    const size_t max_tokens = std::min<size_t>(
+        static_cast<size_t>(params.max_tokens > 0 ? params.max_tokens : 64),
+        static_cast<size_t>(min_ctx - prompt.len));
+    const int max_rounds = params.max_rounds > 0 ? params.max_rounds : 6;
+    const int n_alts = std::max(0, params.n_alternatives);
+    const float alt_min_logratio = std::log(params.alt_min_ratio > 0.0f ? params.alt_min_ratio : 0.25f);
+    const size_t reading_chars = req->reading ? kkcloop::count_utf8_chars(req->reading) : 0;
+    const size_t max_chars = reading_chars > 0 ? (reading_chars + 3) : 64;
+
+    RefineTrack v_track(verifier_session, prompt, v_bits, req->reuse_prefix_kv != 0, req->reuse_kv_across_bits != 0, start_gen);
+    std::unique_ptr<RefineTrack> d_track;
+    if (drafter_session) {
+        d_track = std::make_unique<RefineTrack>(drafter_session, prompt, d_bits, req->reuse_prefix_kv != 0, req->reuse_kv_across_bits != 0, start_gen);
+    }
+
+    struct AltBranch {
+        std::vector<int32_t> tokens;
+        size_t known_prefix_end;  // tokens[0..known_prefix_end] already has cumulative logprob = logprob
+        float logprob;
+        bool complete;
+    };
+
+    std::vector<int32_t> accepted;
+    size_t accepted_chars = 0;
+    float logprob = 0.0f;
+    bool finished = false;
+    std::vector<float> first_logits;
+    float first_lse = 0.0f;
+    std::vector<AltBranch> alts;
+    size_t best_stop_len = 0;
+    float best_stop_logprob = -std::numeric_limits<float>::infinity();
+
+    auto token_chars = [&](int32_t t) -> size_t {
+        auto sit = m->tok.slot_id_to_idx.find(t);
+        if (sit != m->tok.slot_id_to_idx.end() && !prompt.slot_surfaces[sit->second].empty()) {
+            return kkcloop::count_utf8_chars(prompt.slot_surfaces[sit->second]);
+        }
+        if (t >= 0 && t < static_cast<int32_t>(m->tok.tokens.size())) {
+            return kkcloop::count_utf8_chars(m->tok.tokens[static_cast<size_t>(t)]);
+        }
+        return 1;
+    };
+
+    auto observe = [&](const float *lg) -> int32_t {
+        int32_t g = 0;
+        float lse = 0.0f;
+        int top4[4];
+        int top_count = 0;
+        if (n_alts > 0) {
+            lse = kkcloop::analyze_logits_topk(lg, V, 4, top4, top_count);
+            g = static_cast<int32_t>(top4[0]);
+        } else {
+            const kkcloop::LogitsStats st = kkcloop::analyze_logits(lg, V);
+            g = st.argmax;
+            lse = st.lse;
+        }
+        if (accepted.empty() && first_logits.empty()) {
+            first_logits.assign(lg, lg + V);
+            first_lse = lse;
+        }
+        const float lp_g = lg[g] - lse;
+        const float lp_eos = lg[eos] - lse;
+        if (n_alts > 0) {
+            for (int k = 0; k < top_count; ++k) {
+                const int32_t t = static_cast<int32_t>(top4[k]);
+                if (t == g || t == eos) continue;
+                const float lp_t = lg[t] - lse;
+                if (lp_t - lp_g < alt_min_logratio) continue;
+                AltBranch a;
+                a.tokens = accepted;
+                a.tokens.push_back(t);
+                a.known_prefix_end = accepted.size();
+                a.logprob = logprob + lp_t;
+                a.complete = false;
+                alts.push_back(std::move(a));
+            }
+            if (g != eos && !accepted.empty() && (lp_eos - lp_g) >= alt_min_logratio) {
+                alts.push_back({accepted, accepted.size(), logprob + lp_eos, true});
+            }
+        }
+        if (g != eos && !accepted.empty() && (logprob + lp_eos) > best_stop_logprob) {
+            best_stop_len = accepted.size();
+            best_stop_logprob = logprob + lp_eos;
+        }
+        logprob += lp_g;
+        return g;
+    };
+
+    auto within_limits = [&] { return accepted.size() < max_tokens && accepted_chars <= max_chars; };
+
+    // Initial draft tokens (external drafts[0] if given)
+    std::vector<int32_t> first_draft_tokens;
+    std::vector<int32_t> draft;
+    if (n_drafts > 0 && drafts[0] && *drafts[0]) {
+        encode_draft_tokens(m, prompt, drafts[0], first_draft_tokens);
+        draft = first_draft_tokens;
+        if (draft.size() > max_tokens) draft.resize(max_tokens);
+    }
+
+    int verify_rounds = 0;
+    int draft_tokens_accepted = 0;
+
+    // Speculative draft-and-verify loop
+    for (int round = 0; !finished && within_limits();) {
+        if (kkcloop::is_cancelled(m, start_gen)) {
+            v_track.finish_prompt_only();
+            if (d_track) d_track->finish_prompt_only();
+            return KKC_LOOP_CANCELLED;
+        }
+        if (draft.empty()) {
+            if (!d_track || round >= max_rounds || (round == 0 && !params.self_draft_when_empty)) break;
+            const auto td0 = std::chrono::steady_clock::now();
+            draft = accepted;
+            bool d_ended = false;
+            int rc = d_track->extend(draft, max_tokens, max_chars, d_ended, [V](const float *lg) -> int32_t {
+                int best = 0;
+                float mx = lg[0];
+                for (int i = 1; i < V; ++i) if (lg[i] > mx) { mx = lg[i]; best = i; }
+                return static_cast<int32_t>(best);
+            });
+            draft_ms += kkcloop::ms_since(td0);
+            if (rc != KKC_LOOP_OK) {
+                v_track.finish_prompt_only();
+                d_track->finish_prompt_only();
+                return rc;
+            }
+            if (draft.size() <= accepted.size() && d_ended) {
+                // Drafter predicts EOS right here; still verify that single EOS position with verifier
+            }
+        }
+
+        const auto tv0 = std::chrono::steady_clock::now();
+        int rc = v_track.feed(draft, accepted.size());
+        verify_ms += kkcloop::ms_since(tv0);
+        if (rc != KKC_LOOP_OK) {
+            v_track.finish_prompt_only();
+            if (d_track) d_track->finish_prompt_only();
+            return rc;
+        }
+        ++verify_rounds;
+
+        const size_t start_i = accepted.size();
+        for (size_t i = start_i; i <= draft.size() && within_limits(); ++i) {
+            const float *lg = v_track.logits_for(i);
+            const int32_t g = observe(lg);
+            if (g == eos) {
+                finished = true;
+                break;
+            }
+            accepted.push_back(g);
+            accepted_chars += token_chars(g);
+            if (i < draft.size() && g == draft[i]) {
+                ++draft_tokens_accepted;
+            } else {
+                // Mismatch or bonus token at draft.size()
+                break;
+            }
+        }
+        draft.clear();
+        ++round;
+    }
+
+    // If verifier hasn't finished yet (e.g. no drafter or max_rounds reached), finish tail with verifier
+    if (!finished && within_limits()) {
+        const auto tv0 = std::chrono::steady_clock::now();
+        int rc = v_track.extend(accepted, max_tokens, max_chars, finished, observe);
+        verify_ms += kkcloop::ms_since(tv0);
+        if (rc != KKC_LOOP_OK) {
+            v_track.finish_prompt_only();
+            if (d_track) d_track->finish_prompt_only();
+            return rc;
+        }
+    }
+    if (!finished && best_stop_len > 0) {
+        accepted.resize(best_stop_len);
+        logprob = best_stop_logprob;
+    }
+
+    struct ScoredEntry {
+        std::string text;
+        float score;
+    };
+    std::vector<ScoredEntry> entries;
+    if (!accepted.empty()) {
+        entries.push_back({m->tok.decode(accepted, prompt.slot_surfaces), logprob});
+    }
+
+    // Complete & score branch alternatives + extra drafts (prefix-reusing verifier KV!)
+    const auto ta0 = std::chrono::steady_clock::now();
+    struct PendingScore {
+        std::vector<int32_t> tokens;
+        size_t known_prefix_end;  // 0 if external draft (scored from first_logits), else branch pos
+        float base_logprob;       // sum_{j=0..known_prefix_end} lp(tokens[j])
+    };
+    std::vector<PendingScore> to_score;
+    auto add_to_score = [&](std::vector<int32_t> toks, size_t known_end, float base_lp) {
+        if (toks.empty() || toks == accepted || toks.size() > max_tokens) return;
+        for (const auto &p : to_score) if (p.tokens == toks) return;
+        to_score.push_back({std::move(toks), known_end, base_lp});
+    };
+
+    if (params.score_extra_drafts && !first_logits.empty()) {
+        for (int i = 0; i < n_drafts; ++i) {
+            std::vector<int32_t> dt;
+            if (i == 0) {
+                dt = std::move(first_draft_tokens);
+            } else if (drafts[i] && *drafts[i]) {
+                encode_draft_tokens(m, prompt, drafts[i], dt);
+            }
+            if (!dt.empty() && dt != accepted && dt.size() <= max_tokens) {
+                float lp0 = first_logits[static_cast<size_t>(dt[0])] - first_lse;
+                add_to_score(std::move(dt), 0, lp0);
+            }
+        }
+    }
+
+    if (n_alts > 0 && !alts.empty() && !first_logits.empty()) {
+        std::stable_sort(alts.begin(), alts.end(),
+                         [](const AltBranch &a, const AltBranch &b) { return a.logprob > b.logprob; });
+        std::vector<std::vector<int32_t>> prescored;
+        int taken = 0;
+        RefineTrack &writer = d_track ? *d_track : v_track;
+
+        for (AltBranch &a : alts) {
+            if (taken >= n_alts) break;
+            if (a.complete) {
+                if (a.tokens.empty() || a.tokens == accepted) continue;
+                if (std::find(prescored.begin(), prescored.end(), a.tokens) != prescored.end()) continue;
+                entries.push_back({m->tok.decode(a.tokens, prompt.slot_surfaces), a.logprob});
+                to_score.erase(std::remove_if(to_score.begin(), to_score.end(),
+                                              [&](const PendingScore &p) { return p.tokens == a.tokens; }),
+                               to_score.end());
+                prescored.push_back(a.tokens);
+                ++taken;
+            } else {
+                bool ended = false;
+                int rc = writer.extend(a.tokens, max_tokens, max_chars, ended, [V](const float *lg) -> int32_t {
+                    int best = 0;
+                    float mx = lg[0];
+                    for (int i = 1; i < V; ++i) if (lg[i] > mx) { mx = lg[i]; best = i; }
+                    return static_cast<int32_t>(best);
+                });
+                if (rc != KKC_LOOP_OK) {
+                    v_track.finish_prompt_only();
+                    if (d_track) d_track->finish_prompt_only();
+                    return rc;
+                }
+                if (std::find(prescored.begin(), prescored.end(), a.tokens) == prescored.end()) {
+                    add_to_score(std::move(a.tokens), a.known_prefix_end, a.logprob);
+                }
+                ++taken;
+            }
+        }
+    }
+
+    // Score remaining candidates in descending order of shared prefix with verifier's cached KV!
+    if (!to_score.empty()) {
+        std::stable_sort(to_score.begin(), to_score.end(),
+                         [](const PendingScore &a, const PendingScore &b) {
+                             return a.known_prefix_end > b.known_prefix_end;
+                         });
+        for (const PendingScore &ps : to_score) {
+            if (kkcloop::is_cancelled(m, start_gen)) {
+                v_track.finish_prompt_only();
+                if (d_track) d_track->finish_prompt_only();
+                return KKC_LOOP_CANCELLED;
+            }
+            const size_t from = ps.known_prefix_end + 1;
+            int rc = v_track.feed(ps.tokens, from);
+            if (rc != KKC_LOOP_OK) {
+                v_track.finish_prompt_only();
+                if (d_track) d_track->finish_prompt_only();
+                return rc;
+            }
+            float lp = ps.base_logprob;
+            for (size_t j = from; j <= ps.tokens.size(); ++j) {
+                const float *lg = v_track.logits_for(j);
+                const float lse = kkcloop::analyze_logits(lg, V).lse;
+                const int32_t target = (j < ps.tokens.size()) ? ps.tokens[j] : eos;
+                lp += lg[target] - lse;
+            }
+            entries.push_back({m->tok.decode(ps.tokens, prompt.slot_surfaces), lp});
+        }
+    }
+    alt_ms = kkcloop::ms_since(ta0);
+
+    // Preserve prompt KV prefix cleanly for subsequent incremental keystrokes!
+    v_track.finish_prompt_only();
+    if (d_track) d_track->finish_prompt_only();
+
+    std::stable_sort(entries.begin(), entries.end(),
+                     [](const ScoredEntry &a, const ScoredEntry &b) { return a.score > b.score; });
+
+    std::unordered_set<std::string> seen;
+    int count = 0;
+    int written = 0;
+    for (const auto &e : entries) {
+        if (count >= max_cands) break;
+        if (e.text.empty() || !seen.insert(e.text).second) continue;
+        const int need = static_cast<int>(e.text.size()) + 1;
+        if (written + need > out_buf_size) return KKC_LOOP_ERR_BUFFER;
+        std::memcpy(out_buf + written, e.text.c_str(), static_cast<size_t>(need));
+        written += need;
+        if (scores_out) scores_out[count] = e.score;
+        ++count;
+    }
+
+    if (timing_out) {
+        timing_out->draft_ms = draft_ms;
+        timing_out->verify_ms = verify_ms;
+        timing_out->alt_ms = alt_ms;
+        timing_out->total_ms = kkcloop::ms_since(t_total0);
+        timing_out->prompt_tokens = prompt.len;
+        timing_out->reused_tokens = v_track.reused_tokens();
+        timing_out->verify_rounds = verify_rounds;
+        timing_out->verify_tokens_fed = v_track.total_fed();
+        timing_out->draft_tokens_accepted = draft_tokens_accepted;
+        timing_out->total_output_tokens = static_cast<int>(accepted.size());
+    }
+    return count;
 }
 
 }  // extern "C"

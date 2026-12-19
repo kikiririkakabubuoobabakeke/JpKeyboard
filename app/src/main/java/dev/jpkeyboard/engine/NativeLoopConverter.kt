@@ -58,6 +58,29 @@ internal object NativeLoopConverter {
         scoresOut: FloatArray,
     ): Array<String>?
 
+    /**
+     * zenz の jpconv_refine にならった投機的下書き検証＋一括別候補抽出：
+     * 辞書候補または直前打鍵結果（[drafts]）を1回のバッチ順伝播で検証し、
+     * 迷った位置から [nAlternatives] 個の別候補を抽出・採点して対数確率順に返す。
+     */
+    external fun refine(
+        handle: Long,
+        left: String,
+        reading: String,
+        entrySurfaces: Array<String>? = null,
+        entryReadings: Array<String>? = null,
+        entryClasses: Array<String>? = null,
+        entrySlots: IntArray? = null,
+        softPositions: IntArray? = null,
+        softChars: Array<String>? = null,
+        softWeights: FloatArray? = null,
+        drafts: Array<String>? = null,
+        isPrefix: Boolean = false,
+        nAlternatives: Int = 4,
+        maxTokens: Int = 48,
+        scoresOut: FloatArray,
+    ): Array<String>?
+
     external fun score(
         handle: Long,
         left: String,

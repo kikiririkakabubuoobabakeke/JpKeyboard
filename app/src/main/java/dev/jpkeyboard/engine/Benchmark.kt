@@ -37,12 +37,59 @@ internal object Benchmark {
             // GPU は Vulkan を組み込んだビルドで、--ez bench_gpu_only true を付けたときだけ測る
             for (n in threads) {
                 try {
+                    measureLoop(context, n)
+                } catch (e: Throwable) {
+                    Log.e(TAG, "loop threads=$n failed", e)
+                }
+                try {
                     measure(context, gpuOnly, n)
                 } catch (e: Throwable) {
                     Log.e(TAG, "gpu=$gpuOnly threads=$n failed", e)
                 }
             }
             Log.i(TAG, "done")
+        }
+    }
+
+    private fun measureLoop(context: Context, threads: Int) {
+        val t0 = SystemClock.elapsedRealtime()
+        val loop = ModelFiles.withAsset(context, ModelFiles.LOOP_MODEL_ASSET) { fd, offset, length ->
+            NativeLoopConverter.loadFd(fd, offset, length, threads, ConversionEngine.N_CTX, true, intArrayOf(2, 2, 2), intArrayOf(4, 4, 4))
+        } ?: NativeLoopConverter.load(ModelFiles.ensureLoopModel(context).absolutePath, threads, ConversionEngine.N_CTX, true, intArrayOf(2, 2, 2), intArrayOf(4, 4, 4))
+        Log.i(TAG, "loop threads=$threads load ${SystemClock.elapsedRealtime() - t0}ms ok=${loop != 0L}")
+        if (loop == 0L) return
+        val dictFile = ModelFiles.ensureDictionary(context)
+        val dict = if (dictFile != null) NativeConverter.dictLoad(dictFile.absolutePath) else 0L
+        try {
+            val variants = listOf("LOOP_BEAM4", "LOOP_GREEDY4", "LOOP_DICT_LITE_A4", "LOOP_DICT_LITE_A0", "LOOP_PREFIX2")
+            val totals = variants.associateWith { ArrayList<Long>() }
+            val scores = FloatArray(16)
+            repeat(6) { round ->
+                for (reading in READINGS) {
+                    val maxTokens = (reading.length * 2 + 8).coerceAtMost(64)
+                    val fromDict: Array<String> = if (dict != 0L) NativeConverter.dictConvert(dict, reading, 3, null) ?: emptyArray() else emptyArray()
+                    for (v in variants) {
+                        NativeLoopConverter.resetContext(loop)
+                        val s0 = SystemClock.elapsedRealtime()
+                        when (v) {
+                            "LOOP_BEAM4" -> NativeLoopConverter.generate(loop, CONTEXT, reading, isPrefix = false, beamSize = 4, maxTokens = maxTokens, scoresOut = scores)
+                            "LOOP_GREEDY4" -> NativeLoopConverter.generate(loop, CONTEXT, reading, isPrefix = false, beamSize = 1, maxTokens = maxTokens, scoresOut = scores)
+                            "LOOP_DICT_LITE_A4" -> NativeLoopConverter.refine(loop, CONTEXT, reading, drafts = if (fromDict.isEmpty()) null else fromDict, isPrefix = false, nAlternatives = 4, maxTokens = maxTokens, scoresOut = scores)
+                            "LOOP_DICT_LITE_A0" -> NativeLoopConverter.refine(loop, CONTEXT, reading, drafts = if (fromDict.isEmpty()) null else fromDict, isPrefix = false, nAlternatives = 0, maxTokens = maxTokens, scoresOut = scores)
+                            "LOOP_PREFIX2" -> NativeLoopConverter.generate(loop, CONTEXT, reading, isPrefix = true, beamSize = 1, maxTokens = maxTokens, scoresOut = scores)
+                        }
+                        val dt = SystemClock.elapsedRealtime() - s0
+                        if (round > 0) totals.getValue(v) += dt
+                    }
+                }
+            }
+            for (v in variants) {
+                val arr = totals.getValue(v).sorted()
+                Log.i(TAG, "loop threads=$threads $v median ${arr[arr.size / 2]}ms max ${arr.last()}ms")
+            }
+        } finally {
+            NativeLoopConverter.free(loop)
+            if (dict != 0L) NativeConverter.dictFree(dict)
         }
     }
 
