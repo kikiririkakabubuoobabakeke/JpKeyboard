@@ -923,8 +923,22 @@ class JpInputMethodService : InputMethodService() {
         if (!ownEditing) tracker.onDeleteBeforeCursor(count)
     }
 
+    /** 設定の「打鍵の記録」の入力欄に打っている（一時的な機能） */
+    private val recordingTyping: Boolean
+        get() = !ownEditing && !searchEditing && currentInputEditorInfo?.let {
+            it.privateImeOptions == TypingRecorder.FIELD && it.packageName == packageName
+        } == true
+
     private fun onKey(action: KeyAction) {
+        val recording = recordingTyping
+        val composing = !composer.isEmpty
+        if (recording) TypingRecorder.record(action, keyboard?.lastTapAlternatives.orEmpty())
         handleKey(action)
+        if (recording) {
+            TypingRecorder.afterKey(composer.display)
+            // 記録中は、1回の Enter で確定して次の文に進む
+            if (action == KeyAction.Enter && composing && composer.isEmpty) performEnter()
+        }
         if (agentPanel?.visibility == View.VISIBLE) {
             // 文字を変えるキーを打ったら、クリップボード等の固定対象ではなく現在の入力を対象にする
             when (action) {
@@ -2273,6 +2287,7 @@ class JpInputMethodService : InputMethodService() {
      * どの読みに対する候補か分からなくなっているときは、確定せずに候補を取り直す。
      */
     private fun selectCandidate(text: String) {
+        if (recordingTyping) TypingRecorder.recordCandidate(text)
         if (latinRun.active && text in latinCandidates) {
             pickLatinWord(text)
             return
