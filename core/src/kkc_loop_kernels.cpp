@@ -1509,7 +1509,8 @@ void gemm_q6_rows(const uint8_t *data, size_t NG, size_t r0, size_t r1,
 // ---- MATQUANT_BP4 (G=64, runtime active_bits in {2, 3, 4}, true zero-touch bit-plane slicing!) ----
 template <int ACTIVE_BITS>
 void gemm_matquant_bp4_rows(const uint8_t *data, size_t R, size_t NG, size_t r0, size_t r1,
-                            const Q8Scratch &sc, int M, float *y) {
+                            const Q8Scratch &sc, int M, float *y, const uint8_t *unpacked) {
+    (void)unpacked;
     static_assert(ACTIVE_BITS >= 2 && ACTIVE_BITS <= 4, "ACTIVE_BITS must be 2, 3, or 4");
     const size_t N = R * NG;
     const size_t off_p3 = align_up(N * 4);
@@ -1564,6 +1565,22 @@ void gemm_matquant_bp4_rows(const uint8_t *data, size_t R, size_t NG, size_t r0,
             }
         });
 #elif defined(KKC_USE_NEON_DOTPROD)
+    if (unpacked) {
+        // 2・3ビットは、4ビット値の下位ビットを落としたものと同じ
+        const uint8x16_t keep = vdupq_n_u8(ACTIVE_BITS == 2 ? 0x0C : (ACTIVE_BITS == 3 ? 0x0E : 0x0F));
+        gemm_q8_batched_impl(NG, r0, r1, sc.xq.data(), sc.xsc.data(), sc.xsum.data(), M, y, R,
+            [&](size_t r, size_t g, float &sc_w, float &eff_xm, int8x16_t &w0, int8x16_t &w1, int8x16_t &w2, int8x16_t &w3) {
+                const size_t idx = r * NG + g;
+                sc_w = fp16_to_fp32(meta[2 * idx]);
+                eff_xm = fp16_to_fp32(meta[2 * idx + 1]) + kMid * sc_w;
+                const uint8_t *u = unpacked + idx * 64;
+                w0 = vreinterpretq_s8_u8(vandq_u8(vld1q_u8(u), keep));
+                w1 = vreinterpretq_s8_u8(vandq_u8(vld1q_u8(u + 16), keep));
+                w2 = vreinterpretq_s8_u8(vandq_u8(vld1q_u8(u + 32), keep));
+                w3 = vreinterpretq_s8_u8(vandq_u8(vld1q_u8(u + 48), keep));
+            });
+        return;
+    }
     gemm_q8_batched_impl(NG, r0, r1, sc.xq.data(), sc.xsc.data(), sc.xsum.data(), M, y, R,
         [&](size_t r, size_t g, float &sc_w, float &eff_xm, int8x16_t &w0, int8x16_t &w1, int8x16_t &w2, int8x16_t &w3) {
             const size_t idx = r * NG + g;
@@ -1609,6 +1626,36 @@ void gemm_matquant_bp4_rows(const uint8_t *data, size_t R, size_t NG, size_t r0,
 
 }  // namespace
 
+bool matquant_prefers_unpacked() {
+#if defined(KKC_USE_NEON_DOTPROD)
+    return true;
+#else
+    return false;
+#endif
+}
+
+size_t matquant_unpacked_size(const TensorView &w) {
+    if (w.dtype != KKCL_DTYPE_MATQUANT_BP4 || w.ndim != 2 || (w.group_size != 0 && w.group_size != 64)) return 0;
+    const size_t N = w.rows() * ((w.cols() + 63) / 64);
+    if (w.data_bytes < align_up(N * 4) + 3 * align_up(N * 8) + N * 8) return 0;
+    return N * 64;
+}
+
+void unpack_matquant_bp4(const TensorView &w, uint8_t *out) {
+    const size_t N = matquant_unpacked_size(w) / 64;
+    const size_t off_p3 = align_up(N * 4);
+    const size_t p_stride = align_up(N * 8);
+    const uint64_t *planes[4];  // 値の 8, 4, 2, 1 の位
+    for (size_t k = 0; k < 4; ++k) planes[k] = reinterpret_cast<const uint64_t *>(w.data + off_p3 + k * p_stride);
+    for (size_t i = 0; i < N; ++i) {
+        const uint64_t p3 = planes[0][i], p2 = planes[1][i], p1 = planes[2][i], p0 = planes[3][i];
+        for (int j = 0; j < 64; ++j) {
+            out[i * 64 + static_cast<size_t>(j)] = static_cast<uint8_t>(
+                (((p3 >> j) & 1ull) << 3) | (((p2 >> j) & 1ull) << 2) | (((p1 >> j) & 1ull) << 1) | ((p0 >> j) & 1ull));
+        }
+    }
+}
+
 void linear_forward(ThreadPool &pool,
                     const TensorView &w,
                     const float *x,
@@ -1647,15 +1694,15 @@ void linear_forward(ThreadPool &pool,
             const int b = std::max(2, std::min(4, active_bits));
             if (b == 2) {
                 pool.parallel_for(R, kGrain, [&](int, size_t r0, size_t r1) {
-                    gemm_matquant_bp4_rows<2>(w.data, R, NG, r0, r1, sc, M, y);
+                    gemm_matquant_bp4_rows<2>(w.data, R, NG, r0, r1, sc, M, y, w.unpacked);
                 });
             } else if (b == 3) {
                 pool.parallel_for(R, kGrain, [&](int, size_t r0, size_t r1) {
-                    gemm_matquant_bp4_rows<3>(w.data, R, NG, r0, r1, sc, M, y);
+                    gemm_matquant_bp4_rows<3>(w.data, R, NG, r0, r1, sc, M, y, w.unpacked);
                 });
             } else {
                 pool.parallel_for(R, kGrain, [&](int, size_t r0, size_t r1) {
-                    gemm_matquant_bp4_rows<4>(w.data, R, NG, r0, r1, sc, M, y);
+                    gemm_matquant_bp4_rows<4>(w.data, R, NG, r0, r1, sc, M, y, w.unpacked);
                 });
             }
             return;

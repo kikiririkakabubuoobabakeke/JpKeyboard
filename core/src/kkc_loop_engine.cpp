@@ -398,6 +398,8 @@ struct kkc_loop_model {
     bool has_exact_ngram = false;
 
     std::unordered_map<std::string, kkcloop::TensorView> tensors;
+    // ループ層のビット面を読み込み時に展開したもの（TensorView::unpacked の実体）
+    std::vector<std::unique_ptr<uint8_t[]>> unpacked;
 
     // Fast bound pointers
     kkcloop::TensorView embed_w;
@@ -1702,6 +1704,18 @@ static kkc_loop_model *finish_model_init(std::unique_ptr<kkc_loop_model> m, int 
         tv.group_size = e.group_size;
         std::string name(e.name, strnlen(e.name, sizeof(e.name)));
         m->tensors.emplace(std::move(name), tv);
+    }
+
+    // ループ層は同じ重みを何度も使うので、ビット面の組み立てを読み込み時の1回で済ませる
+    if (kkcloop::matquant_prefers_unpacked()) {
+        for (auto &kv : m->tensors) {
+            const size_t n = kkcloop::matquant_unpacked_size(kv.second);
+            if (n == 0) continue;
+            std::unique_ptr<uint8_t[]> buf(new uint8_t[n]);
+            kkcloop::unpack_matquant_bp4(kv.second, buf.get());
+            kv.second.unpacked = buf.get();
+            m->unpacked.push_back(std::move(buf));
+        }
     }
 
     if (!kkcloop::bind_weights(m.get())) return nullptr;

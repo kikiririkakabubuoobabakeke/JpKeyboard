@@ -129,6 +129,21 @@ void test_quant_kernels() {
         }
     }
 
+    // 展開した重みでも、ビット面から読んだときと同じ結果になる
+    std::vector<uint8_t> flat(kkcloop::matquant_unpacked_size(tv));
+    EXPECT_TRUE(flat.size() == R * D);
+    kkcloop::unpack_matquant_bp4(tv, flat.data());
+    kkcloop::TensorView uv = tv;
+    uv.unpacked = flat.data();
+    for (int bits : {2, 3, 4}) {
+        for (int m_count : {1, 2, M}) {
+            std::vector<float> a(static_cast<size_t>(m_count) * R), b(static_cast<size_t>(m_count) * R);
+            kkcloop::linear_forward(pool1, tv, x.data(), m_count, a.data(), bits);
+            kkcloop::linear_forward(pool4, uv, x.data(), m_count, b.data(), bits);
+            for (size_t i = 0; i < a.size(); ++i) EXPECT_TRUE(a[i] == b[i]);
+        }
+    }
+
     // Verify QASYM_4, QASYM_5, QASYM_6 consistency with dequant_row
     for (auto dt : {kkcloop::KKCL_DTYPE_QASYM_4, kkcloop::KKCL_DTYPE_QASYM_5, kkcloop::KKCL_DTYPE_QASYM_6}) {
         size_t gbytes = (dt == kkcloop::KKCL_DTYPE_QASYM_4) ? 36 : (dt == kkcloop::KKCL_DTYPE_QASYM_5 ? 44 : 52);

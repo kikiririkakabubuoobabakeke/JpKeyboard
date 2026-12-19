@@ -20,6 +20,8 @@ struct TensorView {
     uint32_t ndim = 0;
     uint64_t shape[4] = {0, 0, 0, 0};
     uint32_t group_size = 0;
+    // MATQUANT_BP4 の4ビット値を1要素1バイトに展開したもの（[rows * groups * 64]）。なければビット面から読む
+    const uint8_t *unpacked = nullptr;
 
     bool valid() const { return data != nullptr; }
     size_t rows() const { return ndim >= 1 ? static_cast<size_t>(shape[0]) : 0; }
@@ -86,6 +88,13 @@ void axpy_f32_f16(float *dst_f32, const uint16_t *src_f16, float scale, int n);
 
 // Dequantize a single row [cols] of a 2D TensorView (F32, F16, QASYM_4/5/6/8, MATQUANT_BP4) into out[cols]
 void dequant_row(const TensorView &w, size_t row, float *out, int active_bits = 4);
+
+// ビット面を毎回組み立てるより、展開した値を読むほうが速い CPU か（ARM64）
+bool matquant_prefers_unpacked();
+// 展開後のバイト数。MATQUANT_BP4（G=64）でなければ 0
+size_t matquant_unpacked_size(const TensorView &w);
+// 4枚のビット面を1要素1バイト（0..15）に展開する。2・3ビットで使うときは下位ビットを落として読む
+void unpack_matquant_bp4(const TensorView &w, uint8_t *out);
 
 // Dense linear layer: Y[M, R] = X[M, D] @ W[R, D]^T
 // Supports F32, F16, QASYM_4/5/6/8, and MATQUANT_BP4 (with active_bits in {2, 3, 4}).
