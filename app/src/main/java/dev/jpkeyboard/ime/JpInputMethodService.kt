@@ -626,6 +626,7 @@ class JpInputMethodService : InputMethodService() {
     override fun onFinishInputView(finishingInput: Boolean) {
         // キーボードを閉じる（閉じられる）ときは、入力中の文字を見えているとおりに確定しておく
         keepComposing("hide")
+        latinRun.end()
         // 絵文字の検索欄に打っていたら、欄を一覧に戻す
         if (searchEditing) stopOwnEditing(reopen = false)
         cancelSymbolSearch()
@@ -672,6 +673,10 @@ class JpInputMethodService : InputMethodService() {
             if (!selecting && SystemClock.uptimeMillis() - alphaJustUpdatedAt < 120L) {
                 alphaJustUpdatedAt = 0L
                 return
+            }
+            // Shift からの直接半角入力中に別の位置をタップ・選択したらかな入力へ戻す
+            if (latinRun.active && SystemClock.uptimeMillis() >= ownSelectionUntil) {
+                latinRun.end()
             }
             updateAutoCaps()
             updateEnglishSuggestions()
@@ -991,6 +996,35 @@ class JpInputMethodService : InputMethodService() {
         updateComposingText()
     }
 
+    /**
+     * 全角（かな）入力中に Shift / CapsLock / Shift 始まりの英字続きで入力された文字を、
+     * 変換（[composer]）に入れず完全に半角として直接確定する。
+     * 未確定のかなが入力中なら先に確定してから半角文字を入れる。
+     */
+    private fun commitDirectHalfWidth(text: String, startLatinRun: Boolean = false, learnBoundary: Boolean = false) {
+        val wasLatinRun = latinRun.active
+        if (!composer.isEmpty) {
+            commitText(flushText())
+        }
+        if (learnBoundary) learnWordBeforeCursor()
+        if (wasLatinRun || startLatinRun) {
+            if (!latinRun.active) latinRun.beginDirect()
+            latinRun.onDirectTyped(text.length)
+        }
+        val ic = editTarget() ?: return
+        ownSelectionUntil = SystemClock.uptimeMillis() + OWN_SELECTION_MS
+        ic.commitText(text, 1)
+        trackCommit(text)
+        setExpanded(false)
+        updateEnglishSuggestions()
+        alphaJustUpdatedAt = SystemClock.uptimeMillis()
+        refreshAgentTarget()
+    }
+
+    /** 現在、英字モードまたは全角入力中の Shift 半角状態か */
+    private fun isHalfWidthTyping(kb: KeyboardView?): Boolean =
+        kb != null && (kb.mode == KeyboardView.Mode.ALPHA || kb.shifted || kb.capsLock || latinRun.active)
+
     private fun handleKey(action: KeyAction) {
         val kb = keyboard ?: return
         deleted = false
@@ -1042,25 +1076,35 @@ class JpInputMethodService : InputMethodService() {
                     // 入力をやり直すことがあり、知らせが来ないまま予測が出ないことがあった
                     updateEnglishSuggestions()
                     alphaJustUpdatedAt = SystemClock.uptimeMillis()
+                } else if (kb.shifted || kb.capsLock || latinRun.active) {
+                    // 全角入力中に Shift / CapsLock が有効、または Shift で始めた英字の続きは、
+                    // 変換に入れず完全に半角として直接確定する（数字・記号・ハイフンも半角のまま）
+                    val startRun = kb.shifted && !kb.capsLock && c in 'A'..'Z'
+                    commitDirectHalfWidth(
+                        text = c.toString(),
+                        startLatinRun = startRun,
+                        learnBoundary = !c.isLetter() && c != '\'',
+                    )
                 } else if (c.isDigit()) {
                     prepareTyping(armed)
-                    composer.typeLiteral(if (prefs.fullWidthDigits && !latinRun.active) CharForms.toFullWidthDigits(c.toString()) else c.toString())
+                    composer.typeLiteral(if (prefs.fullWidthDigits) CharForms.toFullWidthDigits(c.toString()) else c.toString())
                     refreshComposing()
                 } else {
                     // 続きを打ったら、範囲は解いて末尾に足す（空白キーで範囲を動かした直後なら、その位置に入れる）。
                     // 消したあとで止めていたライブ変換の表示にも戻す
                     prepareTyping(armed)
-                    if (c in 'A'..'Z') latinRun.begin(composer.insertPoint)
                     // 隣のキーの候補も覚えておき、打ち間違いの補正に使う
-                    if (latinRun.active) composer.typeLiteral(c.toString()) else composer.type(c, kb.lastTapAlternatives)
+                    composer.type(c, kb.lastTapAlternatives)
                     refreshComposing()
                 }
                 if (kb.shifted && !kb.capsLock) kb.shifted = false
                 updateAutoCaps()
             }
             is KeyAction.Symbol -> {
-                // 入力中なら入力中の文字に足して一緒に変換する。入力中でなければそのまま入れる
-                if (kb.mode == KeyboardView.Mode.KANA && !composer.isEmpty) {
+                // 全角入力でも Shift / CapsLock / Shift 英字続き中は変換に入れず半角記号として直接確定する
+                if (kb.mode == KeyboardView.Mode.KANA && (kb.shifted || kb.capsLock || latinRun.active)) {
+                    commitDirectHalfWidth(action.text, startLatinRun = false, learnBoundary = true)
+                } else if (kb.mode == KeyboardView.Mode.KANA && !composer.isEmpty) {
                     prepareTyping(armed)
                     composer.typeLiteral(action.text)
                     refreshComposing()
@@ -1103,8 +1147,13 @@ class JpInputMethodService : InputMethodService() {
                     liveSuspended = !composer.isEmpty
                     refreshComposing()
                 } else {
+                    ownSelectionUntil = SystemClock.uptimeMillis() + OWN_SELECTION_MS
                     sendEditKey(KeyEvent.KEYCODE_DEL)
                     trackDelete(1)
+                    if (latinRun.active) {
+                        latinRun.onDirectDeleted(1)
+                        if (!latinRun.active) updateEnglishSuggestions()
+                    }
                     updateAutoCaps()
                 }
             }
@@ -1113,7 +1162,7 @@ class JpInputMethodService : InputMethodService() {
                 val now = SystemClock.uptimeMillis()
                 kb.autoShifted = false
                 when {
-                    kb.capsLock -> { kb.capsLock = false; kb.shifted = false }
+                    kb.capsLock -> { kb.capsLock = false; kb.shifted = false; updateEnglishSuggestions() }
                     kb.shifted && now - lastShiftAt < DOUBLE_TAP_MS -> kb.capsLock = true
                     else -> kb.shifted = !kb.shifted
                 }
@@ -1123,10 +1172,10 @@ class JpInputMethodService : InputMethodService() {
                 // ライブ変換中はスペースで候補選択に入る。初回は1位を選び、2回目以降は次へ送る。
                 // 確定は Enter（選択中の文節だけ確定する）。
                 when {
-                    // Shift で英字を打っている間は、空白も英字の続きとして入れる（確定は Enter）
-                    !composer.isEmpty && latinRun.active -> {
-                        composer.typeLiteral(" ")
-                        refreshComposing()
+                    // 全角入力でも Shift / CapsLock / Shift 英字続き中は半角スペースを直接入れる
+                    kb.mode == KeyboardView.Mode.KANA && (kb.shifted || kb.capsLock || latinRun.active) -> {
+                        commitDirectHalfWidth(" ", startLatinRun = false, learnBoundary = true)
+                        if (kb.shifted && !kb.capsLock) kb.shifted = false
                     }
                     // 文字を消したあと（かなのまま止めている）の空白は、まずライブ変換の表示に戻すだけ。
                     // もう一度押すと、いつもどおり最初の文節から候補を選び始める
@@ -1153,6 +1202,7 @@ class JpInputMethodService : InputMethodService() {
                     moveRange(action.delta, action.first)
                     insertArmed = activeRange() != null
                 } else {
+                    latinRun.end()
                     val code = if (action.delta > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
                     repeat(kotlin.math.abs(action.delta)) { sendEditKey(code) }
                 }
@@ -1173,6 +1223,7 @@ class JpInputMethodService : InputMethodService() {
                     return
                 }
                 if (!composer.isEmpty) commitText(flushText())
+                latinRun.end()
                 sendEditKey(
                     when (action.dir) {
                         FlickDirection.LEFT -> KeyEvent.KEYCODE_DPAD_LEFT
@@ -1185,8 +1236,15 @@ class JpInputMethodService : InputMethodService() {
             KeyAction.Enter -> {
                 val form = formText()
                 if (composer.isEmpty) {
-                    learnWordBeforeCursor()
-                    performEnter()
+                    if (latinRun.active) {
+                        // 全角入力中に Shift で始めた半角英字の続きを終えてかな入力へ戻す（改行は入れない）
+                        learnWordBeforeCursor()
+                        latinRun.end()
+                        updateEnglishSuggestions()
+                    } else {
+                        learnWordBeforeCursor()
+                        performEnter()
+                    }
                 } else if (latinRun.active && !latinOnly() && form == null) {
                     // 日本語のあとに Shift で打った英字の途中の Enter は、英字の部分だけを決めて、かな入力に戻す
                     // （全体は入力中のまま。もう一度 Enter で全体を確定する）。英字だけなら、いつもどおり確定する
@@ -1243,6 +1301,7 @@ class JpInputMethodService : InputMethodService() {
             }
             KeyAction.ToggleMode -> {
                 if (!composer.isEmpty) commitText(flushText())
+                latinRun.end()
                 kb.mode = if (kb.mode == KeyboardView.Mode.KANA) KeyboardView.Mode.ALPHA else KeyboardView.Mode.KANA
                 kb.capsLock = false
                 kb.shifted = false
@@ -1886,9 +1945,7 @@ class JpInputMethodService : InputMethodService() {
         // シークレットモードやパスワードの欄でも出す（打った語は覚えない）。メールや名前の欄がパスワードの欄として
         // 渡されることがあり、止めると打てなくなるため
         latinPinned = emptyList()
-        if (ic == null || f == null ||
-            keyboard?.mode != KeyboardView.Mode.ALPHA || !composer.isEmpty
-        ) {
+        if (ic == null || f == null || !isHalfWidthTyping(keyboard) || !composer.isEmpty) {
             bar.setSuggestions(emptyList())
             return
         }
@@ -1922,7 +1979,7 @@ class JpInputMethodService : InputMethodService() {
      * 候補の長押し：覚えた英単語なら忘れて、予測を出し直す。それ以外（辞書の語・変換の候補）は何もしない
      */
     private fun forgetEnglishCandidate(word: String): Boolean {
-        val english = keyboard?.mode == KeyboardView.Mode.ALPHA || word in latinCandidates
+        val english = isHalfWidthTyping(keyboard) || word in latinCandidates
         if (!english || prefs.englishLearned.keys.none { it.equals(word, ignoreCase = true) }) return false
         return showKeyboardConfirm("「$word」を消しますか？") {
             if (!prefs.forgetEnglish(word)) return@showKeyboardConfirm
@@ -2016,7 +2073,7 @@ class JpInputMethodService : InputMethodService() {
 
     /** 英字入力で語の区切り（空白・記号・改行）を打つ直前に呼ぶ。カーソルの前の打ち終えた語を覚える */
     private fun learnWordBeforeCursor() {
-        if (keyboard?.mode != KeyboardView.Mode.ALPHA || !composer.isEmpty) return
+        if (!isHalfWidthTyping(keyboard) || !composer.isEmpty) return
         val ic = editTarget() ?: return
         val word = EnglishWords.currentWord(ic.getTextBeforeCursor(MAX_ENGLISH_WORD, 0) ?: "")
         if (word.isNotEmpty() && !EnglishWords.continuesWord(ic.getTextAfterCursor(1, 0) ?: "")) learnEnglishWord(word)
@@ -2068,15 +2125,18 @@ class JpInputMethodService : InputMethodService() {
      */
     private fun commitSuggestion(word: String) {
         val ic = editTarget() ?: return
+        val wasKanaLatin = keyboard?.mode == KeyboardView.Mode.KANA && latinRun.active
         val before = ic.getTextBeforeCursor(MAX_ENGLISH_WORD, 0)?.toString() ?: ""
         val pinned = word in latinPinned
         // 登録した語は、読みとして打った文字のかたまり（「s2k」）ごと置き換える
         val typed = if (pinned) before.takeLastWhile { !it.isWhitespace() } else EnglishWords.currentWord(before)
         val kind = field?.kind
         val atEnd = ic.getTextAfterCursor(1, 0).isNullOrEmpty()
+        // かな入力中の Shift 英字では、選んだあとにすぐ日本語を続けられるよう後ろに空白を足さない。
         // 登録した語が英字だけでなければ（日本語の語など）、後ろに空白は入れない
-        val noSpace = !atEnd || kind == FieldKind.EMAIL || kind == FieldKind.URL || (pinned && word.any { it.code > 0x7F })
+        val noSpace = !atEnd || wasKanaLatin || kind == FieldKind.EMAIL || kind == FieldKind.URL || (pinned && word.any { it.code > 0x7F })
         val text = if (noSpace) word else "$word "
+        ownSelectionUntil = SystemClock.uptimeMillis() + OWN_SELECTION_MS
         ic.beginBatchEdit()
         if (typed.isNotEmpty()) ic.deleteSurroundingText(typed.length, 0)
         ic.commitText(text, 1)
@@ -2084,6 +2144,10 @@ class JpInputMethodService : InputMethodService() {
         if (typed.isNotEmpty()) trackDelete(typed.length)
         trackCommit(text)
         if (!pinned) learnEnglishWord(word)
+        if (wasKanaLatin) {
+            latinRun.end()
+            updateEnglishSuggestions()
+        }
     }
 
     /** Shift で打ち始めた英字の途中に出している英単語の予測（先頭は打ったままの語） */
