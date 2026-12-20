@@ -1,7 +1,7 @@
 <resources>
     <!-- engine/EngineConfig.kt の Preset と同じ並び -->
     <string-array name="engine_config_labels">
-        <item>Looped v3 (MatQuant)</item>
+        <item>Looped v3.1 (MatQuant)</item>
         <item>精度重視 (zenz)</item>
         <item>速さ重視 (zenz)</item>
         <item>メモリ節約 (zenz)</item>
