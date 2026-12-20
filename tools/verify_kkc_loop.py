@@ -154,7 +154,7 @@ def verify_model(
                 torch.from_numpy(sg0[None]).long(),
                 cache,
             )
-            lg0 = model.logits(h[0, -1:]).squeeze(0).float().numpy()  # [V]
+            lg0 = model.logits(h[0, -1:]).squeeze(0).float().numpy()[:len(tok.tokens)]  # [V]
 
             steps_for_cpp = [(ai0, aw0, sg0, 0)]
             pt_logits_list = [lg0]
@@ -174,7 +174,7 @@ def verify_model(
                     torch.from_numpy(sg_s[None]).long(),
                     cache,
                 )
-                cur_lg = model.logits(h[0, -1:]).squeeze(0).float().numpy()
+                cur_lg = model.logits(h[0, -1:]).squeeze(0).float().numpy()[:len(tok.tokens)]
                 steps_for_cpp.append((ai_s, aw_s, sg_s, 0))
                 pt_logits_list.append(cur_lg)
 

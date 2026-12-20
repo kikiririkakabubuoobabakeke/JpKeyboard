@@ -420,11 +420,14 @@ void test_model_integration(const char *model_path) {
             }
             EXPECT_TRUE(saw_haikei1 && saw_haikei2);
             const std::string v3_top1(v3_ptrs[0]);
-            // Scores from refine must match kkc_loop_score with same <hyp> prompt!
+            // Scores from refine must match kkc_loop_score (both batched AND 1-by-1 single-candidate)!
             std::vector<float> v3_ref(static_cast<size_t>(npr));
             EXPECT_TRUE(kkc_loop_score(sg, &preq, v3_ptrs.data(), npr, v3_ref.data()) == KKC_LOOP_OK);
             for (int i = 0; i < npr; ++i) {
                 EXPECT_NEAR(psc2[i], v3_ref[static_cast<size_t>(i)], 1e-3f);
+                float single_sc = 0.0f;
+                EXPECT_TRUE(kkc_loop_score(sg, &preq, &v3_ptrs[static_cast<size_t>(i)], 1, &single_sc) == KKC_LOOP_OK);
+                EXPECT_NEAR(v3_ref[static_cast<size_t>(i)], single_sc, 1e-3f);
             }
 
             // 5b. Punctuation explicitly present in reading IS allowed!

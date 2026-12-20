@@ -80,4 +80,85 @@ class LoopV3CoordinationTest {
         assertTrue("更生" in drafts)
         assertTrue("公正" in drafts)
     }
+
+    @Test
+    fun faithfulnessGuardrailPreventsOverCorrectionButKeepsNeuralAsSecondChoice() {
+        // Clean input "それは": neural hallucinated "彼は" by +0.6 (< 2.5 margin)
+        val reranked = ConversionEngine.applyLoopFaithfulnessGuardrail(
+            candidates = listOf("彼は", "それは", "其れは"),
+            scores = listOf(-1.2f, -1.8f, -4.5f),
+            reading = "それは",
+            dictCandidates = listOf("それは", "其れは"),
+            dictScores = floatArrayOf(-10.0f, -13.5f),
+            hasActiveUserEntry = false,
+            softUncertainty = 0f,
+        )
+        assertEquals(listOf("それは", "彼は", "其れは"), reranked)
+    }
+
+    @Test
+    fun faithfulnessGuardrailAllowsHighConfidenceGenuineTypoRepair() {
+        // Genuine typo "ゆいつのほうほう": neural "唯一の方法" beats broken dict "結角方法" by +9.42 (>= 2.5)
+        val reranked = ConversionEngine.applyLoopFaithfulnessGuardrail(
+            candidates = listOf("唯一の方法", "唯角方法", "ゆいつの方法", "結角方法"),
+            scores = listOf(-0.06f, -6.66f, -6.75f, -9.48f),
+            reading = "ゆいつのほうほう",
+            dictCandidates = listOf("結角方法"),
+            dictScores = floatArrayOf(-28.0f),
+            hasActiveUserEntry = false,
+            softUncertainty = 0f,
+        )
+        assertEquals("唯一の方法", reranked[0])
+    }
+
+    @Test
+    fun faithfulnessGuardrailScalesDownWithSoftUncertaintyUserEntryAndGibberishDictCost() {
+        // 1. Active user entry disables guardrail
+        val withEnt = ConversionEngine.applyLoopFaithfulnessGuardrail(
+            candidates = listOf("Antigravityを使う", "アンティグラビティを使う"),
+            scores = listOf(-0.5f, -1.2f),
+            reading = "あんてぃぐらびてぃをつかう",
+            dictCandidates = listOf("アンティグラビティを使う"),
+            dictScores = floatArrayOf(-30.0f),
+            hasActiveUserEntry = true,
+            softUncertainty = 0f,
+        )
+        assertEquals("Antigravityを使う", withEnt[0])
+
+        // 2. Soft keystroke uncertainty (1.0f) scales margin to 0.0f
+        val withSoft = ConversionEngine.applyLoopFaithfulnessGuardrail(
+            candidates = listOf("彼は", "それは"),
+            scores = listOf(-1.2f, -1.8f),
+            reading = "それは",
+            dictCandidates = listOf("それは"),
+            dictScores = floatArrayOf(-10.0f),
+            hasActiveUserEntry = false,
+            softUncertainty = 1.0f,
+        )
+        assertEquals("彼は", withSoft[0])
+
+        // 3. Gibberish dict Viterbi cost disables guardrail
+        val withBadDict = ConversionEngine.applyLoopFaithfulnessGuardrail(
+            candidates = listOf("いい天気", "意位天鬼"),
+            scores = listOf(-1.2f, -1.8f),
+            reading = "いいてんき",
+            dictCandidates = listOf("意位天鬼"),
+            dictScores = floatArrayOf(-80.0f),
+            hasActiveUserEntry = false,
+            softUncertainty = 0f,
+        )
+        assertEquals("いい天気", withBadDict[0])
+
+        // 4. Pure hiragana/katakana of input is never penalized as unfaithful
+        val kanaFaithful = ConversionEngine.applyLoopFaithfulnessGuardrail(
+            candidates = listOf("パイトーチ", "PyTorch"),
+            scores = listOf(-0.5f, -1.1f),
+            reading = "ぱいとーち",
+            dictCandidates = listOf("PyTorch"),
+            dictScores = floatArrayOf(-12.0f),
+            hasActiveUserEntry = false,
+            softUncertainty = 0f,
+        )
+        assertEquals("パイトーチ", kanaFaithful[0])
+    }
 }

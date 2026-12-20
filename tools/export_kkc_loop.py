@@ -239,9 +239,16 @@ def export_model(
     if isinstance(sd, dict) and "model" in sd:
         sd = sd["model"]
 
-    # Normalize derived config fields so C++ never has to guess
+    # Slice TPU/MXU-padded vocab rows (e.g. 5632 -> 5519) so mobile .kkcl has zero bloat
+    tok_vocab = len(tok["tokens"])
     if "embed.weight" in sd:
+        emb_rows = int(sd["embed.weight"].shape[0])
+        if emb_rows > tok_vocab:
+            sd["embed.weight"] = sd["embed.weight"][:tok_vocab].contiguous()
+            print(f"Sliced padded embed.weight: {emb_rows} -> {tok_vocab} rows")
         cfg["vocab_size"] = int(sd["embed.weight"].shape[0])
+    if "lm_head.weight" in sd and int(sd["lm_head.weight"].shape[0]) > tok_vocab:
+        sd["lm_head.weight"] = sd["lm_head.weight"][:tok_vocab].contiguous()
     d_model = int(cfg["d_model"])
     ffn_hidden = int(cfg.get("ffn_hidden", 0))
     if ffn_hidden == 0:

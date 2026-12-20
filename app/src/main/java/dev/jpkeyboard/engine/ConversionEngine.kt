@@ -803,7 +803,19 @@ class ConversionEngine(private val context: Context) {
             ) ?: return@schedule
             if (latest.get() != id) return@schedule
             val best = if (raw.isEmpty()) 0f else finalScores.take(raw.size).max()
-            val kept = raw.filterIndexed { i, _ -> finalScores[i] >= best - DROP_MARGIN }
+            val keptPairs = raw.indices
+                .filter { finalScores[it] >= best - DROP_MARGIN }
+                .map { raw[it] to finalScores[it] }
+            val softUncertainty = if (softPositions != null && softPositions.isNotEmpty()) 1f else 0f
+            val kept = applyLoopFaithfulnessGuardrail(
+                candidates = keptPairs.map { it.first },
+                scores = keptPairs.map { it.second },
+                reading = reading,
+                dictCandidates = if (systemDict) allFromDict else emptyList(),
+                dictScores = if (systemDict) dictScores else FloatArray(0),
+                hasActiveUserEntry = finalEntries.isNotEmpty(),
+                softUncertainty = softUncertainty,
+            )
             if (kept.isNotEmpty()) {
                 lastLoopLeft = leftContext
                 lastLoopReading = reading
@@ -1170,8 +1182,18 @@ class ConversionEngine(private val context: Context) {
         private val LOOP_FINAL_BITS = intArrayOf(4, 4, 4)
         /** Looped v3 の <ent> スロット上限（読み一致のみ注入するため通常 0〜3 件） */
         internal const val LOOP_MAX_ENTRIES = 8
-        /** Looped v3 の共有 KV 一括再ランクへ渡す候補上限（辞書 N-best＋フォールバック） */
-        internal const val LOOP_DICT_RERANK_CANDS = 6
+        /** Looped v3 の共有 KV 一括再ランクへ渡す候補上限（上位の多様な辞書 N-best 3〜4 件をバッチ採点） */
+        internal const val LOOP_DICT_RERANK_CANDS = 4
+        /**
+         * 読み忠実性ガードレール（v3.1）：
+         * 明確な入力（soft keystroke 不確実性なし・登録語なし・辞書コスト正常）で、
+         * 辞書候補にもひらがな／カタカナにも含まれない別読み候補がわずかな対数確率差で 1 位を奪う
+         * 過剰訂正を防ぐための必要マージン。本物の誤打訂正（+5〜+10）は余裕で通過する。
+         */
+        internal const val LOOP_FAITHFULNESS_MARGIN = 2.5f
+        /** 辞書 1 位の Viterbi 点数がこれ未満なら「崩れた／未知語まみれ」とみなしガードレールを外す */
+        private const val LOOP_DICT_NORMAL_COST_PER_CHAR = -8.5f
+        private const val LOOP_DICT_NORMAL_COST_BASE = -10.0f
 
         internal fun normalizeKanaToHiragana(s: String): String {
             val sb = StringBuilder(s.length)
@@ -1244,18 +1266,76 @@ class ConversionEngine(private val context: Context) {
                 if (!s.isNullOrEmpty() && out.size < maxDrafts) out.add(s)
             }
             tryAdd(stage1Top)
-            // 辞書 N-best 上位（多様な同音異義語・複合語を確実に共有 KV 採点へ載せる）
-            val dictCap = minOf(dictCandidates.size, maxOf(4, maxDrafts - 1))
+            // 辞書 N-best 上位（多様な同音異義語・複合語を確実に共有 KV バッチ採点へ載せる）
+            val dictCap = minOf(dictCandidates.size, maxOf(3, maxDrafts - 1))
             for (i in 0 until dictCap) {
                 tryAdd(dictCandidates[i])
             }
             tryAdd(prevDraft)
-            if (reading.isNotEmpty()) {
+            if (reading.isNotEmpty() && out.size < maxDrafts) {
                 tryAdd(reading)
-                val kata = hiraganaToKatakana(reading)
-                if (kata != reading) tryAdd(kata)
+                if (reading.length <= 6 && out.size < maxDrafts) {
+                    val kata = hiraganaToKatakana(reading)
+                    if (kata != reading) tryAdd(kata)
+                }
             }
             return out.toList()
+        }
+
+        /**
+         * v3.1 読み忠実性ガードレール。
+         * - 登録語（`<ent>`）が有効なとき、辞書候補が空／異常コストのとき、または soft keystroke の不確実性があるときは
+         *   マージンを自動的に下げる（`softUncertainty >= 1f` で `0f`）。
+         * - それ以外の通常入力では、読み忠実な候補（正常な辞書候補、純ひらがな／カタカナ）に含まれないニューラル候補へ
+         *   `-effectiveMargin` を課して再順位付けする（候補自体は削除せず 2 位等に残す）。
+         */
+        internal fun applyLoopFaithfulnessGuardrail(
+            candidates: List<String>,
+            scores: List<Float>,
+            reading: String,
+            dictCandidates: List<String>,
+            dictScores: FloatArray,
+            hasActiveUserEntry: Boolean,
+            softUncertainty: Float = 0f,
+            margin: Float = LOOP_FAITHFULNESS_MARGIN,
+        ): List<String> {
+            if (candidates.size <= 1 || scores.size < candidates.size) return candidates
+            if (hasActiveUserEntry || reading.isEmpty() || dictCandidates.isEmpty() || margin <= 0f) return candidates
+
+            val effectiveMargin = margin * (1f - softUncertainty.coerceIn(0f, 1f))
+            if (effectiveMargin <= 1e-4f) return candidates
+
+            // 辞書の 1 位コストが未知語ペナルティ等で異常に低い場合は誤打入力とみなしガードレールを外す
+            if (dictScores.isNotEmpty()) {
+                val minNormalCost = LOOP_DICT_NORMAL_COST_PER_CHAR * reading.length + LOOP_DICT_NORMAL_COST_BASE
+                if (dictScores[0] < minNormalCost) return candidates
+            }
+
+            // 読みに忠実な候補集合（辞書上位＋純ひらがな／カタカナ）
+            val faithful = HashSet<String>(dictCandidates.size + 4)
+            if (dictScores.size >= dictCandidates.size && dictScores.isNotEmpty()) {
+                val topDictScore = dictScores[0]
+                for (i in dictCandidates.indices) {
+                    if (dictScores[i] >= topDictScore - DICTIONARY_LISTED_MARGIN) {
+                        faithful.add(dictCandidates[i])
+                    }
+                }
+            } else {
+                faithful.addAll(dictCandidates)
+            }
+            faithful.add(reading)
+            faithful.add(normalizeKanaToHiragana(reading))
+            faithful.add(hiraganaToKatakana(reading))
+
+            // 読み忠実な候補が 1 件もニューラル候補に無い場合は並べ替えても変わらない
+            if (candidates.none { it in faithful }) return candidates
+
+            return candidates.indices
+                .sortedByDescending { idx ->
+                    val c = candidates[idx]
+                    if (c in faithful) scores[idx] else scores[idx] - effectiveMargin
+                }
+                .map { candidates[it] }
         }
     }
 }
