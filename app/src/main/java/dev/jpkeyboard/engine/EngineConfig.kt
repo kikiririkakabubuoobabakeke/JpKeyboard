@@ -26,7 +26,7 @@ data class EngineConfig(
     val drafter: Drafter,
     val verifier: ZenzModel?,
     val rewriter: ZenzModel,
-    /** true のときは zenz GGUF の代わりに同梱の Looped Transformer v3.1 MatQuant (.kkcl) を使う */
+    /** true のときは zenz GGUF の代わりに同梱の Looped Transformer 76M v3.1 MatQuant (.kkcl) を使う */
     val useLoopModel: Boolean = false,
 ) {
 
@@ -36,7 +36,7 @@ data class EngineConfig(
 
     /** 設定画面の「変換の構成」で選べる組み合わせ。値は preferences.xml の engine_config と同じ */
     enum class Preset(val config: EngineConfig?) {
-        /** Looped Transformer 25M v3.1 MatQuant（辞書協調 <hyp> + 読み忠実性ガードレール + 単一 29.7MB モデルで [2,2,2] → [4,4,4] 動的切替） */
+        /** Looped Transformer 76M v3.1 MatQuant（辞書協調 <hyp> + 読み忠実性ガードレール + 単一 93.3MiB モデルで [2,2,2] → [4,4,4] 動的切替） */
         LOOP_MATQUANT(LOOP_DEFAULT),
         /** xsmall が下書きを書き、small が確かめ直す。最初に出る候補の質が高い */
         XSMALL_SMALL(ZENZ_DEFAULT),
