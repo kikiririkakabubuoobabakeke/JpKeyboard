@@ -36,10 +36,12 @@ internal object Benchmark {
             Log.i(TAG, "env=${env.orEmpty()}")
             // GPU は Vulkan を組み込んだビルドで、--ez bench_gpu_only true を付けたときだけ測る
             for (n in threads) {
-                try {
-                    measureLoop(context, n)
-                } catch (e: Throwable) {
-                    Log.e(TAG, "loop threads=$n failed", e)
+                for (loopModel in LoopModel.entries) {
+                    try {
+                        measureLoop(context, loopModel, n)
+                    } catch (e: Throwable) {
+                        Log.e(TAG, "loop ${loopModel.name} threads=$n failed", e)
+                    }
                 }
                 try {
                     measure(context, gpuOnly, n)
@@ -51,12 +53,12 @@ internal object Benchmark {
         }
     }
 
-    private fun measureLoop(context: Context, threads: Int) {
+    private fun measureLoop(context: Context, model: LoopModel, threads: Int) {
         val t0 = SystemClock.elapsedRealtime()
-        val loop = ModelFiles.withAsset(context, ModelFiles.LOOP_MODEL_ASSET) { fd, offset, length ->
+        val loop = ModelFiles.withAsset(context, model.assetName) { fd, offset, length ->
             NativeLoopConverter.loadFd(fd, offset, length, threads, ConversionEngine.N_CTX, true, intArrayOf(2, 2, 2), intArrayOf(4, 4, 4))
-        } ?: NativeLoopConverter.load(ModelFiles.ensureLoopModel(context).absolutePath, threads, ConversionEngine.N_CTX, true, intArrayOf(2, 2, 2), intArrayOf(4, 4, 4))
-        Log.i(TAG, "loop threads=$threads load ${SystemClock.elapsedRealtime() - t0}ms ok=${loop != 0L}")
+        } ?: NativeLoopConverter.load(ModelFiles.ensureLoopModel(context, model).absolutePath, threads, ConversionEngine.N_CTX, true, intArrayOf(2, 2, 2), intArrayOf(4, 4, 4))
+        Log.i(TAG, "loop ${model.name} threads=$threads load ${SystemClock.elapsedRealtime() - t0}ms ok=${loop != 0L}")
         if (loop == 0L) return
         val dictFile = ModelFiles.ensureDictionary(context)
         val dict = if (dictFile != null) NativeConverter.dictLoad(dictFile.absolutePath) else 0L
@@ -87,7 +89,7 @@ internal object Benchmark {
             }
             for (v in variants) {
                 val arr = totals.getValue(v).sorted()
-                Log.i(TAG, "loop threads=$threads $v median ${arr[arr.size / 2]}ms max ${arr.last()}ms")
+                Log.i(TAG, "loop ${model.name} threads=$threads $v median ${arr[arr.size / 2]}ms max ${arr.last()}ms")
             }
         } finally {
             NativeLoopConverter.free(loop)

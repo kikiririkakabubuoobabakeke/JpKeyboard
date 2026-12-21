@@ -208,6 +208,7 @@ class ConversionEngine(private val context: Context) {
     @Volatile private var dictionary: Long = 0
     private var dictionaryTried = false
     private var loadedWithGpu = false
+    private var loadedLoopModel: LoopModel? = null
     private var hasSystemDictionary = false
 
     /** 構成を切り替え、必要なモデルを読み込む。初回はモデルの書き出しがあるので時間がかかる。 */
@@ -215,7 +216,7 @@ class ConversionEngine(private val context: Context) {
         worker.execute {
             val needed = newConfig.models
             val gpu = useGpu
-            val loopAlreadyReady = newConfig.useLoopModel && loopHandle != 0L && handles.isEmpty()
+            val loopAlreadyReady = newConfig.useLoopModel && loopHandle != 0L && loadedLoopModel == newConfig.loopModel && handles.isEmpty()
             val zenzAlreadyReady = !newConfig.useLoopModel && loopHandle == 0L && needed == handles.keys && gpu == loadedWithGpu
             if ((loopAlreadyReady || zenzAlreadyReady) && newConfig == config && isReady) return@execute
             isReady = false
@@ -224,9 +225,10 @@ class ConversionEngine(private val context: Context) {
             synchronized(handleLock) {
                 toFree.addAll(chunkHandles.values)
                 chunkHandles.clear()
-                if (!newConfig.useLoopModel && loopHandle != 0L) {
+                if (loopHandle != 0L && (!newConfig.useLoopModel || loadedLoopModel != newConfig.loopModel)) {
                     loopToFree = loopHandle
                     loopHandle = 0L
+                    loadedLoopModel = null
                 }
                 val it = handles.entries.iterator()
                 while (it.hasNext()) {
@@ -245,8 +247,10 @@ class ConversionEngine(private val context: Context) {
             try {
                 if (newConfig.useLoopModel) {
                     if (loopHandle == 0L) {
+                        val loopModel = newConfig.loopModel
+                        val assetName = loopModel.assetName
                         val t0 = SystemClock.elapsedRealtime()
-                        val direct = ModelFiles.withAsset(context, ModelFiles.LOOP_MODEL_ASSET) { fd, offset, length ->
+                        val direct = ModelFiles.withAsset(context, assetName) { fd, offset, length ->
                             NativeLoopConverter.loadFd(
                                 fd, offset, length, threads, N_CTX,
                                 fp16Kv = true, prefixBits = LOOP_PREFIX_BITS, finalBits = LOOP_FINAL_BITS,
@@ -257,14 +261,20 @@ class ConversionEngine(private val context: Context) {
                             direct
                         } else {
                             NativeLoopConverter.load(
-                                ModelFiles.ensureLoopModel(context).absolutePath,
+                                ModelFiles.ensureLoopModel(context, loopModel).absolutePath,
                                 threads, N_CTX,
                                 fp16Kv = true, prefixBits = LOOP_PREFIX_BITS, finalBits = LOOP_FINAL_BITS,
                             )
                         }
-                        check(h != 0L) { "failed to load ${ModelFiles.LOOP_MODEL_ASSET}" }
-                        synchronized(handleLock) { loopHandle = h }
-                        Log.i(TAG, "loaded LOOP_MATQUANT (${ModelFiles.LOOP_MODEL_ASSET}) in ${SystemClock.elapsedRealtime() - t0}ms direct=${direct != 0L} threads=$threads")
+                        check(h != 0L) { "failed to load $assetName" }
+                        synchronized(handleLock) {
+                            loopHandle = h
+                            loadedLoopModel = loopModel
+                        }
+                        lastLoopLeft = ""
+                        lastLoopReading = ""
+                        lastLoopTop = ""
+                        Log.i(TAG, "loaded LOOP_MATQUANT ($assetName) in ${SystemClock.elapsedRealtime() - t0}ms direct=${direct != 0L} threads=$threads")
                     }
                 } else {
                     for (model in needed) {
@@ -639,6 +649,7 @@ class ConversionEngine(private val context: Context) {
                 handles.clear()
                 loopToFree = loopHandle
                 loopHandle = 0L
+                loadedLoopModel = null
             }
             for (h in toFree) NativeConverter.free(h)
             if (loopToFree != 0L) NativeLoopConverter.free(loopToFree)
