@@ -77,12 +77,15 @@ class InputContextTracker(
          * @param fallback このキーボードがいまの入力欄で打った文字（[context]）。入力欄から読めないとき
          *   （対応していないアプリ）と、カーソルの前に何もないとき（送信して空になった直後の LINE など。
          *   同じトークの中では前の発言を文脈として続ける）に使う
+         * @param after 入力欄から読んだカーソルの後ろの文字（入力中の文字は除く）。前に何もなくても後ろに文字があれば、
+         *   文頭に書き足しているので fallback は使わない（打った文字はカーソルの後ろにあり、前の文ではない）
          */
         fun leftFromField(
             before: CharSequence?,
             composing: String,
             typed: String,
             fallback: String,
+            after: String = "",
             maxChars: Int = DEFAULT_MAX_CHARS,
         ): String {
             if (before == null) return fallback
@@ -93,7 +96,11 @@ class InputContextTracker(
                 // 入力中の文字がまだ入力欄に入っていない
                 else -> text
             }
-            return if (left.isEmpty()) fallback else left.takeLast(maxChars)
+            return when {
+                left.isNotEmpty() -> left.takeLast(maxChars)
+                after.isNotEmpty() -> ""
+                else -> fallback
+            }
         }
 
         internal fun shouldReset(prev: FieldInfo?, next: FieldInfo, restarting: Boolean): Boolean {

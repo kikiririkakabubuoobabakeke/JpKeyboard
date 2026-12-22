@@ -2879,7 +2879,7 @@ class JpInputMethodService : InputMethodService() {
 
     /**
      * 変換に渡す左右の文脈。カーソルの前後の文字を入力欄から読んで使う（仕様「文脈の使い方」）。
-     * 入力欄から読めないとき・カーソルの前に何もないときは、このキーボードがいまの入力欄で打った文字を使う。
+     * 入力欄から読めないとき・入力欄が空のときは、このキーボードがいまの入力欄で打った文字を使う。
      * 読むのはいま入力している欄の中だけで、パスワード欄や文脈を使わないアプリでは読まない。
      * 読むのは入力を始めたときの1回だけ（[outerContext]）
      */
@@ -2911,7 +2911,7 @@ class JpInputMethodService : InputMethodService() {
         // 末尾で打っているときも、カーソルの前は入力欄から読む（もとからある文章の続きや、貼り付けたあとでも文脈が合う）。
         // カーソルの前には入力中の文字も入っているので、その分を除く
         val before = ic.getTextBeforeCursor(InputContextTracker.DEFAULT_MAX_CHARS + composing.length, 0)
-        val left = InputContextTracker.leftFromField(before, composing, composing.dropLast(rest.length), tracker.context)
+        val left = InputContextTracker.leftFromField(before, composing, composing.dropLast(rest.length), tracker.context, after)
         Log.d(LOG_CONTEXT, "context left=${left.length} right=${after.length} fromField=${before != null && before.length > composing.length}")
         return left to after
     }
