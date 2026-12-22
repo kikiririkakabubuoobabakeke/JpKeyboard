@@ -783,7 +783,7 @@ Java_dev_jpkeyboard_engine_NativeLoopConverter_resetContext(JNIEnv *, jobject, j
 
 JNIEXPORT jobjectArray JNICALL
 Java_dev_jpkeyboard_engine_NativeLoopConverter_generate(JNIEnv *env, jobject, jlong h,
-                                                      jstring left, jstring reading, jstring hyp,
+                                                      jstring left, jstring right, jstring reading, jstring hyp,
                                                       jobjectArray entrySurfaces, jobjectArray entryReadings,
                                                       jobjectArray entryClasses, jintArray entrySlots,
                                                       jintArray softPositions, jobjectArray softChars,
@@ -792,6 +792,7 @@ Java_dev_jpkeyboard_engine_NativeLoopConverter_generate(JNIEnv *env, jobject, jl
                                                       jfloatArray scoresOut) {
     if (!h || !reading || !scoresOut) return nullptr;
     const std::string l = to_utf8(env, left);
+    const std::string r = to_utf8(env, right);
     const std::string rd = to_utf8(env, reading);
     const std::string hp = to_utf8(env, hyp);
 
@@ -803,6 +804,7 @@ Java_dev_jpkeyboard_engine_NativeLoopConverter_generate(JNIEnv *env, jobject, jl
 
     jpconv_conditions cond{};
     cond.left_context = l.c_str();
+    cond.right_context = r.empty() ? nullptr : r.c_str();
     const int max_cands = env->GetArrayLength(scoresOut);
     if (max_cands <= 0) return nullptr;
     auto &buf = tls_out_buf();
@@ -827,7 +829,7 @@ Java_dev_jpkeyboard_engine_NativeLoopConverter_generate(JNIEnv *env, jobject, jl
 
 JNIEXPORT jobjectArray JNICALL
 Java_dev_jpkeyboard_engine_NativeLoopConverter_refine(JNIEnv *env, jobject, jlong h,
-                                                    jstring left, jstring reading, jstring hyp,
+                                                    jstring left, jstring right, jstring reading, jstring hyp,
                                                     jobjectArray entrySurfaces, jobjectArray entryReadings,
                                                     jobjectArray entryClasses, jintArray entrySlots,
                                                     jintArray softPositions, jobjectArray softChars,
@@ -837,6 +839,7 @@ Java_dev_jpkeyboard_engine_NativeLoopConverter_refine(JNIEnv *env, jobject, jlon
                                                     jfloatArray scoresOut) {
     if (!h || !reading || !scoresOut) return nullptr;
     const std::string l = to_utf8(env, left);
+    const std::string r = to_utf8(env, right);
     const std::string rd = to_utf8(env, reading);
     const std::string hp = to_utf8(env, hyp);
 
@@ -865,6 +868,7 @@ Java_dev_jpkeyboard_engine_NativeLoopConverter_refine(JNIEnv *env, jobject, jlon
 
     jpconv_conditions cond{};
     cond.left_context = l.c_str();
+    cond.right_context = r.empty() ? nullptr : r.c_str();
     const int max_cands = env->GetArrayLength(scoresOut);
     if (max_cands <= 0) return nullptr;
     auto &buf = tls_out_buf();
@@ -890,10 +894,11 @@ Java_dev_jpkeyboard_engine_NativeLoopConverter_refine(JNIEnv *env, jobject, jlon
 
 JNIEXPORT jfloatArray JNICALL
 Java_dev_jpkeyboard_engine_NativeLoopConverter_score(JNIEnv *env, jobject, jlong h,
-                                                   jstring left, jstring reading, jstring hyp,
+                                                   jstring left, jstring right, jstring reading, jstring hyp,
                                                    jobjectArray candidates) {
     if (!h || !reading || !candidates) return nullptr;
     const std::string l = to_utf8(env, left);
+    const std::string r = to_utf8(env, right);
     const std::string rd = to_utf8(env, reading);
     const std::string hp = to_utf8(env, hyp);
     const int n = env->GetArrayLength(candidates);
@@ -909,6 +914,7 @@ Java_dev_jpkeyboard_engine_NativeLoopConverter_score(JNIEnv *env, jobject, jlong
     }
     jpconv_conditions cond{};
     cond.left_context = l.c_str();
+    cond.right_context = r.empty() ? nullptr : r.c_str();
     std::vector<float> scores(static_cast<size_t>(n));
     if (jpconv_loop_score(loop_handle(h), &cond, rd.c_str(), hp.empty() ? nullptr : hp.c_str(),
                           nullptr, 0, ptrs.data(), n, scores.data()) != KKC_LOOP_OK) {

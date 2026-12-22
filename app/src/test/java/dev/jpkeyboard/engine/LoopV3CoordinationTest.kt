@@ -161,4 +161,14 @@ class LoopV3CoordinationTest {
         )
         assertEquals("パイトーチ", kanaFaithful[0])
     }
+
+    @Test
+    fun sanitizeLoopRightContextTrimsAtNewlineAndCapsToMaxChars() {
+        assertEquals("", ConversionEngine.sanitizeLoopRightContext(""))
+        assertEquals("", ConversionEngine.sanitizeLoopRightContext("\n次の行のテキスト"))
+        assertEquals("の選択肢", ConversionEngine.sanitizeLoopRightContext("の選択肢\n別の段落"))
+        assertEquals("な結果。", ConversionEngine.sanitizeLoopRightContext("な結果。\r\n次行"))
+        val longLine = "あ".repeat(50)
+        assertEquals("あ".repeat(ConversionEngine.LOOP_MAX_RIGHT_CONTEXT_CHARS), ConversionEngine.sanitizeLoopRightContext(longLine))
+    }
 }

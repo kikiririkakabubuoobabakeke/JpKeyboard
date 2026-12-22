@@ -12,11 +12,13 @@ class EngineConfigTest {
         }
         assertEquals(EngineConfig.DEFAULT, EngineConfig.Preset.LOOP_MATQUANT.config)
         assertEquals(true, EngineConfig.DEFAULT.useLoopModel)
-        assertEquals(LoopModel.M76, EngineConfig.DEFAULT.loopModel)
-        assertEquals(true, EngineConfig.Preset.LOOP_MATQUANT_25M.config!!.useLoopModel)
-        assertEquals(LoopModel.M25, EngineConfig.Preset.LOOP_MATQUANT_25M.config!!.loopModel)
+        assertEquals(LoopModel.M25_V4, EngineConfig.DEFAULT.loopModel)
+        assertEquals(true, EngineConfig.DEFAULT.loopModel.supportsRightContext)
+        assertEquals(true, EngineConfig.Preset.LOOP_MATQUANT_76M.config!!.useLoopModel)
+        assertEquals(LoopModel.M76_V32, EngineConfig.Preset.LOOP_MATQUANT_76M.config!!.loopModel)
+        assertEquals(false, EngineConfig.Preset.LOOP_MATQUANT_76M.config!!.loopModel.supportsRightContext)
         assertEquals(emptySet<ZenzModel>(), EngineConfig.DEFAULT.models)
-        assertEquals(emptySet<ZenzModel>(), EngineConfig.Preset.LOOP_MATQUANT_25M.config!!.models)
+        assertEquals(emptySet<ZenzModel>(), EngineConfig.Preset.LOOP_MATQUANT_76M.config!!.models)
         assertEquals(EngineConfig.ZENZ_DEFAULT, EngineConfig.Preset.XSMALL_SMALL.config)
     }
 

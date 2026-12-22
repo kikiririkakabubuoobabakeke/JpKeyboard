@@ -119,6 +119,7 @@ class ConversionEngine(private val context: Context) {
     private var chunksReading: String = String()
     /** Looped KKC の直前打鍵結果（推論スレッド専用。次打鍵の投機的ドラフトに使う） */
     private var lastLoopLeft: String = ""
+    private var lastLoopRight: String = ""
     private var lastLoopReading: String = ""
     private var lastLoopTop: String = ""
 
@@ -272,6 +273,7 @@ class ConversionEngine(private val context: Context) {
                             loadedLoopModel = loopModel
                         }
                         lastLoopLeft = ""
+                        lastLoopRight = ""
                         lastLoopReading = ""
                         lastLoopTop = ""
                         Log.i(TAG, "loaded LOOP_MATQUANT ($assetName) in ${SystemClock.elapsedRealtime() - t0}ms direct=${direct != 0L} threads=$threads")
@@ -381,7 +383,7 @@ class ConversionEngine(private val context: Context) {
             val cfg = config
             if (cfg.useLoopModel) {
                 runLoopRequest(
-                    id, requestedAt, key, reading, leftContext, branches, dictionaryFirst,
+                    id, requestedAt, key, reading, leftContext, rightContext, branches, dictionaryFirst,
                     clauseOf, immediate, keyTypos, draftForVerifierOnly, onResult,
                 )
                 return@execute
@@ -574,7 +576,8 @@ class ConversionEngine(private val context: Context) {
             val scores = FloatArray(pool.size)
             val t0 = SystemClock.elapsedRealtime()
             if (isLoop) {
-                val part = NativeLoopConverter.score(lh, left, reading, "", pool.toTypedArray()) ?: return@execute
+                val loopRight = if (config.loopModel.supportsRightContext) sanitizeLoopRightContext(right) else ""
+                val part = NativeLoopConverter.score(lh, left, loopRight, reading, "", pool.toTypedArray()) ?: return@execute
                 part.copyInto(scores, 0, 0, minOf(part.size, scores.size))
             } else {
                 val promptEst = minOf(left.length, 40) + minOf(right.length, 40) + reading.length + 24
@@ -673,6 +676,7 @@ class ConversionEngine(private val context: Context) {
         key: RequestKey,
         reading: String,
         leftContext: String,
+        rightContext: String,
         branches: Int,
         dictionaryFirst: Boolean,
         clauseOf: String?,
@@ -749,8 +753,9 @@ class ConversionEngine(private val context: Context) {
             }
         }
 
+        val loopRight = if (config.loopModel.supportsRightContext) sanitizeLoopRightContext(rightContext) else ""
         // 直前打鍵の変換結果（同じ文脈で読みが伸びているときは投機的ドラフトとして 0ms で使える）
-        val prevDraft = if (lastLoopLeft == leftContext && lastLoopTop.isNotEmpty() &&
+        val prevDraft = if (lastLoopLeft == leftContext && lastLoopRight == loopRight && lastLoopTop.isNotEmpty() &&
             lastLoopReading.isNotEmpty() && reading.startsWith(lastLoopReading)
         ) {
             lastLoopTop
@@ -768,7 +773,7 @@ class ConversionEngine(private val context: Context) {
             val initDrafts = listOfNotNull(prevDraft).ifEmpty { allFromDict.take(1) }
             @Suppress("UNCHECKED_CAST")
             val raw = NativeLoopConverter.refine(
-                lh, leftContext, reading, "",
+                lh, leftContext, "", reading, "",
                 packedPrefix[0] as Array<String>?, packedPrefix[1] as Array<String>?,
                 packedPrefix[2] as Array<String>?, packedPrefix[3] as IntArray?,
                 softPositions, softChars, softWeights,
@@ -781,6 +786,7 @@ class ConversionEngine(private val context: Context) {
             stage1Top = kept.firstOrNull()
             if (stage1Top != null) {
                 lastLoopLeft = leftContext
+                lastLoopRight = loopRight
                 lastLoopReading = reading
                 lastLoopTop = stage1Top
             }
@@ -789,11 +795,11 @@ class ConversionEngine(private val context: Context) {
                 kept.isNotEmpty() -> kept
                 else -> listedDict.ifEmpty { listOf(reading) }
             }
-            Log.d(TAG, "loop draft [2,2,2] ${SystemClock.elapsedRealtime() - t0}ms len=${reading.length} ctx=${leftContext.length} soft=${softPositions?.size ?: 0} ent=${prefixEntries.size} n=${draftCands.size}")
+            Log.d(TAG, "loop draft [2,2,2] ${SystemClock.elapsedRealtime() - t0}ms len=${reading.length} ctx=${leftContext.length} rctx=${loopRight.length} soft=${softPositions?.size ?: 0} ent=${prefixEntries.size} n=${draftCands.size}")
             deliver(id, Result(reading, draftCands, reranked = false), onResult)
         }
 
-        // 2. 確定変換（辞書 1-best を <hyp> へ注入し、辞書 N-best＋ニューラル候補を共有 KV 上で一括検証・再ランク @ [4,4,4]）
+        // 2. 確定変換（辞書 1-best を <hyp> へ、右文脈を <rctx> へ注入し、辞書 N-best＋ニューラル候補を共有 KV 上で一括検証・再ランク @ [4,4,4]）
         val wait = if (immediate) 0L else (rerankDelayMs - (SystemClock.elapsedRealtime() - requestedAt)).coerceAtLeast(0L)
         val future = worker.schedule({
             if (latest.get() != id) return@schedule
@@ -805,7 +811,7 @@ class ConversionEngine(private val context: Context) {
             val finalScores = FloatArray(MAX_CANDIDATES)
             @Suppress("UNCHECKED_CAST")
             val raw = NativeLoopConverter.refine(
-                curLh, leftContext, reading, dictHyp,
+                curLh, leftContext, loopRight, reading, dictHyp,
                 packedFinal[0] as Array<String>?, packedFinal[1] as Array<String>?,
                 packedFinal[2] as Array<String>?, packedFinal[3] as IntArray?,
                 softPositions, softChars, softWeights,
@@ -829,6 +835,7 @@ class ConversionEngine(private val context: Context) {
             )
             if (kept.isNotEmpty()) {
                 lastLoopLeft = leftContext
+                lastLoopRight = loopRight
                 lastLoopReading = reading
                 lastLoopTop = kept[0]
             }
@@ -837,7 +844,7 @@ class ConversionEngine(private val context: Context) {
             } else {
                 (kept + if (systemDict) listedDict else emptyList()).ifEmpty { listOf(reading) }.distinct()
             }
-            Log.d(TAG, "loop refine [4,4,4] hyp=${dictHyp.length} alts=$nAlts drafts=${refineDrafts.size} ent=${finalEntries.size} ${SystemClock.elapsedRealtime() - t1}ms len=${reading.length} ctx=${leftContext.length} n=${candidates.size}")
+            Log.d(TAG, "loop refine [4,4,4] hyp=${dictHyp.length} rctx=${loopRight.length} alts=$nAlts drafts=${refineDrafts.size} ent=${finalEntries.size} ${SystemClock.elapsedRealtime() - t1}ms len=${reading.length} ctx=${leftContext.length} n=${candidates.size}")
             val refinedClause = liveClause(dict, clauseOf, reading, kept.ifEmpty { candidates })
             deliver(id, Result(reading, candidates, reranked = true, clause = refinedClause), onResult, key)
         }, wait, TimeUnit.MILLISECONDS)
@@ -1205,6 +1212,21 @@ class ConversionEngine(private val context: Context) {
         /** 辞書 1 位の Viterbi 点数がこれ未満なら「崩れた／未知語まみれ」とみなしガードレールを外す */
         private const val LOOP_DICT_NORMAL_COST_PER_CHAR = -8.5f
         private const val LOOP_DICT_NORMAL_COST_BASE = -10.0f
+
+        /** Looped v4 `<rctx>` 右文脈の最大文字数（`getTextAfterCursor(32, 0)` 相当・C++ 側 48 tok 上限以内） */
+        internal const val LOOP_MAX_RIGHT_CONTEXT_CHARS = 32
+
+        /**
+         * Looped v4 `<rctx>` 用に右文脈を整形する。
+         * 改行以降（別段落）は切り捨て、最大 [maxChars] 文字までに収める。空または改行のみなら `""`。
+         */
+        internal fun sanitizeLoopRightContext(right: String, maxChars: Int = LOOP_MAX_RIGHT_CONTEXT_CHARS): String {
+            if (right.isEmpty() || maxChars <= 0) return ""
+            val nl = right.indexOfAny(charArrayOf('\n', '\r'))
+            val line = if (nl >= 0) right.substring(0, nl) else right
+            if (line.isEmpty()) return ""
+            return if (line.length > maxChars) line.substring(0, maxChars) else line
+        }
 
         internal fun normalizeKanaToHiragana(s: String): String {
             val sb = StringBuilder(s.length)

@@ -1,8 +1,8 @@
 <resources>
     <!-- engine/EngineConfig.kt の Preset と同じ並び -->
     <string-array name="engine_config_labels">
-        <item>Looped 76M v3.2 (精度重視)</item>
-        <item>Looped 25M v3.2 (速さ重視)</item>
+        <item>Looped 25M v4 (右文脈・標準)</item>
+        <item>Looped 76M v3.2 (高精度)</item>
         <item>精度重視 (zenz)</item>
         <item>速さ重視 (zenz)</item>
         <item>メモリ節約 (zenz)</item>
@@ -10,7 +10,7 @@
     </string-array>
     <string-array name="engine_config_values">
         <item>LOOP_MATQUANT</item>
-        <item>LOOP_MATQUANT_25M</item>
+        <item>LOOP_MATQUANT_76M</item>
         <item>XSMALL_SMALL</item>
         <item>DICT_SMALL</item>
         <item>DICT_SMALL_LITE</item>

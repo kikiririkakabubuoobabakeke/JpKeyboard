@@ -573,6 +573,50 @@ void test_model_integration(const char *model_path) {
         kkc_loop_session_free(sg);
     }
 
+    // 3b. Verify <rctx> (right_context) protocol: empty string matches NULL (0 extra tokens),
+    //     non-empty right_context appends <reserved_4> + right_context tokens in KKC_SEG_LCTX
+    {
+        kkc_loop_session *sr = kkc_loop_session_create(m, 512);
+        kkc_loop_request r_null{};
+        r_null.left_context = "";
+        r_null.right_context = nullptr;
+        r_null.reading = "いがい";
+        r_null.step_bits[0] = 4; r_null.step_bits[1] = 4; r_null.step_bits[2] = 4;
+        r_null.n_step_bits = 3;
+        kkc_loop_decode_params dp{1, 24, 1};
+        char ob_null[256], ob_empty[256], ob_rc1[256], ob_rc2[256];
+        float s_null[1], s_empty[1], s_rc1[1], s_rc2[1];
+        kkc_loop_timing t_null{}, t_empty{}, t_rc1{}, t_rc2{};
+        int n0 = kkc_loop_convert(sr, &r_null, &dp, ob_null, sizeof(ob_null), s_null, 1, &t_null);
+        EXPECT_TRUE(n0 >= 1);
+
+        kkc_loop_session_reset(sr);
+        kkc_loop_request r_empty = r_null;
+        r_empty.right_context = "";
+        int n1 = kkc_loop_convert(sr, &r_empty, &dp, ob_empty, sizeof(ob_empty), s_empty, 1, &t_empty);
+        EXPECT_TRUE(n1 >= 1);
+        EXPECT_TRUE(t_null.prompt_tokens == t_empty.prompt_tokens);
+        EXPECT_TRUE(std::string(ob_null) == std::string(ob_empty));
+        EXPECT_NEAR(s_null[0], s_empty[0], 1e-4f);
+
+        kkc_loop_session_reset(sr);
+        kkc_loop_request r_c1 = r_null;
+        r_c1.right_context = "の選択肢";
+        int n2 = kkc_loop_convert(sr, &r_c1, &dp, ob_rc1, sizeof(ob_rc1), s_rc1, 1, &t_rc1);
+        EXPECT_TRUE(n2 >= 1);
+        EXPECT_TRUE(t_rc1.prompt_tokens > t_null.prompt_tokens);
+
+        kkc_loop_session_reset(sr);
+        kkc_loop_request r_c2 = r_null;
+        r_c2.right_context = "な結果";
+        int n3 = kkc_loop_convert(sr, &r_c2, &dp, ob_rc2, sizeof(ob_rc2), s_rc2, 1, &t_rc2);
+        EXPECT_TRUE(n3 >= 1);
+        EXPECT_TRUE(t_rc2.prompt_tokens > t_null.prompt_tokens);
+        std::printf("  rctx test: none=%s(ptok=%d) | +の選択肢=%s(ptok=%d) | +な結果=%s(ptok=%d)\n",
+                    ob_null, t_null.prompt_tokens, ob_rc1, t_rc1.prompt_tokens, ob_rc2, t_rc2.prompt_tokens);
+        kkc_loop_session_free(sr);
+    }
+
 #if !defined(_WIN32)
     // 4. Verify kkc_loop_model_load_fd with non-page-aligned offset (simulating Android APK AssetFileDescriptor)
     {

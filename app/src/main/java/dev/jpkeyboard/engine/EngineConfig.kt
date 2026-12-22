@@ -14,10 +14,10 @@ enum class Drafter(val model: ZenzModel?) {
     DICTIONARY(null),
 }
 
-/** 同梱 Looped Transformer v3.2 MatQuant モデル（設定画面で 76M 精度重視 / 25M 速さ重視を切替可能） */
-enum class LoopModel(val assetName: String) {
-    M76("kkc_loop_76m_v32_matquant.kkcl"),
-    M25("kkc_loop_25m_v32_matquant.kkcl"),
+/** 同梱 Looped Transformer MatQuant モデル（既定は 25M v4 右文脈対応、設定で 76M v3.2 へ切替可能） */
+enum class LoopModel(val assetName: String, val supportsRightContext: Boolean) {
+    M25_V4("kkc_loop_25m_v4_matquant.kkcl", supportsRightContext = true),
+    M76_V32("kkc_loop_76m_v32_matquant.kkcl", supportsRightContext = false),
 }
 
 /**
@@ -32,10 +32,10 @@ data class EngineConfig(
     val drafter: Drafter,
     val verifier: ZenzModel?,
     val rewriter: ZenzModel,
-    /** true のときは zenz GGUF の代わりに同梱の Looped Transformer v3.2 MatQuant (.kkcl) を使う */
+    /** true のときは zenz GGUF の代わりに同梱の Looped Transformer MatQuant (.kkcl) を使う */
     val useLoopModel: Boolean = false,
-    /** [useLoopModel] == true のときに使用する Looped モデル（76M 高精度 / 25M 高速） */
-    val loopModel: LoopModel = LoopModel.M76,
+    /** [useLoopModel] == true のときに使用する Looped モデル（25M v4 既定 / 76M v3.2） */
+    val loopModel: LoopModel = LoopModel.M25_V4,
 ) {
 
     /** 読み込む zenz GGUF モデル（Looped KKC モード時は不要） */
@@ -44,10 +44,10 @@ data class EngineConfig(
 
     /** 設定画面の「変換の構成」で選べる組み合わせ。値は preferences.xml の engine_config と同じ */
     enum class Preset(val config: EngineConfig?) {
-        /** Looped Transformer 76M v3.2 MatQuant（左文脈強化＋Counter-<hyp>＋辞書協調・93.3MiB、精度重視） */
+        /** Looped Transformer 25M v4 MatQuant（右文脈 <rctx> 対応＋クリーン日本語 72%＋辞書協調・29.7MiB、既定） */
         LOOP_MATQUANT(LOOP_DEFAULT),
-        /** Looped Transformer 25M v3.2 MatQuant（左文脈強化＋Counter-<hyp>＋辞書協調・29.7MiB、速さ重視） */
-        LOOP_MATQUANT_25M(LOOP_25M),
+        /** Looped Transformer 76M v3.2 MatQuant（左文脈強化＋Counter-<hyp>＋辞書協調・93.3MiB、大容量高精度） */
+        LOOP_MATQUANT_76M(LOOP_76M),
         /** xsmall が下書きを書き、small が確かめ直す。最初に出る候補の質が高い */
         XSMALL_SMALL(ZENZ_DEFAULT),
         /** 辞書が下書き、食い違ったら xsmall が書き直し、small が確かめ直す。確かめ直しまでの合計が最も速い（「速さ重視」） */
@@ -60,8 +60,8 @@ data class EngineConfig(
 
     companion object {
         // Preset から参照するので、Preset を使わずに作る（Preset から先に読み込まれると、循環して null になる）
-        val LOOP_DEFAULT = EngineConfig(Drafter.DICTIONARY, null, ZenzModel.XSMALL, useLoopModel = true, loopModel = LoopModel.M76)
-        val LOOP_25M = EngineConfig(Drafter.DICTIONARY, null, ZenzModel.XSMALL, useLoopModel = true, loopModel = LoopModel.M25)
+        val LOOP_DEFAULT = EngineConfig(Drafter.DICTIONARY, null, ZenzModel.XSMALL, useLoopModel = true, loopModel = LoopModel.M25_V4)
+        val LOOP_76M = EngineConfig(Drafter.DICTIONARY, null, ZenzModel.XSMALL, useLoopModel = true, loopModel = LoopModel.M76_V32)
         val ZENZ_DEFAULT = EngineConfig(Drafter.XSMALL, ZenzModel.SMALL, ZenzModel.XSMALL)
         val DEFAULT = LOOP_DEFAULT
     }

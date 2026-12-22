@@ -109,6 +109,22 @@ def make_test_cases(tok: Tokenizer) -> list[tuple[str, Record]]:
         Record(type="N4", entries=[], lctx=["今日", "は"],
                reading="キョウハイシャニ", out=[], prefix=True),
     ))
+    # 6. Right context (<reserved_4> <rctx>)
+    cases.append((
+        "v4_rctx_igai_outside",
+        Record(type="N4", entries=[], lctx=[], rctx=["の", "選択", "肢"],
+               reading="イガイ", out=[], prefix=False),
+    ))
+    cases.append((
+        "v4_rctx_igai_surprising",
+        Record(type="N4", entries=[], lctx=[], rctx=["な", "結果"],
+               reading="イガイ", out=[], prefix=False),
+    ))
+    cases.append((
+        "v4_rctx_tabe_ru",
+        Record(type="N4", entries=[], lctx=[], rctx=["る"],
+               reading="タベ", out=[], prefix=False),
+    ))
     return cases
 
 

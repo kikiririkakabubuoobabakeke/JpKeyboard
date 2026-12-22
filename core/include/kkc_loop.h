@@ -70,6 +70,7 @@ typedef struct {
 /* High-level conversion request */
 typedef struct {
     const char *left_context;           /* Optional left context UTF-8 string */
+    const char *right_context;          /* Optional right context UTF-8 string (v4 <reserved_4>; omitted when NULL/empty) */
     const char *reading;                /* Input reading UTF-8 string (hiragana/katakana) */
     const char *hyp;                    /* Optional first-pass hypothesis UTF-8 string */
     const kkc_loop_entry *entries;      /* Optional user dictionary entries */

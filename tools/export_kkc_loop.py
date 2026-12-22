@@ -319,6 +319,7 @@ def export_model(
         "tab": tok2id["<reserved_1>"],
         "prefix_mode": tok2id["<reserved_2>"],
         "final_mode": tok2id["<reserved_3>"],
+        "rctx": tok2id.get("<reserved_4>", -1),
     }
     cls_ids = {
         c: tok2id[f"<cls:{c}>"]

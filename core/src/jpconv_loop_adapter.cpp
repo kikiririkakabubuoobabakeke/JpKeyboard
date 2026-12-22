@@ -114,6 +114,7 @@ int jpconv_loop_generate(jpconv_loop_engine *engine,
 
     kkc_loop_request req{};
     req.left_context = (cond && cond->left_context) ? cond->left_context : "";
+    req.right_context = (cond && cond->right_context && *cond->right_context) ? cond->right_context : nullptr;
     req.reading = reading;
     req.hyp = (hyp && *hyp) ? hyp : nullptr;
     req.entries = entries;
@@ -154,6 +155,7 @@ int jpconv_loop_refine(jpconv_loop_engine *engine,
 
     kkc_loop_request req{};
     req.left_context = (cond && cond->left_context) ? cond->left_context : "";
+    req.right_context = (cond && cond->right_context && *cond->right_context) ? cond->right_context : nullptr;
     req.reading = reading;
     req.hyp = (hyp && *hyp) ? hyp : nullptr;
     req.entries = entries;
@@ -191,6 +193,7 @@ int jpconv_loop_score(jpconv_loop_engine *engine,
 
     kkc_loop_request req{};
     req.left_context = (cond && cond->left_context) ? cond->left_context : "";
+    req.right_context = (cond && cond->right_context && *cond->right_context) ? cond->right_context : nullptr;
     req.reading = reading;
     req.hyp = (hyp && *hyp) ? hyp : nullptr;
     req.entries = entries;

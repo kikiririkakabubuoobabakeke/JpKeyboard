@@ -44,6 +44,7 @@ internal object NativeLoopConverter {
     external fun generate(
         handle: Long,
         left: String,
+        right: String = "",
         reading: String,
         hyp: String = "",
         entrySurfaces: Array<String>? = null,
@@ -60,13 +61,14 @@ internal object NativeLoopConverter {
     ): Array<String>?
 
     /**
-     * zenz の jpconv_refine にならった投機的下書き検証＋一括別候補抽出（v3 <hyp> 辞書協調対応）：
-     * 辞書 1-best（[hyp]）をプロンプトへ注入しつつ、辞書 N-best や直前打鍵結果（[drafts]）を
+     * zenz の jpconv_refine にならった投機的下書き検証＋一括別候補抽出（v3/v4 <hyp> 辞書協調＋<rctx> 右文脈対応）：
+     * 辞書 1-best（[hyp]）と右文脈（[right]）をプロンプトへ注入しつつ、辞書 N-best や直前打鍵結果（[drafts]）を
      * 共有 KV 上で一括検証・採点し、ニューラル生成候補と対数確率順に統合して返す。
      */
     external fun refine(
         handle: Long,
         left: String,
+        right: String = "",
         reading: String,
         hyp: String = "",
         entrySurfaces: Array<String>? = null,
@@ -86,6 +88,7 @@ internal object NativeLoopConverter {
     external fun score(
         handle: Long,
         left: String,
+        right: String = "",
         reading: String,
         hyp: String = "",
         candidates: Array<String>,

@@ -75,12 +75,12 @@ internal object Benchmark {
                         NativeLoopConverter.resetContext(loop)
                         val s0 = SystemClock.elapsedRealtime()
                         when (v) {
-                            "LOOP_BEAM4" -> NativeLoopConverter.generate(loop, CONTEXT, reading, hyp = "", isPrefix = false, beamSize = 4, maxTokens = maxTokens, scoresOut = scores)
-                            "LOOP_GREEDY4" -> NativeLoopConverter.generate(loop, CONTEXT, reading, hyp = "", isPrefix = false, beamSize = 1, maxTokens = maxTokens, scoresOut = scores)
-                            "LOOP_DICT_LITE_A4" -> NativeLoopConverter.refine(loop, CONTEXT, reading, hyp = "", drafts = if (fromDict.isEmpty()) null else fromDict, isPrefix = false, nAlternatives = 4, maxTokens = maxTokens, scoresOut = scores)
-                            "LOOP_DICT_LITE_HYP_A4" -> NativeLoopConverter.refine(loop, CONTEXT, reading, hyp = dictHyp, drafts = if (fromDict.isEmpty()) null else fromDict, isPrefix = false, nAlternatives = 4, maxTokens = maxTokens, scoresOut = scores)
-                            "LOOP_DICT_LITE_A0" -> NativeLoopConverter.refine(loop, CONTEXT, reading, hyp = dictHyp, drafts = if (fromDict.isEmpty()) null else fromDict, isPrefix = false, nAlternatives = 0, maxTokens = maxTokens, scoresOut = scores)
-                            "LOOP_PREFIX2" -> NativeLoopConverter.generate(loop, CONTEXT, reading, hyp = "", isPrefix = true, beamSize = 1, maxTokens = maxTokens, scoresOut = scores)
+                            "LOOP_BEAM4" -> NativeLoopConverter.generate(loop, CONTEXT, "", reading, hyp = "", isPrefix = false, beamSize = 4, maxTokens = maxTokens, scoresOut = scores)
+                            "LOOP_GREEDY4" -> NativeLoopConverter.generate(loop, CONTEXT, "", reading, hyp = "", isPrefix = false, beamSize = 1, maxTokens = maxTokens, scoresOut = scores)
+                            "LOOP_DICT_LITE_A4" -> NativeLoopConverter.refine(loop, CONTEXT, "", reading, hyp = "", drafts = if (fromDict.isEmpty()) null else fromDict, isPrefix = false, nAlternatives = 4, maxTokens = maxTokens, scoresOut = scores)
+                            "LOOP_DICT_LITE_HYP_A4" -> NativeLoopConverter.refine(loop, CONTEXT, "", reading, hyp = dictHyp, drafts = if (fromDict.isEmpty()) null else fromDict, isPrefix = false, nAlternatives = 4, maxTokens = maxTokens, scoresOut = scores)
+                            "LOOP_DICT_LITE_A0" -> NativeLoopConverter.refine(loop, CONTEXT, "", reading, hyp = dictHyp, drafts = if (fromDict.isEmpty()) null else fromDict, isPrefix = false, nAlternatives = 0, maxTokens = maxTokens, scoresOut = scores)
+                            "LOOP_PREFIX2" -> NativeLoopConverter.generate(loop, CONTEXT, "", reading, hyp = "", isPrefix = true, beamSize = 1, maxTokens = maxTokens, scoresOut = scores)
                         }
                         val dt = SystemClock.elapsedRealtime() - s0
                         if (round > 0) totals.getValue(v) += dt

@@ -285,7 +285,7 @@ struct Tokenizer {
 
     int32_t pad = 0, bos = 1, eos = 2, unk = 3, byte0 = 106;
     int32_t sp_ent = -1, sp_yomi = -1, sp_sub = -1, sp_ex = -1, sp_var = -1;
-    int32_t sp_lctx = -1, sp_hyp = -1, sp_in = -1, sp_out = -1;
+    int32_t sp_lctx = -1, sp_rctx = -1, sp_hyp = -1, sp_in = -1, sp_out = -1;
     int32_t sp_newline = -1, sp_tab = -1, sp_prefix = -1, sp_final = -1;
 
     void encode_chars(std::string_view s, std::vector<int32_t> &out) const {
@@ -723,6 +723,12 @@ bool parse_header(const JsonValue &root, kkc_loop_model *m) {
     tk.sp_ex = jsp["ex"].as_int(-1);
     tk.sp_var = jsp["var"].as_int(-1);
     tk.sp_lctx = jsp["lctx"].as_int(-1);
+    tk.sp_rctx = jsp["rctx"].as_int(-1);
+    if (tk.sp_rctx < 0) {
+        for (size_t i = 0; i < tk.tokens.size(); ++i) {
+            if (tk.tokens[i] == "<reserved_4>") { tk.sp_rctx = static_cast<int32_t>(i); break; }
+        }
+    }
     tk.sp_hyp = jsp["hyp"].as_int(-1);
     tk.sp_in = jsp["in"].as_int(-1);
     tk.sp_out = jsp["out"].as_int(-1);
@@ -1578,6 +1584,17 @@ EncodedPrompt encode_request(const kkc_loop_model *m, const kkc_loop_request *re
         std::vector<int32_t> tmp;
         tk.encode_text(req->left_context, tmp);
         push_vec(tmp, KKC_SEG_LCTX);
+    }
+
+    // Optional <reserved_4> (v4 <rctx>) right context in KKC_SEG_LCTX (up to 48 tokens; 0 tokens when empty)
+    if (req->right_context && *req->right_context && tk.sp_rctx >= 0) {
+        std::vector<int32_t> tmp;
+        tk.encode_text(req->right_context, tmp);
+        if (tmp.size() > 48) tmp.resize(48);
+        if (!tmp.empty()) {
+            push_tok(tk.sp_rctx, KKC_SEG_LCTX);
+            push_vec(tmp, KKC_SEG_LCTX);
+        }
     }
 
     // Optional <hyp> ...

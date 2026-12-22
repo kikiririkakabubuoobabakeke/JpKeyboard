@@ -143,10 +143,12 @@ int run_testset(kkc_loop_model *model, const char *set_path, const std::vector<i
         const std::string &reading = cols[0];
         auto expected = split_char(cols[1], '/');
         std::string lctx = cols.size() > 2 ? cols[2] : "";
+        std::string rctx = cols.size() > 4 ? cols[4] : "";
 
         kkc_loop_session_reset(sess);
         kkc_loop_request req{};
         req.left_context = lctx.c_str();
+        req.right_context = rctx.empty() ? nullptr : rctx.c_str();
         req.reading = reading.c_str();
         req.is_prefix = 0;
         req.reuse_prefix_kv = 0;
@@ -710,6 +712,7 @@ int main(int argc, char **argv) {
     const char *model_path = nullptr;
     const char *reading = nullptr;
     const char *lctx = "";
+    const char *rctx = nullptr;
     const char *hyp = "";
     const char *testset_path = nullptr;
     const char *parity_in = nullptr;
@@ -729,6 +732,7 @@ int main(int argc, char **argv) {
         if (!std::strcmp(argv[i], "--model") && i + 1 < argc) model_path = argv[++i];
         else if (!std::strcmp(argv[i], "--reading") && i + 1 < argc) reading = argv[++i];
         else if (!std::strcmp(argv[i], "--lctx") && i + 1 < argc) lctx = argv[++i];
+        else if (!std::strcmp(argv[i], "--rctx") && i + 1 < argc) rctx = argv[++i];
         else if (!std::strcmp(argv[i], "--hyp") && i + 1 < argc) hyp = argv[++i];
         else if (!std::strcmp(argv[i], "--testset") && i + 1 < argc) testset_path = argv[++i];
         else if (!std::strcmp(argv[i], "--parity-in") && i + 1 < argc) parity_in = argv[++i];
@@ -788,6 +792,7 @@ int main(int argc, char **argv) {
         }
         kkc_loop_request req{};
         req.left_context = lctx;
+        req.right_context = rctx;
         req.reading = reading;
         req.hyp = hyp;
         req.entries = c_entries.empty() ? nullptr : c_entries.data();
