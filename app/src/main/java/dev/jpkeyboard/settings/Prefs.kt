@@ -6,6 +6,7 @@ import dev.jpkeyboard.agent.ExternalAppSettings
 import dev.jpkeyboard.engine.Drafter
 import dev.jpkeyboard.engine.EngineConfig
 import dev.jpkeyboard.engine.ZenzModel
+import dev.jpkeyboard.input.UserWord
 import dev.jpkeyboard.keyboard.FlickMap
 import dev.jpkeyboard.keyboard.ToolbarButton
 import java.io.File
@@ -465,9 +466,9 @@ class Prefs internal constructor(
         set(v) = store.setUserWordsText(sp, v)
 
     /**
-     * 登録した語（読み, 語）。保存は1行に「よみ 語」（空白かタブで区切る）のテキストで、テキストで編集するときもこの形
+     * 登録した語（読み, 語）。保存は1行に「よみ 語」（空白かタブで区切る。分類などがあれば [UserWord.toLine] の形で後ろに続く）のテキストで、テキストで編集するときもこの形
      */
-    var userWords: List<Pair<String, String>>
+    var userWords: List<UserWord>
         get() = store.getUserWords(sp)
         set(v) = store.setUserWords(sp, v)
 
@@ -657,7 +658,7 @@ class Prefs internal constructor(
 
         private var userWordsLoaded = false
         private var userWordsTextCache: String = ""
-        private var userWordsCache: List<Pair<String, String>> = emptyList()
+        private var userWordsCache: List<UserWord> = emptyList()
         private val userWordsVer = AtomicLong(0L)
 
         private var symbolTagsLoaded = false
@@ -841,14 +842,14 @@ class Prefs internal constructor(
             }
         }
 
-        fun getUserWords(sp: SharedPreferences): List<Pair<String, String>> = synchronized(lock) {
+        fun getUserWords(sp: SharedPreferences): List<UserWord> = synchronized(lock) {
             ensureUserWordsLoaded(sp)
             userWordsCache
         }
 
-        fun setUserWords(sp: SharedPreferences, words: List<Pair<String, String>>) = synchronized(lock) {
+        fun setUserWords(sp: SharedPreferences, words: List<UserWord>) = synchronized(lock) {
             ensureUserWordsLoaded(sp)
-            val text = words.joinToString("\n") { (r, w) -> "$r $w" }
+            val text = words.joinToString("\n") { it.toLine() }
             if (userWordsTextCache == text) return
             userWordsTextCache = text
             userWordsCache = parseUserWords(text)
@@ -1017,7 +1018,6 @@ class Prefs internal constructor(
         private const val FAST_DEBOUNCE_MS = 50L
         private const val LEARN_DEBOUNCE_MS = 300L
 
-        private val USER_WORD_SEP = Regex("[\\s\u3000]+")
 
         private val ioExecutor = Executors.newSingleThreadScheduledExecutor { r ->
             Thread(r, "JpKbd.PrefsIO").apply { isDaemon = true }
@@ -1120,10 +1120,7 @@ class Prefs internal constructor(
 
         /** 「#RRGGBB」を色に。読めなければ null */
         /** 1行に「よみ 語」のテキストを (読み, 語) の並びにする。形の合わない行は飛ばす */
-        fun parseUserWords(text: String): List<Pair<String, String>> = text.lineSequence().mapNotNull { line ->
-            val parts = line.trim().split(USER_WORD_SEP, limit = 2)
-            if (parts.size == 2 && parts[0].isNotEmpty() && parts[1].isNotEmpty()) parts[0] to parts[1] else null
-        }.toList()
+        fun parseUserWords(text: String): List<UserWord> = text.lineSequence().mapNotNull(UserWord::parseLine).toList()
 
         fun parseColor(text: String?): Int? {
             val hex = text?.trim()?.removePrefix("#") ?: return null

@@ -5,10 +5,10 @@ import org.junit.Test
 
 class PinnedWordsTest {
     private val words = listOf(
-        "ななしたろう" to "名無し太郎",
-        "0901111111" to "0901111111",
-        "なな" to "七",
-        "gmail" to "example@gmail.com",
+        UserWord("ななしたろう", "名無し太郎"),
+        UserWord("0901111111", "0901111111"),
+        UserWord("なな", "七"),
+        UserWord("gmail", "example@gmail.com"),
     )
 
     @Test fun prefixMatchesFromFirstChar() {
@@ -36,7 +36,7 @@ class PinnedWordsTest {
     }
 
     @Test fun compiledIndexMatchesIdentically() {
-        val index = PinnedWords.compile(words + ("ななしたろう" to "名無し太郎"))
+        val index = PinnedWords.compile(words + UserWord("ななしたろう", "名無し太郎"))
         assertEquals(listOf("名無し太郎", "七"), index.match("な"))
         assertEquals(listOf("七", "名無し太郎"), index.match("なな"))
         assertEquals(listOf("0901111111"), index.match("０９"))

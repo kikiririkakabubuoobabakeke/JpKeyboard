@@ -1775,6 +1775,51 @@ void restore_suffix(kkc_loop_session *s, int prompt_len, const BeamSnapshot &sna
 
 // ------------------------------------------------------------------ C API
 
+namespace {
+
+// Helper to encode an external draft surface string into model token IDs (handling <Ek> slots if present)
+void encode_draft_tokens(const kkc_loop_model *m, const kkcloop::EncodedPrompt &prompt,
+                         const char *text, std::vector<int32_t> &out) {
+    out.clear();
+    if (!text || !*text) return;
+    std::string_view sv(text);
+    bool has_slots = false;
+    for (int s = 0; s < 16; ++s) {
+        if (!prompt.slot_surfaces[s].empty()) { has_slots = true; break; }
+    }
+    if (!has_slots) {
+        m->tok.encode_text(sv, out);
+        return;
+    }
+    size_t pos = 0;
+    while (pos < sv.size()) {
+        int matched_slot = -1;
+        size_t matched_len = 0;
+        for (int s = 0; s < 16; ++s) {
+            const std::string &sf = prompt.slot_surfaces[s];
+            if (!sf.empty() && sf.size() > matched_len && sv.substr(pos, sf.size()) == sf) {
+                matched_slot = s;
+                matched_len = sf.size();
+            }
+        }
+        if (matched_slot >= 0) {
+            out.push_back(m->tok.slot_ids[static_cast<size_t>(matched_slot)]);
+            pos += matched_len;
+        } else {
+            // Find next potential slot match or advance by 1 UTF-8 char
+            size_t next_pos = pos;
+            char32_t cp = 0;
+            if (!kkcloop::next_codepoint(sv, next_pos, cp)) { ++pos; continue; }
+            std::vector<int32_t> tmp;
+            m->tok.encode_text(sv.substr(pos, next_pos - pos), tmp);
+            out.insert(out.end(), tmp.begin(), tmp.end());
+            pos = next_pos;
+        }
+    }
+}
+
+}  // namespace
+
 extern "C" {
 
 kkc_loop_model_params kkc_loop_model_default_params(void) {
@@ -2345,7 +2390,8 @@ int kkc_loop_score(kkc_loop_session *session,
             continue;
         }
         std::vector<int32_t> cids;
-        m->tok.encode_text(candidates[ci], cids);
+        // Registered words must be scored as their <Ek> slot, the way the model writes them
+        encode_draft_tokens(m, prompt, candidates[ci], cids);
         if (cids.empty() || prompt_len + static_cast<int>(cids.size()) > session->max_ctx) {
             scores_out[ci] = -1e30f;
             continue;
@@ -2380,47 +2426,6 @@ int kkc_loop_score(kkc_loop_session *session,
 }  // extern "C"
 
 namespace {
-
-// Helper to encode an external draft surface string into model token IDs (handling <Ek> slots if present)
-void encode_draft_tokens(const kkc_loop_model *m, const kkcloop::EncodedPrompt &prompt,
-                         const char *text, std::vector<int32_t> &out) {
-    out.clear();
-    if (!text || !*text) return;
-    std::string_view sv(text);
-    bool has_slots = false;
-    for (int s = 0; s < 16; ++s) {
-        if (!prompt.slot_surfaces[s].empty()) { has_slots = true; break; }
-    }
-    if (!has_slots) {
-        m->tok.encode_text(sv, out);
-        return;
-    }
-    size_t pos = 0;
-    while (pos < sv.size()) {
-        int matched_slot = -1;
-        size_t matched_len = 0;
-        for (int s = 0; s < 16; ++s) {
-            const std::string &sf = prompt.slot_surfaces[s];
-            if (!sf.empty() && sf.size() > matched_len && sv.substr(pos, sf.size()) == sf) {
-                matched_slot = s;
-                matched_len = sf.size();
-            }
-        }
-        if (matched_slot >= 0) {
-            out.push_back(m->tok.slot_ids[static_cast<size_t>(matched_slot)]);
-            pos += matched_len;
-        } else {
-            // Find next potential slot match or advance by 1 UTF-8 char
-            size_t next_pos = pos;
-            char32_t cp = 0;
-            if (!kkcloop::next_codepoint(sv, next_pos, cp)) { ++pos; continue; }
-            std::vector<int32_t> tmp;
-            m->tok.encode_text(sv.substr(pos, next_pos - pos), tmp);
-            out.insert(out.end(), tmp.begin(), tmp.end());
-            pos = next_pos;
-        }
-    }
-}
 
 // Incremental KV-preserving track for prompt + output tokens (mirroring jpconv.cpp Track)
 class RefineTrack {

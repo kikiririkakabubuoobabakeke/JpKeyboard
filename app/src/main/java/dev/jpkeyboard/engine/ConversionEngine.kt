@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import dev.jpkeyboard.input.UserWord
 import dev.jpkeyboard.tagger.TaggerTags
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ScheduledFuture
@@ -158,9 +159,9 @@ class ConversionEngine(private val context: Context) {
      */
     @Volatile var typoCorrection: Boolean = true
 
-    /** 登録した語（読み（ひらがな）と語）。入れ替えると次の変換から使われる */
+    /** 登録した語（読みはひらがなのものだけ）。入れ替えると次の変換から使われる */
     @Volatile private var userWordsVersion: Long = 0L
-    var userWords: List<Pair<String, String>> = emptyList()
+    var userWords: List<UserWord> = emptyList()
         set(value) {
             if (field == value) return
             field = value
@@ -577,8 +578,20 @@ class ConversionEngine(private val context: Context) {
             val t0 = SystemClock.elapsedRealtime()
             if (isLoop) {
                 val loopRight = if (config.loopModel.supportsRightContext) sanitizeLoopRightContext(right) else ""
-                val part = NativeLoopConverter.score(lh, left, loopRight, reading, "", pool.toTypedArray()) ?: return@execute
-                part.copyInto(scores, 0, 0, minOf(part.size, scores.size))
+                // 登録語を渡すと、モデルは登録語を強く選び、ほかの候補をほとんど区別しなくなる。候補を選び直すときに
+                // 同じ読みの別の語が埋もれないよう、登録語を含む候補だけを登録語つきで、残りは登録語なしで採点する
+                val matched = filterLoopEntries(userWords, reading, isPrefix = false)
+                val (withEntry, plain) = pool.indices.partition { i -> matched.any { it.word in pool[i] } }
+                for ((group, entries) in listOf(withEntry to LoopEntries(matched), plain to LoopEntries(emptyList()))) {
+                    if (group.isEmpty()) continue
+                    if (latest.get() != id) return@execute
+                    val part = NativeLoopConverter.score(
+                        lh, left, loopRight, reading, "",
+                        entries.surfaces, entries.readings, entries.classes, entries.related, entries.examples, entries.slots,
+                        Array(group.size) { pool[group[it]] },
+                    ) ?: return@execute
+                    group.forEachIndexed { k, i -> if (k < part.size) scores[i] = part[k] }
+                }
             } else {
                 val promptEst = minOf(left.length, 40) + minOf(right.length, 40) + reading.length + 24
                 val tokenBudget = (N_CTX - promptEst - 16).coerceAtLeast(32)
@@ -701,17 +714,8 @@ class ConversionEngine(private val context: Context) {
         // 登録語のうち、今回の読みに一致するものだけを <ent> スロットに詰める（v3 reading_filter_ent 相当）
         val prefixEntries = filterLoopEntries(userWords, reading, isPrefix = true)
         val finalEntries = filterLoopEntries(userWords, reading, isPrefix = false)
-        fun packEntries(entries: List<Pair<String, String>>): Array<Any?> {
-            if (entries.isEmpty()) return arrayOf(null, null, null, null)
-            return arrayOf(
-                Array(entries.size) { entries[it].second },
-                Array(entries.size) { entries[it].first },
-                Array(entries.size) { "その他" },
-                IntArray(entries.size) { it },
-            )
-        }
-        val packedPrefix = packEntries(prefixEntries)
-        val packedFinal = packEntries(finalEntries)
+        val packedPrefix = LoopEntries(prefixEntries)
+        val packedFinal = LoopEntries(finalEntries)
 
         // 2D タッチ近傍キー（KeyTypos）を soft keystroke 分布（位置ごと最大3候補）へ変換
         var softPositions: IntArray? = null
@@ -771,11 +775,10 @@ class ConversionEngine(private val context: Context) {
             val t0 = SystemClock.elapsedRealtime()
             val draftScores = FloatArray(MAX_CANDIDATES)
             val initDrafts = listOfNotNull(prevDraft).ifEmpty { allFromDict.take(1) }
-            @Suppress("UNCHECKED_CAST")
             val raw = NativeLoopConverter.refine(
                 lh, leftContext, "", reading, "",
-                packedPrefix[0] as Array<String>?, packedPrefix[1] as Array<String>?,
-                packedPrefix[2] as Array<String>?, packedPrefix[3] as IntArray?,
+                packedPrefix.surfaces, packedPrefix.readings, packedPrefix.classes,
+                packedPrefix.related, packedPrefix.examples, packedPrefix.slots,
                 softPositions, softChars, softWeights,
                 drafts = if (initDrafts.isEmpty()) null else initDrafts.toTypedArray(),
                 isPrefix = true, nAlternatives = 0, maxTokens = maxTokens, scoresOut = draftScores,
@@ -809,11 +812,10 @@ class ConversionEngine(private val context: Context) {
             val nAlts = if (branches > BRANCHES) 6 else ALTERNATIVES
             val refineDrafts = buildLoopDictRerankDrafts(reading, allFromDict, stage1Top, prevDraft)
             val finalScores = FloatArray(MAX_CANDIDATES)
-            @Suppress("UNCHECKED_CAST")
             val raw = NativeLoopConverter.refine(
                 curLh, leftContext, loopRight, reading, dictHyp,
-                packedFinal[0] as Array<String>?, packedFinal[1] as Array<String>?,
-                packedFinal[2] as Array<String>?, packedFinal[3] as IntArray?,
+                packedFinal.surfaces, packedFinal.readings, packedFinal.classes,
+                packedFinal.related, packedFinal.examples, packedFinal.slots,
                 softPositions, softChars, softWeights,
                 drafts = if (refineDrafts.isEmpty()) null else refineDrafts.toTypedArray(),
                 isPrefix = false, nAlternatives = nAlts, maxTokens = maxTokens, scoresOut = finalScores,
@@ -1074,10 +1076,10 @@ class ConversionEngine(private val context: Context) {
         return NativeConverter.dictWordEnd(dict, reading, 0, IntArray(0), FloatArray(0))
     }
 
-    private fun applyUserWords(words: List<Pair<String, String>>) {
+    private fun applyUserWords(words: List<UserWord>) {
         val dict = dictionary
         if (dict == 0L) return
-        val n = NativeConverter.dictSetUserWords(dict, words.map { it.first }.toTypedArray(), words.map { it.second }.toTypedArray())
+        val n = NativeConverter.dictSetUserWords(dict, words.map { it.reading }.toTypedArray(), words.map { it.word }.toTypedArray())
         Log.i(TAG, "user words: $n")
     }
 
@@ -1200,6 +1202,10 @@ class ConversionEngine(private val context: Context) {
         private val LOOP_FINAL_BITS = intArrayOf(4, 4, 4)
         /** Looped v3 の <ent> スロット上限（読み一致のみ注入するため通常 0〜3 件） */
         internal const val LOOP_MAX_ENTRIES = 8
+        /** <ent> 全体の文字数の目安。文脈（左40・右32）、読み、辞書の候補、出力と合わせて [N_CTX] に収まるように決めた */
+        internal const val LOOP_ENTRY_BUDGET = 128
+        internal const val LOOP_MAX_RELATED = 5
+        internal const val LOOP_MAX_EXAMPLE_CHARS = 40
         /** Looped v3 の共有 KV 一括再ランクへ渡す候補上限（上位の多様な辞書 N-best 3〜4 件をバッチ採点） */
         internal const val LOOP_DICT_RERANK_CANDS = 4
         /**
@@ -1250,16 +1256,17 @@ class ConversionEngine(private val context: Context) {
          * - 入力途中（`isPrefix=true`）では、`<in>` 末尾 2 文字以上が登録語の読みの前方一致になる語も候補に含める（priority 1）
          */
         internal fun filterLoopEntries(
-            userWords: List<Pair<String, String>>,
+            userWords: List<UserWord>,
             reading: String,
             isPrefix: Boolean,
             limit: Int = LOOP_MAX_ENTRIES,
-        ): List<Pair<String, String>> {
+        ): List<UserWord> {
             if (userWords.isEmpty() || reading.isEmpty() || limit <= 0) return emptyList()
             val normReading = normalizeKanaToHiragana(reading)
-            val matched = ArrayList<Triple<Int, Int, Pair<String, String>>>()
+            val matched = ArrayList<Triple<Int, Int, UserWord>>()
             for (pair in userWords) {
-                val (yomi, surf) = pair
+                val yomi = pair.reading
+                val surf = pair.word
                 if (yomi.isEmpty() || surf.isEmpty()) continue
                 val normYomi = normalizeKanaToHiragana(yomi)
                 if (normReading.contains(normYomi)) {
@@ -1277,8 +1284,31 @@ class ConversionEngine(private val context: Context) {
                 }
             }
             if (matched.isEmpty()) return emptyList()
-            matched.sortWith(compareBy<Triple<Int, Int, Pair<String, String>>> { it.first }.thenBy { it.second })
-            return matched.take(limit).map { it.third }
+            matched.sortWith(compareBy<Triple<Int, Int, UserWord>> { it.first }.thenBy { it.second })
+            return fitLoopEntries(matched.take(limit).map { it.third })
+        }
+
+        /**
+         * 登録語が長くなりすぎて文脈長（[N_CTX]）からあふれないようにする。1語ごとに関連語と例文を切り詰め、
+         * 全体で [budget] 文字を超える語は、例文、関連語の順に省く。読みと語も入らなければ、その語から後ろは渡さない
+         */
+        internal fun fitLoopEntries(entries: List<UserWord>, budget: Int = LOOP_ENTRY_BUDGET): List<UserWord> {
+            var left = budget
+            val out = ArrayList<UserWord>(entries.size)
+            for (e in entries) {
+                val base = e.word.length + e.reading.length + 4
+                if (base > left) break
+                left -= base
+                val related = e.related.take(LOOP_MAX_RELATED)
+                val relatedCost = related.sumOf { it.length + 1 }
+                val keepRelated = related.isNotEmpty() && relatedCost <= left
+                if (keepRelated) left -= relatedCost
+                // 途中で切れた例文は手がかりとして崩れるので、長すぎるものは使わない
+                val keepExample = e.example.isNotEmpty() && e.example.length <= LOOP_MAX_EXAMPLE_CHARS && e.example.length + 1 <= left
+                if (keepExample) left -= e.example.length + 1
+                out += e.copy(related = if (keepRelated) related else emptyList(), example = if (keepExample) e.example else "")
+            }
+            return out
         }
 
         /**
@@ -1371,4 +1401,15 @@ class ConversionEngine(private val context: Context) {
                 .map { candidates[it] }
         }
     }
+}
+
+/** 登録語を NativeLoopConverter に渡す形（語がなければすべて null） */
+internal class LoopEntries(entries: List<UserWord>) {
+    private val list = entries.takeIf { it.isNotEmpty() }
+    val surfaces: Array<String>? = list?.map { it.word }?.toTypedArray()
+    val readings: Array<String>? = list?.map { it.reading }?.toTypedArray()
+    val classes: Array<String>? = list?.map { it.cls.ifEmpty { "その他" } }?.toTypedArray()
+    val related: Array<String>? = list?.map { it.related.joinToString("\n") }?.toTypedArray()
+    val examples: Array<String>? = list?.map { it.example }?.toTypedArray()
+    val slots: IntArray? = list?.let { IntArray(it.size) { i -> i } }
 }

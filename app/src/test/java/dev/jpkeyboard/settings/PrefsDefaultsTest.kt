@@ -4,6 +4,7 @@ import android.content.SharedPreferences
 import dev.jpkeyboard.engine.Drafter
 import dev.jpkeyboard.engine.EngineConfig
 import dev.jpkeyboard.keyboard.ToolbarButton
+import dev.jpkeyboard.input.UserWord
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -58,7 +59,7 @@ class PrefsDefaultsTest {
 
         assertEquals(listOf("first", "second"), prefs.clipboardHistory)
         assertEquals(mapOf("hello" to 3, "GitHub" to 2), prefs.englishLearned)
-        assertEquals(listOf("にほんご" to "日本語", "てすと" to "テスト"), prefs.userWords)
+        assertEquals(listOf(UserWord("にほんご", "日本語"), UserWord("てすと", "テスト")), prefs.userWords)
         assertEquals(mapOf("😀" to listOf("わらう", "smile")), prefs.symbolTags)
         assertEquals(listOf("(^_^)", "(>_<)"), prefs.userKaomoji)
 
@@ -81,7 +82,7 @@ class PrefsDefaultsTest {
         val reloaded = Prefs(sp, dir)
         assertEquals(listOf("first", "second"), reloaded.clipboardHistory)
         assertEquals(mapOf("hello" to 3, "GitHub" to 2), reloaded.englishLearned)
-        assertEquals(listOf("にほんご" to "日本語", "てすと" to "テスト"), reloaded.userWords)
+        assertEquals(listOf(UserWord("にほんご", "日本語"), UserWord("てすと", "テスト")), reloaded.userWords)
         assertEquals(mapOf("😀" to listOf("わらう", "smile")), reloaded.symbolTags)
         assertEquals(listOf("(^_^)", "(>_<)"), reloaded.userKaomoji)
     }
@@ -114,13 +115,13 @@ class PrefsDefaultsTest {
         val dir = tempFolder.newFolder("store_words")
         val prefs = Prefs(sp, dir)
         val v0 = prefs.userWordsVersion
-        prefs.userWords = listOf("あい" to "愛")
+        prefs.userWords = listOf(UserWord("あい", "愛"))
         val v1 = prefs.userWordsVersion
         assertTrue(v1 > v0)
         val cachedRef = prefs.userWords
         assertSame(cachedRef, prefs.userWords)
         // 同じ内容の設定ではバージョンが増えない
-        prefs.userWords = listOf("あい" to "愛")
+        prefs.userWords = listOf(UserWord("あい", "愛"))
         assertEquals(v1, prefs.userWordsVersion)
         prefs.flush()
     }
@@ -150,7 +151,7 @@ class PrefsDefaultsTest {
         // 一般設定は初期値に戻る
         assertEquals(52, prefs.keyHeightDp)
         // 保護対象の 10 項目はすべて残る
-        assertEquals(listOf("てすと" to "テスト"), prefs.userWords)
+        assertEquals(listOf(UserWord("てすと", "テスト")), prefs.userWords)
         assertEquals(mapOf("★" to listOf("ほし")), prefs.symbolTags)
         assertEquals(listOf("(・ω・)"), prefs.userKaomoji)
         assertEquals(listOf("clip1"), prefs.clipboardHistory)

@@ -10,9 +10,9 @@ object PinnedWords {
     const val MAX = 5
 
     /** 事前に読みを正規化しておき、打鍵ごとの正規化アロケーションを省く索引 */
-    class Index(words: List<Pair<String, String>>) {
-        private val normalizedReadings: Array<String> = Array(words.size) { normalize(words[it].first) }
-        private val words: Array<String> = Array(words.size) { words[it].second }
+    class Index(words: List<UserWord>) {
+        private val normalizedReadings: Array<String> = Array(words.size) { normalize(words[it].reading) }
+        private val words: Array<String> = Array(words.size) { words[it].word }
 
         val size: Int get() = words.size
         val isEmpty: Boolean get() = words.isEmpty()
@@ -61,7 +61,7 @@ object PinnedWords {
     }
 
     /** 登録した語から事前正規化済みの [Index] を作る */
-    fun compile(words: List<Pair<String, String>>): Index = Index(words)
+    fun compile(words: List<UserWord>): Index = Index(words)
 
     fun normalize(s: String): String {
         var needsChange = false
@@ -91,7 +91,7 @@ object PinnedWords {
      * [input] で始まる読みの語。読みがちょうど同じものを先に、あとは登録順。
      * 同じ語は1回だけ出す。
      */
-    fun match(words: List<Pair<String, String>>, input: String, max: Int = MAX): List<String> {
+    fun match(words: List<UserWord>, input: String, max: Int = MAX): List<String> {
         if (max <= 0 || words.isEmpty() || input.isEmpty()) return emptyList()
         val key = normalize(input)
         if (key.isEmpty()) return emptyList()

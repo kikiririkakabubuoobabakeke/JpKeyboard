@@ -41,6 +41,10 @@ internal object NativeLoopConverter {
     external fun cancel(handle: Long)
     external fun resetContext(handle: Long)
 
+    /**
+     * 登録語（entry*）は `<ent> ⟨Ek⟩ 表記 <yomi> 読み [<sub> 関連語] [<ex> 例文] <cls:分類>` としてモデルに渡る。
+     * entryRelated は関連語を改行でつないだもの。関連語・例文は、なければ空文字
+     */
     external fun generate(
         handle: Long,
         left: String,
@@ -50,6 +54,8 @@ internal object NativeLoopConverter {
         entrySurfaces: Array<String>? = null,
         entryReadings: Array<String>? = null,
         entryClasses: Array<String>? = null,
+        entryRelated: Array<String>? = null,
+        entryExamples: Array<String>? = null,
         entrySlots: IntArray? = null,
         softPositions: IntArray? = null,
         softChars: Array<String>? = null,
@@ -74,6 +80,8 @@ internal object NativeLoopConverter {
         entrySurfaces: Array<String>? = null,
         entryReadings: Array<String>? = null,
         entryClasses: Array<String>? = null,
+        entryRelated: Array<String>? = null,
+        entryExamples: Array<String>? = null,
         entrySlots: IntArray? = null,
         softPositions: IntArray? = null,
         softChars: Array<String>? = null,
@@ -91,6 +99,12 @@ internal object NativeLoopConverter {
         right: String = "",
         reading: String,
         hyp: String = "",
+        entrySurfaces: Array<String>? = null,
+        entryReadings: Array<String>? = null,
+        entryClasses: Array<String>? = null,
+        entryRelated: Array<String>? = null,
+        entryExamples: Array<String>? = null,
+        entrySlots: IntArray? = null,
         candidates: Array<String>,
     ): FloatArray?
 }

@@ -35,6 +35,7 @@ import dev.jpkeyboard.input.CharForms
 import dev.jpkeyboard.input.Composer
 import dev.jpkeyboard.input.LatinRun
 import dev.jpkeyboard.input.PinnedWords
+import dev.jpkeyboard.input.UserWord
 import dev.jpkeyboard.input.EnglishWords
 import dev.jpkeyboard.input.UserEnglishWords
 import dev.jpkeyboard.input.SymbolReadings
@@ -128,7 +129,7 @@ class JpInputMethodService : InputMethodService() {
     /** いま出している候補（変換一覧にも使う） */
     private var currentCandidates: List<String> = emptyList()
     /** 登録した語（よみ to 語）と事前正規化済みの検索索引 */
-    private var userWords: List<Pair<String, String>> = emptyList()
+    private var userWords: List<UserWord> = emptyList()
     private var userWordsVersion: Long = -1L
     private var pinnedIndex: PinnedWords.Index = PinnedWords.Index(emptyList())
     /** 文脈除外パッケージ集合のキャッシュ（毎回の Set 演算アロケーションを防ぐ） */
@@ -583,7 +584,7 @@ class JpInputMethodService : InputMethodService() {
             userWords = words
             pinnedIndex = PinnedWords.compile(words)
             // 変換の辞書には、ひらがなの読みのものだけを渡す（数字などの読みは先頭に出すだけ）
-            engine.userWords = words.filter { (reading, _) -> reading.all { it in 'ぁ'..'ゖ' || it == 'ー' } }
+            engine.userWords = words.filter { w -> w.reading.all { it in 'ぁ'..'ゖ' || it == 'ー' } }
         }
         engine.typoCorrection = prefs.typoCorrection
     }
