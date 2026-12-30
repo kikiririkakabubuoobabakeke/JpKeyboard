@@ -645,6 +645,55 @@ void test_model_integration(const char *model_path) {
         kkc_loop_session_free(sr);
     }
 
+    // 3b. Symbols outside the vocabulary ("・", "「", "『") are byte tokens. They must not use up the length limit, which cut
+    //     the sentence short ("しごとでしられる…" -> "仕事で知"), and refine must never return broken UTF-8
+    {
+        kkc_loop_session *sb = kkc_loop_session_create_ex(m, 512, 1);
+        const char *readings[] = {
+            "しごとでしられるりっく・るーびんをぷろでゅーさーにむかえたあるばむ「",
+            "のどうろ・きどうへいようきょうにかけなおされた",
+            "をちかってじょうまえをかけるばしょがよういされており、おおいがわてつどうではこのじょうまえ・かぎをはんばいして",
+        };
+        for (const char *reading : readings) {
+            kkc_loop_request req{};
+            req.reading = reading;
+            req.omit_empty_lctx = 1;
+            req.step_bits[0] = 4; req.step_bits[1] = 4; req.step_bits[2] = 4;
+            req.n_step_bits = 3;
+            kkc_loop_refine_params rp = kkc_loop_refine_default_params();
+            rp.max_tokens = 200;
+            rp.n_alternatives = 4;
+            char ob[8192];
+            float s_ob[16];
+            const int nb = kkc_loop_refine(sb, nullptr, &req, nullptr, 0, &rp, ob, sizeof(ob), s_ob, 16, nullptr);
+            EXPECT_TRUE(nb >= 1);
+            const auto chars = [](const std::string &s) {
+                size_t c = 0;
+                for (unsigned char ch : s) c += (ch & 0xC0) != 0x80;
+                return c;
+            };
+            if (nb >= 1) {
+                std::printf("  byte-token refine: %s\n", ob);
+                EXPECT_TRUE(chars(ob) * 2 > chars(reading));
+            }
+            const char *p = ob;
+            for (int i = 0; i < nb; ++i) {
+                const std::string text = p;
+                p += text.size() + 1;
+                for (size_t k = 0; k < text.size();) {
+                    const unsigned char c = static_cast<unsigned char>(text[k]);
+                    const size_t len = c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+                    EXPECT_TRUE((c & 0xC0) != 0x80 && k + len <= text.size());
+                    for (size_t j = 1; j < len && k + j < text.size(); ++j) {
+                        EXPECT_TRUE((static_cast<unsigned char>(text[k + j]) & 0xC0) == 0x80);
+                    }
+                    k += len;
+                }
+            }
+        }
+        kkc_loop_session_free(sb);
+    }
+
 #if !defined(_WIN32)
     // 4. Verify kkc_loop_model_load_fd with non-page-aligned offset (simulating Android APK AssetFileDescriptor)
     {

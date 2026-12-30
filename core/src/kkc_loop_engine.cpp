@@ -104,6 +104,20 @@ double ms_since(std::chrono::steady_clock::time_point t0) {
 
 constexpr float kExpCutoff = -22.0f;
 
+// true when every lead byte is followed by exactly the continuation bytes it announces
+bool is_valid_utf8(std::string_view s) {
+    for (size_t i = 0; i < s.size();) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        const size_t n = c < 0x80 ? 1 : (c >= 0xC2 && c < 0xE0) ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c >= 0xF0 && c < 0xF5) ? 4 : 0;
+        if (n == 0 || i + n > s.size()) return false;
+        for (size_t k = 1; k < n; ++k) {
+            if ((static_cast<unsigned char>(s[i + k]) & 0xC0) != 0x80) return false;
+        }
+        i += n;
+    }
+    return true;
+}
+
 size_t count_utf8_chars(std::string_view s) {
     size_t n = 0;
     for (unsigned char c : s) {
@@ -351,6 +365,22 @@ struct Tokenizer {
         if (it != cls2id.end()) return it->second;
         auto ot = cls2id.find("その他");
         return ot != cls2id.end() ? ot->second : unk;
+    }
+
+    // Characters that `id` adds to the decoded text. Characters outside the vocabulary (e.g. "・", "『") are written as
+    // UTF-8 byte tokens named "<0xE3>": only the lead byte counts, never the length of the token name.
+    size_t output_chars(int32_t id, const std::string (&slot_surfaces)[16]) const {
+        if (id < 0 || static_cast<size_t>(id) >= tokens.size()) return 0;
+        const std::string &ty = types[static_cast<size_t>(id)];
+        if (ty == "byte") return ((id - byte0) & 0xC0) == 0x80 ? 0 : 1;
+        if (id == sp_newline || id == sp_tab) return 1;
+        auto sit = slot_id_to_idx.find(id);
+        if (sit != slot_id_to_idx.end() && !slot_surfaces[sit->second].empty()) {
+            return count_utf8_chars(slot_surfaces[sit->second]);
+        }
+        // Other special tokens are not written by decode()
+        if (sit == slot_id_to_idx.end() && ty != "char" && ty != "word") return 0;
+        return count_utf8_chars(tokens[static_cast<size_t>(id)]);
     }
 
     std::string decode(const std::vector<int32_t> &ids, const std::string (&slot_surfaces)[16]) const {
@@ -2570,13 +2600,7 @@ public:
                 break;
             }
             tokens.push_back(t);
-            const auto &piece = (t >= 0 && t < static_cast<int32_t>(tk.tokens.size())) ? tk.tokens[static_cast<size_t>(t)] : std::string();
-            auto slot_it = tk.slot_id_to_idx.find(t);
-            if (slot_it != tk.slot_id_to_idx.end() && !prompt_.slot_surfaces[slot_it->second].empty()) {
-                chars += kkcloop::count_utf8_chars(prompt_.slot_surfaces[slot_it->second]);
-            } else {
-                chars += kkcloop::count_utf8_chars(piece);
-            }
+            chars += tk.output_chars(t, prompt_.slot_surfaces);
             if (tokens.size() >= max_tokens || chars > max_chars) break;
             int32_t a_id[3] = {t, 0, 0};
             float a_w[3] = {1.0f, 0.0f, 0.0f};
@@ -2912,16 +2936,7 @@ int kkc_loop_refine(kkc_loop_session *verifier_session,
     size_t best_stop_len = 0;
     float best_stop_logprob = -std::numeric_limits<float>::infinity();
 
-    auto token_chars = [&](int32_t t) -> size_t {
-        auto sit = m->tok.slot_id_to_idx.find(t);
-        if (sit != m->tok.slot_id_to_idx.end() && !prompt.slot_surfaces[sit->second].empty()) {
-            return kkcloop::count_utf8_chars(prompt.slot_surfaces[sit->second]);
-        }
-        if (t >= 0 && t < static_cast<int32_t>(m->tok.tokens.size())) {
-            return kkcloop::count_utf8_chars(m->tok.tokens[static_cast<size_t>(t)]);
-        }
-        return 1;
-    };
+    auto token_chars = [&](int32_t t) -> size_t { return m->tok.output_chars(t, prompt.slot_surfaces); };
 
 
     auto observe = [&](const float *lg) -> int32_t {
@@ -3133,6 +3148,11 @@ int kkc_loop_refine(kkc_loop_session *verifier_session,
     // Preserve prompt KV prefix cleanly for subsequent incremental keystrokes!
     v_track.finish_prompt_only();
     if (d_track) d_track->finish_prompt_only();
+
+    // A byte-token character may be left unfinished (e.g. "錠前<0xE3><0x83>鍵"). Never show such broken text
+    entries.erase(std::remove_if(entries.begin(), entries.end(),
+                                 [](const ScoredEntry &e) { return !kkcloop::is_valid_utf8(e.text); }),
+                  entries.end());
 
     std::stable_sort(entries.begin(), entries.end(),
                      [](const ScoredEntry &a, const ScoredEntry &b) { return a.score > b.score; });

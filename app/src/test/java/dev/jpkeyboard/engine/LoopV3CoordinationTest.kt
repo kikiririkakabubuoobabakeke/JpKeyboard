@@ -186,6 +186,14 @@ class LoopV3CoordinationTest {
     }
 
     @Test
+    fun loopMaxTokensLeavesRoomForLongReadings() {
+        assertEquals(12, ConversionEngine.loopMaxTokens(2))
+        // 90文字の読み。以前の上限 64 では文の途中で切れていた
+        assertEquals(188, ConversionEngine.loopMaxTokens(90))
+        assertEquals(256, ConversionEngine.loopMaxTokens(400))
+    }
+
+    @Test
     fun fitLoopEntriesDropsDetailsBeforeWords() {
         val rich = UserWord("みなと", "湊", "人名", listOf("友達", "同僚"), "湊と一緒に帰った")
         assertEquals(listOf(rich), ConversionEngine.fitLoopEntries(listOf(rich)))

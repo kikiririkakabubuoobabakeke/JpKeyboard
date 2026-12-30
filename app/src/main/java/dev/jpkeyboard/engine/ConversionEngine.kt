@@ -704,7 +704,7 @@ class ConversionEngine(private val context: Context) {
         if (lh == 0L || latest.get() != id) return
         val loopModel = config.loopModel
         val isStandalone = loopModel.standalone
-        val maxTokens = (reading.length * 2 + 8).coerceAtMost(64)
+        val maxTokens = loopMaxTokens(reading.length)
         val dict = dictionary
         val systemDict = !isStandalone && useDictionary && hasSystemDictionary
         val dictScores = FloatArray(DICTIONARY_LISTED)
@@ -1222,6 +1222,11 @@ class ConversionEngine(private val context: Context) {
         private val LOOP_FINAL_BITS = intArrayOf(4, 4, 4)
         /** Looped v3 の <ent> スロット上限（読み一致のみ注入するため通常 0〜3 件） */
         internal const val LOOP_MAX_ENTRIES = 8
+        /**
+         * Looped の1候補の長さの上限。「・」のように語彙にない文字は1文字で3トークン使う。上限に当たると文が途中で切れるので、
+         * 長い読みでも読みの2倍を残す（文脈長 [N_CTX] に入る分にはエンジン側で切り詰める）
+         */
+        internal fun loopMaxTokens(readingLength: Int): Int = (readingLength * 2 + 8).coerceAtMost(256)
         /** <ent> 全体の文字数の目安。文脈（左40・右32）、読み、辞書の候補、出力と合わせて [N_CTX] に収まるように決めた */
         internal const val LOOP_ENTRY_BUDGET = 128
         internal const val LOOP_MAX_RELATED = 5
