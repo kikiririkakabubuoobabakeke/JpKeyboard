@@ -84,6 +84,7 @@ typedef struct {
     int reuse_kv_across_bits;           /* 0 = require matching step_bits to reuse KV; 1 = reuse even across bits */
     int allow_unprompted_punct;         /* 0 = suppress 、。！？!? absent from reading (default); 1 = allow */
     int filter_entries_by_reading;      /* 0 = pass all entries verbatim (default); 1 = filter to reading match */
+    int omit_empty_lctx;                /* 0 = always emit <lctx> (v3/v4 default); 1 = omit <lctx> when left_context is empty (v5 standalone) */
 } kkc_loop_request;
 
 typedef struct {

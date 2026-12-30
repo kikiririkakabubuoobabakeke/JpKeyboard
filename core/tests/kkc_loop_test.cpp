@@ -614,6 +614,34 @@ void test_model_integration(const char *model_path) {
         EXPECT_TRUE(t_rc2.prompt_tokens > t_null.prompt_tokens);
         std::printf("  rctx test: none=%s(ptok=%d) | +の選択肢=%s(ptok=%d) | +な結果=%s(ptok=%d)\n",
                     ob_null, t_null.prompt_tokens, ob_rc1, t_rc1.prompt_tokens, ob_rc2, t_rc2.prompt_tokens);
+
+        // 3c. Verify omit_empty_lctx: reduces prompt_tokens by 1 when left_context is empty,
+        //     unchanged when left_context is non-empty
+        kkc_loop_session_reset(sr);
+        kkc_loop_request r_omit = r_null;
+        r_omit.omit_empty_lctx = 1;
+        char ob_omit[256];
+        float s_omit[1];
+        kkc_loop_timing t_omit{};
+        int n4 = kkc_loop_convert(sr, &r_omit, &dp, ob_omit, sizeof(ob_omit), s_omit, 1, &t_omit);
+        EXPECT_TRUE(n4 >= 1);
+        EXPECT_TRUE(t_omit.prompt_tokens == t_null.prompt_tokens - 1);
+
+        kkc_loop_session_reset(sr);
+        kkc_loop_request r_lctx0 = r_null;
+        r_lctx0.left_context = "それ";
+        r_lctx0.omit_empty_lctx = 0;
+        kkc_loop_timing t_l0{}, t_l1{};
+        int n5 = kkc_loop_convert(sr, &r_lctx0, &dp, ob_omit, sizeof(ob_omit), s_omit, 1, &t_l0);
+        EXPECT_TRUE(n5 >= 1);
+        kkc_loop_session_reset(sr);
+        kkc_loop_request r_lctx1 = r_lctx0;
+        r_lctx1.omit_empty_lctx = 1;
+        int n6 = kkc_loop_convert(sr, &r_lctx1, &dp, ob_omit, sizeof(ob_omit), s_omit, 1, &t_l1);
+        EXPECT_TRUE(n6 >= 1);
+        EXPECT_TRUE(t_l0.prompt_tokens == t_l1.prompt_tokens);
+        std::printf("  omit_empty_lctx test: empty(0->%d, 1->%d) non-empty(0->%d, 1->%d)\n",
+                    t_null.prompt_tokens, t_omit.prompt_tokens, t_l0.prompt_tokens, t_l1.prompt_tokens);
         kkc_loop_session_free(sr);
     }
 

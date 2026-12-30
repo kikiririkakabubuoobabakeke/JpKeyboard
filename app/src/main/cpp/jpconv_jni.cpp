@@ -627,11 +627,12 @@ namespace {
 jpconv_loop_engine *loop_handle(jlong h) { return reinterpret_cast<jpconv_loop_engine *>(h); }
 
 void fill_loop_params(JNIEnv *env, jpconv_loop_params &p, jint threads, jint maxCtx, jboolean fp16Kv,
-                      jintArray prefixBits, jintArray finalBits) {
+                      jintArray prefixBits, jintArray finalBits, jboolean omitEmptyLctx) {
     p = jpconv_loop_default_params();
     p.n_threads = threads > 0 ? threads : 4;
     p.max_ctx = maxCtx > 0 ? maxCtx : 512;
     p.fp16_kv = fp16Kv ? 1 : 0;
+    p.omit_empty_lctx = omitEmptyLctx ? 1 : 0;
     if (prefixBits) {
         const jsize n = std::min<jsize>(8, env->GetArrayLength(prefixBits));
         if (n > 0) {
@@ -773,11 +774,12 @@ bool parse_loop_inputs(JNIEnv *env,
 
 JNIEXPORT jlong JNICALL
 Java_dev_jpkeyboard_engine_NativeLoopConverter_load(JNIEnv *env, jobject, jstring path, jint threads, jint maxCtx,
-                                                  jboolean fp16Kv, jintArray prefixBits, jintArray finalBits) {
+                                                  jboolean fp16Kv, jintArray prefixBits, jintArray finalBits,
+                                                  jboolean omitEmptyLctx) {
     if (!path) return 0;
     const std::string p_str = to_utf8(env, path);
     jpconv_loop_params params{};
-    fill_loop_params(env, params, threads, maxCtx, fp16Kv, prefixBits, finalBits);
+    fill_loop_params(env, params, threads, maxCtx, fp16Kv, prefixBits, finalBits, omitEmptyLctx);
     if (env->ExceptionCheck()) return 0;
     return reinterpret_cast<jlong>(jpconv_loop_load(p_str.c_str(), &params));
 }
@@ -785,10 +787,11 @@ Java_dev_jpkeyboard_engine_NativeLoopConverter_load(JNIEnv *env, jobject, jstrin
 JNIEXPORT jlong JNICALL
 Java_dev_jpkeyboard_engine_NativeLoopConverter_loadFd(JNIEnv *env, jobject, jint fd, jlong offset, jlong length,
                                                     jint threads, jint maxCtx, jboolean fp16Kv,
-                                                    jintArray prefixBits, jintArray finalBits) {
+                                                    jintArray prefixBits, jintArray finalBits,
+                                                    jboolean omitEmptyLctx) {
     if (fd < 0 || offset < 0) return 0;
     jpconv_loop_params params{};
-    fill_loop_params(env, params, threads, maxCtx, fp16Kv, prefixBits, finalBits);
+    fill_loop_params(env, params, threads, maxCtx, fp16Kv, prefixBits, finalBits, omitEmptyLctx);
     if (env->ExceptionCheck()) return 0;
     return reinterpret_cast<jlong>(jpconv_loop_load_fd(fd, static_cast<int64_t>(offset),
                                                        static_cast<int64_t>(length), &params));

@@ -28,6 +28,7 @@ typedef struct {
     int n_prefix_bits;
     int final_bits[8];
     int n_final_bits;
+    int omit_empty_lctx; /* 1 = omit <lctx> when left_context is empty (v5 standalone); 0 = always emit (v3/v4) */
 } jpconv_loop_params;
 
 jpconv_loop_params jpconv_loop_default_params(void);

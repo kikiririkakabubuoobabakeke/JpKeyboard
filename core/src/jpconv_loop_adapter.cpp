@@ -26,6 +26,7 @@ jpconv_loop_params jpconv_loop_default_params(void) {
     p.n_prefix_bits = 3;
     p.final_bits[0] = 4; p.final_bits[1] = 4; p.final_bits[2] = 4;
     p.n_final_bits = 3;
+    p.omit_empty_lctx = 0;
     return p;
 }
 
@@ -126,6 +127,7 @@ int jpconv_loop_generate(jpconv_loop_engine *engine,
     req.reuse_kv_across_bits = 0;
     req.allow_unprompted_punct = 0;
     req.filter_entries_by_reading = 1;
+    req.omit_empty_lctx = engine->params.omit_empty_lctx ? 1 : 0;
     fill_request_bits(engine, is_prefix, req);
 
     kkc_loop_decode_params dp = kkc_loop_decode_default_params();
@@ -167,6 +169,7 @@ int jpconv_loop_refine(jpconv_loop_engine *engine,
     req.reuse_kv_across_bits = 0;
     req.allow_unprompted_punct = 0;
     req.filter_entries_by_reading = 1;
+    req.omit_empty_lctx = engine->params.omit_empty_lctx ? 1 : 0;
     fill_request_bits(engine, is_prefix, req);
 
     kkc_loop_refine_params rp = kkc_loop_refine_default_params();
@@ -201,6 +204,7 @@ int jpconv_loop_score(jpconv_loop_engine *engine,
     req.is_prefix = 0;
     req.reuse_prefix_kv = 1;
     req.filter_entries_by_reading = 1;
+    req.omit_empty_lctx = engine->params.omit_empty_lctx ? 1 : 0;
     fill_request_bits(engine, 0, req);
     return kkc_loop_score(engine->session, &req, candidates, n_candidates, scores);
 }

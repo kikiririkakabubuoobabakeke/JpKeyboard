@@ -122,7 +122,7 @@ int run_parity(kkc_loop_model *model, const char *in_path, const char *out_path)
     return 0;
 }
 
-int run_testset(kkc_loop_model *model, const char *set_path, const std::vector<int> &bits, int beam) {
+int run_testset(kkc_loop_model *model, const char *set_path, const std::vector<int> &bits, int beam, int omit_empty_lctx = 0) {
     std::ifstream in(set_path, std::ios::binary);
     if (!in) { std::fprintf(stderr, "Failed to open testset: %s\n", set_path); return 1; }
 
@@ -152,6 +152,7 @@ int run_testset(kkc_loop_model *model, const char *set_path, const std::vector<i
         req.reading = reading.c_str();
         req.is_prefix = 0;
         req.reuse_prefix_kv = 0;
+        req.omit_empty_lctx = omit_empty_lctx;
         req.n_step_bits = static_cast<int>(std::min<size_t>(8, bits.size()));
         for (int i = 0; i < req.n_step_bits; ++i) req.step_bits[i] = bits[static_cast<size_t>(i)];
 
@@ -192,7 +193,7 @@ int run_testset(kkc_loop_model *model, const char *set_path, const std::vector<i
     return 0;
 }
 
-int run_benchmark(kkc_loop_model *model, const std::vector<std::vector<int>> &schedules, int iters, int beam) {
+int run_benchmark(kkc_loop_model *model, const std::vector<std::vector<int>> &schedules, int iters, int beam, int omit_empty_lctx = 0) {
     struct BenchCase {
         const char *lctx;
         const char *reading;
@@ -228,6 +229,7 @@ int run_benchmark(kkc_loop_model *model, const std::vector<std::vector<int>> &sc
             kkc_loop_request req{};
             req.left_context = cases[c].lctx;
             req.reading = cases[c].reading;
+            req.omit_empty_lctx = omit_empty_lctx;
             req.n_step_bits = static_cast<int>(bits.size());
             for (int i = 0; i < req.n_step_bits; ++i) req.step_bits[i] = bits[static_cast<size_t>(i)];
             kkc_loop_decode_params dp{beam, 48, 1};
@@ -722,6 +724,7 @@ int main(int argc, char **argv) {
     int nbest = 1;
     int max_tokens = 64;
     int is_prefix = 0;
+    int omit_empty_lctx = 0;
     bool do_bench = false;
     bool do_bench_zenz = false;
     int bench_iters = 5;
@@ -742,6 +745,7 @@ int main(int argc, char **argv) {
         else if (!std::strcmp(argv[i], "--nbest") && i + 1 < argc) nbest = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--max-tokens") && i + 1 < argc) max_tokens = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--prefix")) is_prefix = 1;
+        else if (!std::strcmp(argv[i], "--no-empty-lctx")) omit_empty_lctx = 1;
         else if (!std::strcmp(argv[i], "--bench")) do_bench = true;
         else if (!std::strcmp(argv[i], "--bench-zenz")) do_bench_zenz = true;
         else if (!std::strcmp(argv[i], "--iters") && i + 1 < argc) bench_iters = std::atoi(argv[++i]);
@@ -772,10 +776,10 @@ int main(int argc, char **argv) {
         if (bit_schedules.empty()) {
             bit_schedules = {{4, 4, 4}, {3, 2, 4}, {2, 2, 2}};
         }
-        rc = run_benchmark(model, bit_schedules, bench_iters, beam);
+        rc = run_benchmark(model, bit_schedules, bench_iters, beam, omit_empty_lctx);
     } else if (testset_path) {
         std::vector<int> bits = bit_schedules.empty() ? std::vector<int>{4, 4, 4} : bit_schedules[0];
-        rc = run_testset(model, testset_path, bits, beam);
+        rc = run_testset(model, testset_path, bits, beam, omit_empty_lctx);
     } else if (reading) {
         kkc_loop_session *sess = kkc_loop_session_create(model, 512);
         std::vector<kkc_loop_entry> c_entries;
@@ -798,6 +802,7 @@ int main(int argc, char **argv) {
         req.entries = c_entries.empty() ? nullptr : c_entries.data();
         req.n_entries = static_cast<int>(c_entries.size());
         req.is_prefix = is_prefix;
+        req.omit_empty_lctx = omit_empty_lctx;
         if (!bit_schedules.empty()) {
             req.n_step_bits = static_cast<int>(std::min<size_t>(8, bit_schedules[0].size()));
             for (int i = 0; i < req.n_step_bits; ++i) req.step_bits[i] = bit_schedules[0][static_cast<size_t>(i)];

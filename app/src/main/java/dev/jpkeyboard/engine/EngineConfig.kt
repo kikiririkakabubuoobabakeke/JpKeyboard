@@ -14,10 +14,15 @@ enum class Drafter(val model: ZenzModel?) {
     DICTIONARY(null),
 }
 
-/** 同梱 Looped Transformer MatQuant モデル（既定は 25M v4 右文脈対応、設定で 76M v3.2 へ切替可能） */
-enum class LoopModel(val assetName: String, val supportsRightContext: Boolean) {
-    M25_V4("kkc_loop_25m_v4_matquant.kkcl", supportsRightContext = true),
-    M76_V32("kkc_loop_76m_v32_matquant.kkcl", supportsRightContext = false),
+/** 同梱 Looped Transformer MatQuant モデル（既定は 25M v5 単体出力モデル、設定で 76M v3.2 へ切替可能） */
+enum class LoopModel(
+    val assetName: String,
+    val supportsRightContext: Boolean,
+    val omitEmptyLctx: Boolean,
+    val standalone: Boolean,
+) {
+    M25_V5("kkc_loop_25m_v5_standalone_matquant.kkcl", supportsRightContext = true, omitEmptyLctx = true, standalone = true),
+    M76_V32("kkc_loop_76m_v32_matquant.kkcl", supportsRightContext = false, omitEmptyLctx = false, standalone = false),
 }
 
 /**
@@ -34,8 +39,8 @@ data class EngineConfig(
     val rewriter: ZenzModel,
     /** true のときは zenz GGUF の代わりに同梱の Looped Transformer MatQuant (.kkcl) を使う */
     val useLoopModel: Boolean = false,
-    /** [useLoopModel] == true のときに使用する Looped モデル（25M v4 既定 / 76M v3.2） */
-    val loopModel: LoopModel = LoopModel.M25_V4,
+    /** [useLoopModel] == true のときに使用する Looped モデル（25M v5 単体・既定 / 76M v3.2） */
+    val loopModel: LoopModel = LoopModel.M25_V5,
 ) {
 
     /** 読み込む zenz GGUF モデル（Looped KKC モード時は不要） */
@@ -44,7 +49,7 @@ data class EngineConfig(
 
     /** 設定画面の「変換の構成」で選べる組み合わせ。値は preferences.xml の engine_config と同じ */
     enum class Preset(val config: EngineConfig?) {
-        /** Looped Transformer 25M v4 MatQuant（右文脈 <rctx> 対応＋クリーン日本語 72%＋辞書協調・29.7MiB、既定） */
+        /** Looped Transformer 25M v5 Standalone MatQuant（単体出力・空 `<lctx>` 省略・`<rctx>` 右文脈対応・29.8MiB、既定） */
         LOOP_MATQUANT(LOOP_DEFAULT),
         /** Looped Transformer 76M v3.2 MatQuant（左文脈強化＋Counter-<hyp>＋辞書協調・93.3MiB、大容量高精度） */
         LOOP_MATQUANT_76M(LOOP_76M),
@@ -60,7 +65,7 @@ data class EngineConfig(
 
     companion object {
         // Preset から参照するので、Preset を使わずに作る（Preset から先に読み込まれると、循環して null になる）
-        val LOOP_DEFAULT = EngineConfig(Drafter.DICTIONARY, null, ZenzModel.XSMALL, useLoopModel = true, loopModel = LoopModel.M25_V4)
+        val LOOP_DEFAULT = EngineConfig(Drafter.DICTIONARY, null, ZenzModel.XSMALL, useLoopModel = true, loopModel = LoopModel.M25_V5)
         val LOOP_76M = EngineConfig(Drafter.DICTIONARY, null, ZenzModel.XSMALL, useLoopModel = true, loopModel = LoopModel.M76_V32)
         val ZENZ_DEFAULT = EngineConfig(Drafter.XSMALL, ZenzModel.SMALL, ZenzModel.XSMALL)
         val DEFAULT = LOOP_DEFAULT

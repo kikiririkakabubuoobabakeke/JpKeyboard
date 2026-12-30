@@ -256,6 +256,7 @@ class ConversionEngine(private val context: Context) {
                             NativeLoopConverter.loadFd(
                                 fd, offset, length, threads, N_CTX,
                                 fp16Kv = true, prefixBits = LOOP_PREFIX_BITS, finalBits = LOOP_FINAL_BITS,
+                                omitEmptyLctx = loopModel.omitEmptyLctx,
                             )
                         } ?: 0L
                         if (direct == 0L) allDirect = false
@@ -266,6 +267,7 @@ class ConversionEngine(private val context: Context) {
                                 ModelFiles.ensureLoopModel(context, loopModel).absolutePath,
                                 threads, N_CTX,
                                 fp16Kv = true, prefixBits = LOOP_PREFIX_BITS, finalBits = LOOP_FINAL_BITS,
+                                omitEmptyLctx = loopModel.omitEmptyLctx,
                             )
                         }
                         check(h != 0L) { "failed to load $assetName" }
@@ -567,7 +569,7 @@ class ConversionEngine(private val context: Context) {
             val scorer = if (isLoop) 0L else (handles[config.verifier ?: return@execute] ?: return@execute)
             if (isLoop && lh == 0L) return@execute
             val dict = dictionary
-            val extra = if (addDictionary && dict != 0L && useDictionary && hasSystemDictionary) {
+            val extra = if (addDictionary && !(isLoop && config.loopModel.standalone) && dict != 0L && useDictionary && hasSystemDictionary) {
                 NativeConverter.dictConvert(dict, reading, DICTIONARY_LISTED, null)?.filter { it !in candidates }.orEmpty()
             } else {
                 emptyList()
@@ -700,11 +702,13 @@ class ConversionEngine(private val context: Context) {
     ) {
         val lh = loopHandle
         if (lh == 0L || latest.get() != id) return
+        val loopModel = config.loopModel
+        val isStandalone = loopModel.standalone
         val maxTokens = (reading.length * 2 + 8).coerceAtMost(64)
         val dict = dictionary
-        val systemDict = useDictionary && hasSystemDictionary
+        val systemDict = !isStandalone && useDictionary && hasSystemDictionary
         val dictScores = FloatArray(DICTIONARY_LISTED)
-        val allFromDict = if (dict != 0L && (systemDict || userWords.isNotEmpty())) {
+        val allFromDict = if (!isStandalone && dict != 0L && (systemDict || userWords.isNotEmpty())) {
             NativeConverter.dictConvert(dict, reading, DICTIONARY_LISTED, dictScores)?.toList().orEmpty()
         } else {
             emptyList()
@@ -757,7 +761,7 @@ class ConversionEngine(private val context: Context) {
             }
         }
 
-        val loopRight = if (config.loopModel.supportsRightContext) sanitizeLoopRightContext(rightContext) else ""
+        val loopRight = if (loopModel.supportsRightContext) sanitizeLoopRightContext(rightContext) else ""
         // 直前打鍵の変換結果（同じ文脈で読みが伸びているときは投機的ドラフトとして 0ms で使える）
         val prevDraft = if (lastLoopLeft == leftContext && lastLoopRight == loopRight && lastLoopTop.isNotEmpty() &&
             lastLoopReading.isNotEmpty() && reading.startsWith(lastLoopReading)
@@ -766,15 +770,19 @@ class ConversionEngine(private val context: Context) {
         } else {
             null
         }
-        val dictHyp = allFromDict.firstOrNull().orEmpty()
+        val dictHyp = if (isStandalone) "" else allFromDict.firstOrNull().orEmpty()
 
         // 1. 下書き（高速 [2,2,2] prefix、専用 prefix_session で <hyp> なし KV キャッシュ維持）。
-        //    immediate / ライブ変換の下書き非表示時は省き、zenz の DICT_SMALL_LITE と同じく辞書/直前結果を下書きに使う
+        //    immediate / ライブ変換の下書き非表示時は省く（v5 standalone は辞書下書きを使わずモデル単体）
         var stage1Top: String? = null
         if (!immediate && !draftForVerifierOnly) {
             val t0 = SystemClock.elapsedRealtime()
             val draftScores = FloatArray(MAX_CANDIDATES)
-            val initDrafts = listOfNotNull(prevDraft).ifEmpty { allFromDict.take(1) }
+            val initDrafts = if (isStandalone) {
+                listOfNotNull(prevDraft)
+            } else {
+                listOfNotNull(prevDraft).ifEmpty { allFromDict.take(1) }
+            }
             val raw = NativeLoopConverter.refine(
                 lh, leftContext, "", reading, "",
                 packedPrefix.surfaces, packedPrefix.readings, packedPrefix.classes,
@@ -794,15 +802,17 @@ class ConversionEngine(private val context: Context) {
                 lastLoopTop = stage1Top
             }
             val draftCands = when {
+                isStandalone -> kept.ifEmpty { listOf(reading) }
                 dictionaryFirst && listedDict.isNotEmpty() -> (listedDict.take(DICTIONARY_FIRST_CANDIDATES) + kept).distinct()
                 kept.isNotEmpty() -> kept
                 else -> listedDict.ifEmpty { listOf(reading) }
             }
-            Log.d(TAG, "loop draft [2,2,2] ${SystemClock.elapsedRealtime() - t0}ms len=${reading.length} ctx=${leftContext.length} rctx=${loopRight.length} soft=${softPositions?.size ?: 0} ent=${prefixEntries.size} n=${draftCands.size}")
+            Log.d(TAG, "loop draft [2,2,2] standalone=$isStandalone ${SystemClock.elapsedRealtime() - t0}ms len=${reading.length} ctx=${leftContext.length} rctx=${loopRight.length} soft=${softPositions?.size ?: 0} ent=${prefixEntries.size} n=${draftCands.size}")
             deliver(id, Result(reading, draftCands, reranked = false), onResult)
         }
 
-        // 2. 確定変換（辞書 1-best を <hyp> へ、右文脈を <rctx> へ注入し、辞書 N-best＋ニューラル候補を共有 KV 上で一括検証・再ランク @ [4,4,4]）
+        // 2. 確定変換（v5 standalone は <hyp> なし・辞書リランキングなしのモデル単体デコード @ [4,4,4]、
+        //    v3.2 は辞書 1-best を <hyp> へ注入し辞書 N-best＋ニューラル候補を共有 KV 上で一括検証・再ランク）
         val wait = if (immediate) 0L else (rerankDelayMs - (SystemClock.elapsedRealtime() - requestedAt)).coerceAtLeast(0L)
         val future = worker.schedule({
             if (latest.get() != id) return@schedule
@@ -810,7 +820,11 @@ class ConversionEngine(private val context: Context) {
             if (curLh == 0L) return@schedule
             val t1 = SystemClock.elapsedRealtime()
             val nAlts = if (branches > BRANCHES) 6 else ALTERNATIVES
-            val refineDrafts = buildLoopDictRerankDrafts(reading, allFromDict, stage1Top, prevDraft)
+            val refineDrafts = if (isStandalone) {
+                listOfNotNull(stage1Top, prevDraft).distinct()
+            } else {
+                buildLoopDictRerankDrafts(reading, allFromDict, stage1Top, prevDraft)
+            }
             val finalScores = FloatArray(MAX_CANDIDATES)
             val raw = NativeLoopConverter.refine(
                 curLh, leftContext, loopRight, reading, dictHyp,
@@ -826,27 +840,33 @@ class ConversionEngine(private val context: Context) {
                 .filter { finalScores[it] >= best - DROP_MARGIN }
                 .map { raw[it] to finalScores[it] }
             val softUncertainty = if (softPositions != null && softPositions.isNotEmpty()) 1f else 0f
-            val kept = applyLoopFaithfulnessGuardrail(
-                candidates = keptPairs.map { it.first },
-                scores = keptPairs.map { it.second },
-                reading = reading,
-                dictCandidates = if (systemDict) allFromDict else emptyList(),
-                dictScores = if (systemDict) dictScores else FloatArray(0),
-                hasActiveUserEntry = finalEntries.isNotEmpty(),
-                softUncertainty = softUncertainty,
-            )
+            val kept = if (isStandalone) {
+                keptPairs.map { it.first }
+            } else {
+                applyLoopFaithfulnessGuardrail(
+                    candidates = keptPairs.map { it.first },
+                    scores = keptPairs.map { it.second },
+                    reading = reading,
+                    dictCandidates = if (systemDict) allFromDict else emptyList(),
+                    dictScores = if (systemDict) dictScores else FloatArray(0),
+                    hasActiveUserEntry = finalEntries.isNotEmpty(),
+                    softUncertainty = softUncertainty,
+                )
+            }
             if (kept.isNotEmpty()) {
                 lastLoopLeft = leftContext
                 lastLoopRight = loopRight
                 lastLoopReading = reading
                 lastLoopTop = kept[0]
             }
-            val candidates = if (dictionaryFirst && listedDict.isNotEmpty()) {
+            val candidates = if (isStandalone) {
+                kept.ifEmpty { listOf(reading) }.distinct()
+            } else if (dictionaryFirst && listedDict.isNotEmpty()) {
                 (listedDict.take(DICTIONARY_FIRST_CANDIDATES) + kept).distinct()
             } else {
                 (kept + if (systemDict) listedDict else emptyList()).ifEmpty { listOf(reading) }.distinct()
             }
-            Log.d(TAG, "loop refine [4,4,4] hyp=${dictHyp.length} rctx=${loopRight.length} alts=$nAlts drafts=${refineDrafts.size} ent=${finalEntries.size} ${SystemClock.elapsedRealtime() - t1}ms len=${reading.length} ctx=${leftContext.length} n=${candidates.size}")
+            Log.d(TAG, "loop refine [4,4,4] standalone=$isStandalone hyp=${dictHyp.length} rctx=${loopRight.length} alts=$nAlts drafts=${refineDrafts.size} ent=${finalEntries.size} ${SystemClock.elapsedRealtime() - t1}ms len=${reading.length} ctx=${leftContext.length} n=${candidates.size}")
             val refinedClause = liveClause(dict, clauseOf, reading, kept.ifEmpty { candidates })
             deliver(id, Result(reading, candidates, reranked = true, clause = refinedClause), onResult, key)
         }, wait, TimeUnit.MILLISECONDS)

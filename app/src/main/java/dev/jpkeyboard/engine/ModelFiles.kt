@@ -15,8 +15,8 @@ internal object ModelFiles {
     /** azooKey の辞書を1つにまとめたファイル（tools/pack_dictionary.py で作る）。入れていなければ辞書なしで動く */
     const val DICTIONARY_ASSET = "azookey-dict.jpdict"
 
-    /** 同梱 Looped Transformer MatQuant 既定モデル（25M v4 右文脈対応・無圧縮 APK mmap 対応） */
-    val LOOP_MODEL_ASSET: String = LoopModel.M25_V4.assetName
+    /** 同梱 Looped Transformer MatQuant 既定モデル（25M v5 単体出力・無圧縮 APK mmap 対応） */
+    val LOOP_MODEL_ASSET: String = LoopModel.M25_V5.assetName
 
     /**
      * APK の中の assetName を開いて、block に（fd、APK の中での始まりの位置、長さ）を渡す。fd は block の間だけ使える。
@@ -44,7 +44,7 @@ internal object ModelFiles {
 
     fun ensure(context: Context, model: ZenzModel): File = ensure(context, model.assetName)
 
-    fun ensureLoopModel(context: Context, model: LoopModel = LoopModel.M25_V4): File = ensure(context, model.assetName)
+    fun ensureLoopModel(context: Context, model: LoopModel = LoopModel.M25_V5): File = ensure(context, model.assetName)
 
     /** 辞書が同梱されていなければ null */
     fun ensureDictionary(context: Context): File? =

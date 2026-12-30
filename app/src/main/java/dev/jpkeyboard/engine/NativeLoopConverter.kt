@@ -20,6 +20,7 @@ internal object NativeLoopConverter {
         fp16Kv: Boolean = true,
         prefixBits: IntArray = intArrayOf(2, 2, 2),
         finalBits: IntArray = intArrayOf(4, 4, 4),
+        omitEmptyLctx: Boolean = false,
     ): Long
 
     /**
@@ -35,6 +36,7 @@ internal object NativeLoopConverter {
         fp16Kv: Boolean = true,
         prefixBits: IntArray = intArrayOf(2, 2, 2),
         finalBits: IntArray = intArrayOf(4, 4, 4),
+        omitEmptyLctx: Boolean = false,
     ): Long
 
     external fun free(handle: Long)

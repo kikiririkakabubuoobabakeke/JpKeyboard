@@ -1578,12 +1578,15 @@ EncodedPrompt encode_request(const kkc_loop_model *m, const kkc_loop_request *re
         }
     }
 
-    // <lctx> ...
-    push_tok(tk.sp_lctx, KKC_SEG_LCTX);
-    if (req->left_context && *req->left_context) {
-        std::vector<int32_t> tmp;
-        tk.encode_text(req->left_context, tmp);
-        push_vec(tmp, KKC_SEG_LCTX);
+    // <lctx> ... (optionally omitted when empty for v5 standalone / corpus_v2 SFT models)
+    const bool has_lctx = (req->left_context && *req->left_context);
+    if (has_lctx || !req->omit_empty_lctx) {
+        push_tok(tk.sp_lctx, KKC_SEG_LCTX);
+        if (has_lctx) {
+            std::vector<int32_t> tmp;
+            tk.encode_text(req->left_context, tmp);
+            push_vec(tmp, KKC_SEG_LCTX);
+        }
     }
 
     // Optional <reserved_4> (v4 <rctx>) right context in KKC_SEG_LCTX (up to 48 tokens; 0 tokens when empty)

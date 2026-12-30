@@ -1,7 +1,7 @@
 <resources>
     <!-- engine/EngineConfig.kt の Preset と同じ並び -->
     <string-array name="engine_config_labels">
-        <item>Looped 25M v4 (右文脈・標準)</item>
+        <item>Looped 25M v5 (単体・標準)</item>
         <item>Looped 76M v3.2 (高精度)</item>
         <item>精度重視 (zenz)</item>
         <item>速さ重視 (zenz)</item>

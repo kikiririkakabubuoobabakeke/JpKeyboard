@@ -56,8 +56,8 @@ internal object Benchmark {
     private fun measureLoop(context: Context, model: LoopModel, threads: Int) {
         val t0 = SystemClock.elapsedRealtime()
         val loop = ModelFiles.withAsset(context, model.assetName) { fd, offset, length ->
-            NativeLoopConverter.loadFd(fd, offset, length, threads, ConversionEngine.N_CTX, true, intArrayOf(2, 2, 2), intArrayOf(4, 4, 4))
-        } ?: NativeLoopConverter.load(ModelFiles.ensureLoopModel(context, model).absolutePath, threads, ConversionEngine.N_CTX, true, intArrayOf(2, 2, 2), intArrayOf(4, 4, 4))
+            NativeLoopConverter.loadFd(fd, offset, length, threads, ConversionEngine.N_CTX, true, intArrayOf(2, 2, 2), intArrayOf(4, 4, 4), model.omitEmptyLctx)
+        } ?: NativeLoopConverter.load(ModelFiles.ensureLoopModel(context, model).absolutePath, threads, ConversionEngine.N_CTX, true, intArrayOf(2, 2, 2), intArrayOf(4, 4, 4), model.omitEmptyLctx)
         Log.i(TAG, "loop ${model.name} threads=$threads load ${SystemClock.elapsedRealtime() - t0}ms ok=${loop != 0L}")
         if (loop == 0L) return
         val dictFile = ModelFiles.ensureDictionary(context)
