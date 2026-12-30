@@ -57,4 +57,32 @@ class LatinRunTest {
         run.onDeleted(0, 0)
         assertFalse(run.active)
     }
+
+    @Test fun directRunStaysActiveUntilAllTypedCharsAreDeleted() {
+        val run = LatinRun()
+        run.beginDirect()
+        assertTrue(run.active)
+        assertTrue(run.isDirect)
+        run.onDirectTyped(1) // M
+        run.onDirectTyped(1) // a
+        run.onDirectTyped(1) // c
+        run.onDirectDeleted(1) // Ma
+        assertTrue(run.active)
+        run.onDirectDeleted(1) // M
+        assertTrue(run.active)
+        run.onDirectDeleted(1) // empty -> back to kana
+        assertFalse(run.active)
+        assertFalse(run.isDirect)
+    }
+
+    @Test fun directRunEndResetsState() {
+        val run = LatinRun()
+        run.beginDirect()
+        run.onDirectTyped(2)
+        run.end()
+        assertFalse(run.active)
+        assertFalse(run.isDirect)
+        run.onDirectDeleted(1)
+        assertFalse(run.active)
+    }
 }

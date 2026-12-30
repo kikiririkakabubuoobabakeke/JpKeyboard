@@ -15,6 +15,9 @@ internal object ModelFiles {
     /** azooKey の辞書を1つにまとめたファイル（tools/pack_dictionary.py で作る）。入れていなければ辞書なしで動く */
     const val DICTIONARY_ASSET = "azookey-dict.jpdict"
 
+    /** 同梱 Looped Transformer MatQuant 既定モデル（25M v5 単体出力・無圧縮 APK mmap 対応） */
+    val LOOP_MODEL_ASSET: String = LoopModel.M25_V5.assetName
+
     /**
      * APK の中の assetName を開いて、block に（fd、APK の中での始まりの位置、長さ）を渡す。fd は block の間だけ使える。
      * 直接開けなければ null（圧縮されている assets は開けない）
@@ -32,12 +35,16 @@ internal object ModelFiles {
      */
     fun removeExtracted(context: Context): Int {
         val dir = File(context.noBackupFilesDir, "models")
-        val names = ZenzModel.entries.map { it.assetName } + DICTIONARY_ASSET
-        val stale = dir.listFiles()?.filter { f -> names.any { f.name == it || f.name == "$it.tmp" } }.orEmpty()
+        val names = ZenzModel.entries.map { it.assetName } + LoopModel.entries.map { it.assetName } + DICTIONARY_ASSET
+        val stale = dir.listFiles()?.filter { f ->
+            names.any { f.name == it || f.name == "$it.tmp" } || f.name.endsWith(".kkcl") || f.name.endsWith(".kkcl.tmp")
+        }.orEmpty()
         return stale.count { it.delete() }
     }
 
     fun ensure(context: Context, model: ZenzModel): File = ensure(context, model.assetName)
+
+    fun ensureLoopModel(context: Context, model: LoopModel = LoopModel.M25_V5): File = ensure(context, model.assetName)
 
     /** 辞書が同梱されていなければ null */
     fun ensureDictionary(context: Context): File? =
@@ -58,9 +65,9 @@ internal object ModelFiles {
         }
         check(tmp.renameTo(dest) || (dest.delete() && tmp.renameTo(dest))) { "failed to place $assetName" }
         // 古い版のモデル・辞書が残っていれば消す。同じ場所にはダウンロードした LFM3 も置くので、それは消さない
-        val keep = ZenzModel.entries.map { it.assetName } + DICTIONARY_ASSET
+        val keep = ZenzModel.entries.map { it.assetName } + LoopModel.entries.map { it.assetName } + DICTIONARY_ASSET
         dir.listFiles()
-            ?.filter { it.name !in keep && (it.name.startsWith("zenz-") || it.name.contains(".jpdict")) }
+            ?.filter { it.name !in keep && (it.name.startsWith("zenz-") || it.name.contains(".jpdict") || it.name.endsWith(".kkcl")) }
             ?.forEach { it.delete() }
         return dest
     }

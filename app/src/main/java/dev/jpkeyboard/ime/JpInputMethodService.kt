@@ -35,6 +35,7 @@ import dev.jpkeyboard.input.CharForms
 import dev.jpkeyboard.input.Composer
 import dev.jpkeyboard.input.LatinRun
 import dev.jpkeyboard.input.PinnedWords
+import dev.jpkeyboard.input.UserWord
 import dev.jpkeyboard.input.EnglishWords
 import dev.jpkeyboard.input.UserEnglishWords
 import dev.jpkeyboard.input.SymbolReadings
@@ -128,7 +129,7 @@ class JpInputMethodService : InputMethodService() {
     /** いま出している候補（変換一覧にも使う） */
     private var currentCandidates: List<String> = emptyList()
     /** 登録した語（よみ to 語）と事前正規化済みの検索索引 */
-    private var userWords: List<Pair<String, String>> = emptyList()
+    private var userWords: List<UserWord> = emptyList()
     private var userWordsVersion: Long = -1L
     private var pinnedIndex: PinnedWords.Index = PinnedWords.Index(emptyList())
     /** 文脈除外パッケージ集合のキャッシュ（毎回の Set 演算アロケーションを防ぐ） */
@@ -281,6 +282,13 @@ class JpInputMethodService : InputMethodService() {
         // 絵文字・顔文字・記号タグ一覧を裏で先に構築しておき、初回オープン時の UI ブロックを防ぐ
         dev.jpkeyboard.keyboard.SymbolCatalog.preloadAsync(applicationContext)
         OneTimeCodeStore.addListener(codeListener)
+        TypingRecorder.pressEnter = {
+            recordingTyping.also { if (it) {
+                // 挿入中や英字の途中では1回の Enter で確定しきらないので、入力中の文字がなくなるまで押す
+                var n = 0
+                do onKey(KeyAction.Enter) while (!composer.isEmpty && ++n < 4)
+            } }
+        }
         // LFM3 が読み込まれているときだけ、認証コードを LFM3 にも聞く（英字まじりのコードを拾うため）。
         // 読み込まれていなければ読み込ませず、ルールの結果だけを使う
         OneTimeCodeStore.refiner = { text, done ->
@@ -305,6 +313,7 @@ class JpInputMethodService : InputMethodService() {
         smsObserver = null
         GmailImap.stop()
         fieldUndo.clear()
+        TypingRecorder.pressEnter = null
         dropHeldFinalN()
         tagger.stop()
         engine.release()
@@ -396,7 +405,10 @@ class JpInputMethodService : InputMethodService() {
             // キーボードを出す途中は、ナビゲーションバーが一時的に「隠れている」扱いで 0 が届くことがある。
             // そのまま使うと下の段がバーの裏に入り、次に配置し直されるまで下にずれて見えるので、見え方に関係なく高さを取る
             setOnApplyWindowInsetsListener { v, insets ->
-                val nav = insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars())
+                // 最初に出したときは、それでも 0 が届くことがある。そのときは画面のほうから高さを取る
+                val nav = insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()).takeIf { it != android.graphics.Insets.NONE }
+                    ?: getSystemService(android.view.WindowManager::class.java).currentWindowMetrics.windowInsets
+                        .getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars())
                 val cutout = insets.getInsets(WindowInsets.Type.displayCutout())
                 v.setPadding(maxOf(nav.left, cutout.left), 0, maxOf(nav.right, cutout.right), maxOf(nav.bottom, cutout.bottom))
                 insets
@@ -572,7 +584,7 @@ class JpInputMethodService : InputMethodService() {
             userWords = words
             pinnedIndex = PinnedWords.compile(words)
             // 変換の辞書には、ひらがなの読みのものだけを渡す（数字などの読みは先頭に出すだけ）
-            engine.userWords = words.filter { (reading, _) -> reading.all { it in 'ぁ'..'ゖ' || it == 'ー' } }
+            engine.userWords = words.filter { w -> w.reading.all { it in 'ぁ'..'ゖ' || it == 'ー' } }
         }
         engine.typoCorrection = prefs.typoCorrection
     }
@@ -615,6 +627,7 @@ class JpInputMethodService : InputMethodService() {
     override fun onFinishInputView(finishingInput: Boolean) {
         // キーボードを閉じる（閉じられる）ときは、入力中の文字を見えているとおりに確定しておく
         keepComposing("hide")
+        latinRun.end()
         // 絵文字の検索欄に打っていたら、欄を一覧に戻す
         if (searchEditing) stopOwnEditing(reopen = false)
         cancelSymbolSearch()
@@ -661,6 +674,10 @@ class JpInputMethodService : InputMethodService() {
             if (!selecting && SystemClock.uptimeMillis() - alphaJustUpdatedAt < 120L) {
                 alphaJustUpdatedAt = 0L
                 return
+            }
+            // Shift からの直接半角入力中に別の位置をタップ・選択したらかな入力へ戻す
+            if (latinRun.active && SystemClock.uptimeMillis() >= ownSelectionUntil) {
+                latinRun.end()
             }
             updateAutoCaps()
             updateEnglishSuggestions()
@@ -920,8 +937,22 @@ class JpInputMethodService : InputMethodService() {
         if (!ownEditing) tracker.onDeleteBeforeCursor(count)
     }
 
+    /** 設定の「打鍵の記録」の入力欄に打っている（一時的な機能） */
+    private val recordingTyping: Boolean
+        get() = !ownEditing && !searchEditing && currentInputEditorInfo?.let {
+            it.privateImeOptions == TypingRecorder.FIELD && it.packageName == packageName
+        } == true
+
     private fun onKey(action: KeyAction) {
+        val recording = recordingTyping
+        val composing = !composer.isEmpty
+        if (recording) TypingRecorder.record(action, keyboard?.lastTapAlternatives.orEmpty())
         handleKey(action)
+        if (recording) {
+            TypingRecorder.afterKey(composer.display)
+            // 記録中は、1回の Enter で確定して次の文に進む
+            if (action == KeyAction.Enter && composing && composer.isEmpty) performEnter()
+        }
         if (agentPanel?.visibility == View.VISIBLE) {
             // 文字を変えるキーを打ったら、クリップボード等の固定対象ではなく現在の入力を対象にする
             when (action) {
@@ -965,6 +996,35 @@ class JpInputMethodService : InputMethodService() {
         liveSuspended = true
         updateComposingText()
     }
+
+    /**
+     * 全角（かな）入力中に Shift / CapsLock / Shift 始まりの英字続きで入力された文字を、
+     * 変換（[composer]）に入れず完全に半角として直接確定する。
+     * 未確定のかなが入力中なら先に確定してから半角文字を入れる。
+     */
+    private fun commitDirectHalfWidth(text: String, startLatinRun: Boolean = false, learnBoundary: Boolean = false) {
+        val wasLatinRun = latinRun.active
+        if (!composer.isEmpty) {
+            commitText(flushText())
+        }
+        if (learnBoundary) learnWordBeforeCursor()
+        if (wasLatinRun || startLatinRun) {
+            if (!latinRun.active) latinRun.beginDirect()
+            latinRun.onDirectTyped(text.length)
+        }
+        val ic = editTarget() ?: return
+        ownSelectionUntil = SystemClock.uptimeMillis() + OWN_SELECTION_MS
+        ic.commitText(text, 1)
+        trackCommit(text)
+        setExpanded(false)
+        updateEnglishSuggestions()
+        alphaJustUpdatedAt = SystemClock.uptimeMillis()
+        refreshAgentTarget()
+    }
+
+    /** 現在、英字モードまたは全角入力中の Shift 半角状態か */
+    private fun isHalfWidthTyping(kb: KeyboardView?): Boolean =
+        kb != null && (kb.mode == KeyboardView.Mode.ALPHA || kb.shifted || kb.capsLock || latinRun.active)
 
     private fun handleKey(action: KeyAction) {
         val kb = keyboard ?: return
@@ -1017,25 +1077,35 @@ class JpInputMethodService : InputMethodService() {
                     // 入力をやり直すことがあり、知らせが来ないまま予測が出ないことがあった
                     updateEnglishSuggestions()
                     alphaJustUpdatedAt = SystemClock.uptimeMillis()
+                } else if (kb.shifted || kb.capsLock || latinRun.active) {
+                    // 全角入力中に Shift / CapsLock が有効、または Shift で始めた英字の続きは、
+                    // 変換に入れず完全に半角として直接確定する（数字・記号・ハイフンも半角のまま）
+                    val startRun = kb.shifted && !kb.capsLock && c in 'A'..'Z'
+                    commitDirectHalfWidth(
+                        text = c.toString(),
+                        startLatinRun = startRun,
+                        learnBoundary = !c.isLetter() && c != '\'',
+                    )
                 } else if (c.isDigit()) {
                     prepareTyping(armed)
-                    composer.typeLiteral(if (prefs.fullWidthDigits && !latinRun.active) CharForms.toFullWidthDigits(c.toString()) else c.toString())
+                    composer.typeLiteral(if (prefs.fullWidthDigits) CharForms.toFullWidthDigits(c.toString()) else c.toString())
                     refreshComposing()
                 } else {
                     // 続きを打ったら、範囲は解いて末尾に足す（空白キーで範囲を動かした直後なら、その位置に入れる）。
                     // 消したあとで止めていたライブ変換の表示にも戻す
                     prepareTyping(armed)
-                    if (c in 'A'..'Z') latinRun.begin(composer.insertPoint)
                     // 隣のキーの候補も覚えておき、打ち間違いの補正に使う
-                    if (latinRun.active) composer.typeLiteral(c.toString()) else composer.type(c, kb.lastTapAlternatives)
+                    composer.type(c, kb.lastTapAlternatives)
                     refreshComposing()
                 }
                 if (kb.shifted && !kb.capsLock) kb.shifted = false
                 updateAutoCaps()
             }
             is KeyAction.Symbol -> {
-                // 入力中なら入力中の文字に足して一緒に変換する。入力中でなければそのまま入れる
-                if (kb.mode == KeyboardView.Mode.KANA && !composer.isEmpty) {
+                // 全角入力でも Shift / CapsLock / Shift 英字続き中は変換に入れず半角記号として直接確定する
+                if (kb.mode == KeyboardView.Mode.KANA && (kb.shifted || kb.capsLock || latinRun.active)) {
+                    commitDirectHalfWidth(action.text, startLatinRun = false, learnBoundary = true)
+                } else if (kb.mode == KeyboardView.Mode.KANA && !composer.isEmpty) {
                     prepareTyping(armed)
                     composer.typeLiteral(action.text)
                     refreshComposing()
@@ -1078,8 +1148,13 @@ class JpInputMethodService : InputMethodService() {
                     liveSuspended = !composer.isEmpty
                     refreshComposing()
                 } else {
+                    ownSelectionUntil = SystemClock.uptimeMillis() + OWN_SELECTION_MS
                     sendEditKey(KeyEvent.KEYCODE_DEL)
                     trackDelete(1)
+                    if (latinRun.active) {
+                        latinRun.onDirectDeleted(1)
+                        if (!latinRun.active) updateEnglishSuggestions()
+                    }
                     updateAutoCaps()
                 }
             }
@@ -1088,7 +1163,7 @@ class JpInputMethodService : InputMethodService() {
                 val now = SystemClock.uptimeMillis()
                 kb.autoShifted = false
                 when {
-                    kb.capsLock -> { kb.capsLock = false; kb.shifted = false }
+                    kb.capsLock -> { kb.capsLock = false; kb.shifted = false; updateEnglishSuggestions() }
                     kb.shifted && now - lastShiftAt < DOUBLE_TAP_MS -> kb.capsLock = true
                     else -> kb.shifted = !kb.shifted
                 }
@@ -1098,10 +1173,10 @@ class JpInputMethodService : InputMethodService() {
                 // ライブ変換中はスペースで候補選択に入る。初回は1位を選び、2回目以降は次へ送る。
                 // 確定は Enter（選択中の文節だけ確定する）。
                 when {
-                    // Shift で英字を打っている間は、空白も英字の続きとして入れる（確定は Enter）
-                    !composer.isEmpty && latinRun.active -> {
-                        composer.typeLiteral(" ")
-                        refreshComposing()
+                    // 全角入力でも Shift / CapsLock / Shift 英字続き中は半角スペースを直接入れる
+                    kb.mode == KeyboardView.Mode.KANA && (kb.shifted || kb.capsLock || latinRun.active) -> {
+                        commitDirectHalfWidth(" ", startLatinRun = false, learnBoundary = true)
+                        if (kb.shifted && !kb.capsLock) kb.shifted = false
                     }
                     // 文字を消したあと（かなのまま止めている）の空白は、まずライブ変換の表示に戻すだけ。
                     // もう一度押すと、いつもどおり最初の文節から候補を選び始める
@@ -1128,6 +1203,7 @@ class JpInputMethodService : InputMethodService() {
                     moveRange(action.delta, action.first)
                     insertArmed = activeRange() != null
                 } else {
+                    latinRun.end()
                     val code = if (action.delta > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
                     repeat(kotlin.math.abs(action.delta)) { sendEditKey(code) }
                 }
@@ -1148,6 +1224,7 @@ class JpInputMethodService : InputMethodService() {
                     return
                 }
                 if (!composer.isEmpty) commitText(flushText())
+                latinRun.end()
                 sendEditKey(
                     when (action.dir) {
                         FlickDirection.LEFT -> KeyEvent.KEYCODE_DPAD_LEFT
@@ -1160,8 +1237,15 @@ class JpInputMethodService : InputMethodService() {
             KeyAction.Enter -> {
                 val form = formText()
                 if (composer.isEmpty) {
-                    learnWordBeforeCursor()
-                    performEnter()
+                    if (latinRun.active) {
+                        // 全角入力中に Shift で始めた半角英字の続きを終えてかな入力へ戻す（改行は入れない）
+                        learnWordBeforeCursor()
+                        latinRun.end()
+                        updateEnglishSuggestions()
+                    } else {
+                        learnWordBeforeCursor()
+                        performEnter()
+                    }
                 } else if (latinRun.active && !latinOnly() && form == null) {
                     // 日本語のあとに Shift で打った英字の途中の Enter は、英字の部分だけを決めて、かな入力に戻す
                     // （全体は入力中のまま。もう一度 Enter で全体を確定する）。英字だけなら、いつもどおり確定する
@@ -1218,6 +1302,7 @@ class JpInputMethodService : InputMethodService() {
             }
             KeyAction.ToggleMode -> {
                 if (!composer.isEmpty) commitText(flushText())
+                latinRun.end()
                 kb.mode = if (kb.mode == KeyboardView.Mode.KANA) KeyboardView.Mode.ALPHA else KeyboardView.Mode.KANA
                 kb.capsLock = false
                 kb.shifted = false
@@ -1861,9 +1946,7 @@ class JpInputMethodService : InputMethodService() {
         // シークレットモードやパスワードの欄でも出す（打った語は覚えない）。メールや名前の欄がパスワードの欄として
         // 渡されることがあり、止めると打てなくなるため
         latinPinned = emptyList()
-        if (ic == null || f == null ||
-            keyboard?.mode != KeyboardView.Mode.ALPHA || !composer.isEmpty
-        ) {
+        if (ic == null || f == null || !isHalfWidthTyping(keyboard) || !composer.isEmpty) {
             bar.setSuggestions(emptyList())
             return
         }
@@ -1897,7 +1980,7 @@ class JpInputMethodService : InputMethodService() {
      * 候補の長押し：覚えた英単語なら忘れて、予測を出し直す。それ以外（辞書の語・変換の候補）は何もしない
      */
     private fun forgetEnglishCandidate(word: String): Boolean {
-        val english = keyboard?.mode == KeyboardView.Mode.ALPHA || word in latinCandidates
+        val english = isHalfWidthTyping(keyboard) || word in latinCandidates
         if (!english || prefs.englishLearned.keys.none { it.equals(word, ignoreCase = true) }) return false
         return showKeyboardConfirm("「$word」を消しますか？") {
             if (!prefs.forgetEnglish(word)) return@showKeyboardConfirm
@@ -1991,7 +2074,7 @@ class JpInputMethodService : InputMethodService() {
 
     /** 英字入力で語の区切り（空白・記号・改行）を打つ直前に呼ぶ。カーソルの前の打ち終えた語を覚える */
     private fun learnWordBeforeCursor() {
-        if (keyboard?.mode != KeyboardView.Mode.ALPHA || !composer.isEmpty) return
+        if (!isHalfWidthTyping(keyboard) || !composer.isEmpty) return
         val ic = editTarget() ?: return
         val word = EnglishWords.currentWord(ic.getTextBeforeCursor(MAX_ENGLISH_WORD, 0) ?: "")
         if (word.isNotEmpty() && !EnglishWords.continuesWord(ic.getTextAfterCursor(1, 0) ?: "")) learnEnglishWord(word)
@@ -2043,15 +2126,18 @@ class JpInputMethodService : InputMethodService() {
      */
     private fun commitSuggestion(word: String) {
         val ic = editTarget() ?: return
+        val wasKanaLatin = keyboard?.mode == KeyboardView.Mode.KANA && latinRun.active
         val before = ic.getTextBeforeCursor(MAX_ENGLISH_WORD, 0)?.toString() ?: ""
         val pinned = word in latinPinned
         // 登録した語は、読みとして打った文字のかたまり（「s2k」）ごと置き換える
         val typed = if (pinned) before.takeLastWhile { !it.isWhitespace() } else EnglishWords.currentWord(before)
         val kind = field?.kind
         val atEnd = ic.getTextAfterCursor(1, 0).isNullOrEmpty()
+        // かな入力中の Shift 英字では、選んだあとにすぐ日本語を続けられるよう後ろに空白を足さない。
         // 登録した語が英字だけでなければ（日本語の語など）、後ろに空白は入れない
-        val noSpace = !atEnd || kind == FieldKind.EMAIL || kind == FieldKind.URL || (pinned && word.any { it.code > 0x7F })
+        val noSpace = !atEnd || wasKanaLatin || kind == FieldKind.EMAIL || kind == FieldKind.URL || (pinned && word.any { it.code > 0x7F })
         val text = if (noSpace) word else "$word "
+        ownSelectionUntil = SystemClock.uptimeMillis() + OWN_SELECTION_MS
         ic.beginBatchEdit()
         if (typed.isNotEmpty()) ic.deleteSurroundingText(typed.length, 0)
         ic.commitText(text, 1)
@@ -2059,6 +2145,10 @@ class JpInputMethodService : InputMethodService() {
         if (typed.isNotEmpty()) trackDelete(typed.length)
         trackCommit(text)
         if (!pinned) learnEnglishWord(word)
+        if (wasKanaLatin) {
+            latinRun.end()
+            updateEnglishSuggestions()
+        }
     }
 
     /** Shift で打ち始めた英字の途中に出している英単語の予測（先頭は打ったままの語） */
@@ -2270,6 +2360,7 @@ class JpInputMethodService : InputMethodService() {
      * どの読みに対する候補か分からなくなっているときは、確定せずに候補を取り直す。
      */
     private fun selectCandidate(text: String) {
+        if (recordingTyping) TypingRecorder.recordCandidate(text)
         if (latinRun.active && text in latinCandidates) {
             pickLatinWord(text)
             return
@@ -2525,7 +2616,7 @@ class JpInputMethodService : InputMethodService() {
         val (left, right) = conversionContext()
         val reading = requestReading()
         val live = prefs.liveConversion && activeRange() == null
-        val hasVerifier = prefs.engineConfig.verifier != null
+        val hasVerifier = prefs.engineConfig.verifier != null || prefs.engineConfig.useLoopModel
         // ライブ変換では、最初の文節（辞書で見た切れ目まで）の候補も一緒に求める。辞書を引くのは推論のスレッド
         val immediate = deleted || refineNow
         deleted = false
@@ -2789,7 +2880,7 @@ class JpInputMethodService : InputMethodService() {
 
     /**
      * 変換に渡す左右の文脈。カーソルの前後の文字を入力欄から読んで使う（仕様「文脈の使い方」）。
-     * 入力欄から読めないとき・カーソルの前に何もないときは、このキーボードがいまの入力欄で打った文字を使う。
+     * 入力欄から読めないとき・入力欄が空のときは、このキーボードがいまの入力欄で打った文字を使う。
      * 読むのはいま入力している欄の中だけで、パスワード欄や文脈を使わないアプリでは読まない。
      * 読むのは入力を始めたときの1回だけ（[outerContext]）
      */
@@ -2821,7 +2912,7 @@ class JpInputMethodService : InputMethodService() {
         // 末尾で打っているときも、カーソルの前は入力欄から読む（もとからある文章の続きや、貼り付けたあとでも文脈が合う）。
         // カーソルの前には入力中の文字も入っているので、その分を除く
         val before = ic.getTextBeforeCursor(InputContextTracker.DEFAULT_MAX_CHARS + composing.length, 0)
-        val left = InputContextTracker.leftFromField(before, composing, composing.dropLast(rest.length), tracker.context)
+        val left = InputContextTracker.leftFromField(before, composing, composing.dropLast(rest.length), tracker.context, after)
         Log.d(LOG_CONTEXT, "context left=${left.length} right=${after.length} fromField=${before != null && before.length > composing.length}")
         return left to after
     }

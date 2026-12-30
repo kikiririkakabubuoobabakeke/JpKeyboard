@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import dev.jpkeyboard.input.UserWord
 import dev.jpkeyboard.tagger.TaggerTags
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ScheduledFuture
@@ -117,6 +118,11 @@ class ConversionEngine(private val context: Context) {
     /** 打っている途中の確かめ直しの進み具合と、そのときの読み（推論のスレッドだけで触る） */
     private var chunks: Chunks? = null
     private var chunksReading: String = String()
+    /** Looped KKC の直前打鍵結果（推論スレッド専用。次打鍵の投機的ドラフトに使う） */
+    private var lastLoopLeft: String = ""
+    private var lastLoopRight: String = ""
+    private var lastLoopReading: String = ""
+    private var lastLoopTop: String = ""
 
     /**
      * ライブ変換の最初の文節：文節の切れ目までの読みと、その読みを辞書だけで変換した候補。
@@ -153,9 +159,9 @@ class ConversionEngine(private val context: Context) {
      */
     @Volatile var typoCorrection: Boolean = true
 
-    /** 登録した語（読み（ひらがな）と語）。入れ替えると次の変換から使われる */
+    /** 登録した語（読みはひらがなのものだけ）。入れ替えると次の変換から使われる */
     @Volatile private var userWordsVersion: Long = 0L
-    var userWords: List<Pair<String, String>> = emptyList()
+    var userWords: List<UserWord> = emptyList()
         set(value) {
             if (field == value) return
             field = value
@@ -192,6 +198,7 @@ class ConversionEngine(private val context: Context) {
     private var pendingRerank: ScheduledFuture<*>? = null
     private var pendingChunkCancel: Runnable? = null
     private val handles = ConcurrentHashMap<ZenzModel, Long>()
+    @Volatile private var loopHandle: Long = 0L
     /**
      * 打鍵のすき間の確かめ直し（[runChunk]）に使う、同じモデルの重みを共有した別コンテキスト（[NativeConverter.fork]）。
      * 文全体の確かめ直しと同じコンテキストを使うと、前の打鍵の計算結果（プロンプトの使い回し）を文節の計算で上書きしてしまい、
@@ -203,6 +210,7 @@ class ConversionEngine(private val context: Context) {
     @Volatile private var dictionary: Long = 0
     private var dictionaryTried = false
     private var loadedWithGpu = false
+    private var loadedLoopModel: LoopModel? = null
     private var hasSystemDictionary = false
 
     /** 構成を切り替え、必要なモデルを読み込む。初回はモデルの書き出しがあるので時間がかかる。 */
@@ -210,12 +218,20 @@ class ConversionEngine(private val context: Context) {
         worker.execute {
             val needed = newConfig.models
             val gpu = useGpu
-            if (needed == handles.keys && gpu == loadedWithGpu && newConfig == config && isReady) return@execute
+            val loopAlreadyReady = newConfig.useLoopModel && loopHandle != 0L && loadedLoopModel == newConfig.loopModel && handles.isEmpty()
+            val zenzAlreadyReady = !newConfig.useLoopModel && loopHandle == 0L && needed == handles.keys && gpu == loadedWithGpu
+            if ((loopAlreadyReady || zenzAlreadyReady) && newConfig == config && isReady) return@execute
             isReady = false
             val toFree = ArrayList<Long>()
+            var loopToFree = 0L
             synchronized(handleLock) {
                 toFree.addAll(chunkHandles.values)
                 chunkHandles.clear()
+                if (loopHandle != 0L && (!newConfig.useLoopModel || loadedLoopModel != newConfig.loopModel)) {
+                    loopToFree = loopHandle
+                    loopHandle = 0L
+                    loadedLoopModel = null
+                }
                 val it = handles.entries.iterator()
                 while (it.hasNext()) {
                     val (model, h) = it.next()
@@ -228,28 +244,65 @@ class ConversionEngine(private val context: Context) {
             }
             // ロック外で解放（cancel() は handleLock 内でマップ参照するため UAF が起きない）
             for (h in toFree) NativeConverter.free(h)
+            if (loopToFree != 0L) NativeLoopConverter.free(loopToFree)
             var allDirect = true
             try {
-                for (model in needed) {
-                    if (handles.containsKey(model)) continue
-                    val t0 = SystemClock.elapsedRealtime()
-                    val layers = if (gpu) GPU_LAYERS else 0
-                    // APK の中のモデルを直接読む。読めなければ、書き出したファイルを使う
-                    val direct = ModelFiles.withAsset(context, model.assetName) { fd, offset, _ ->
-                        NativeConverter.loadFd(fd, offset, threads, SEQ_MAX, N_CTX, layers, MAIN_N_OUTPUTS_MAX)
-                    } ?: 0L
-                    if (direct == 0L) allDirect = false
-                    val h = if (direct != 0L) {
-                        direct
-                    } else {
-                        NativeConverter.load(
-                            ModelFiles.ensure(context, model).absolutePath,
-                            threads, SEQ_MAX, N_CTX, layers, MAIN_N_OUTPUTS_MAX,
-                        )
+                if (newConfig.useLoopModel) {
+                    if (loopHandle == 0L) {
+                        val loopModel = newConfig.loopModel
+                        val assetName = loopModel.assetName
+                        val t0 = SystemClock.elapsedRealtime()
+                        val direct = ModelFiles.withAsset(context, assetName) { fd, offset, length ->
+                            NativeLoopConverter.loadFd(
+                                fd, offset, length, threads, N_CTX,
+                                fp16Kv = true, prefixBits = LOOP_PREFIX_BITS, finalBits = LOOP_FINAL_BITS,
+                                omitEmptyLctx = loopModel.omitEmptyLctx,
+                            )
+                        } ?: 0L
+                        if (direct == 0L) allDirect = false
+                        val h = if (direct != 0L) {
+                            direct
+                        } else {
+                            NativeLoopConverter.load(
+                                ModelFiles.ensureLoopModel(context, loopModel).absolutePath,
+                                threads, N_CTX,
+                                fp16Kv = true, prefixBits = LOOP_PREFIX_BITS, finalBits = LOOP_FINAL_BITS,
+                                omitEmptyLctx = loopModel.omitEmptyLctx,
+                            )
+                        }
+                        check(h != 0L) { "failed to load $assetName" }
+                        synchronized(handleLock) {
+                            loopHandle = h
+                            loadedLoopModel = loopModel
+                        }
+                        lastLoopLeft = ""
+                        lastLoopRight = ""
+                        lastLoopReading = ""
+                        lastLoopTop = ""
+                        Log.i(TAG, "loaded LOOP_MATQUANT ($assetName) in ${SystemClock.elapsedRealtime() - t0}ms direct=${direct != 0L} threads=$threads")
                     }
-                    check(h != 0L) { "failed to load ${model.name}" }
-                    synchronized(handleLock) { handles[model] = h }
-                    Log.i(TAG, "loaded ${model.name} in ${SystemClock.elapsedRealtime() - t0}ms gpu=$gpu direct=${direct != 0L}")
+                } else {
+                    for (model in needed) {
+                        if (handles.containsKey(model)) continue
+                        val t0 = SystemClock.elapsedRealtime()
+                        val layers = if (gpu) GPU_LAYERS else 0
+                        // APK の中のモデルを直接読む。読めなければ、書き出したファイルを使う
+                        val direct = ModelFiles.withAsset(context, model.assetName) { fd, offset, _ ->
+                            NativeConverter.loadFd(fd, offset, threads, SEQ_MAX, N_CTX, layers, MAIN_N_OUTPUTS_MAX)
+                        } ?: 0L
+                        if (direct == 0L) allDirect = false
+                        val h = if (direct != 0L) {
+                            direct
+                        } else {
+                            NativeConverter.load(
+                                ModelFiles.ensure(context, model).absolutePath,
+                                threads, SEQ_MAX, N_CTX, layers, MAIN_N_OUTPUTS_MAX,
+                            )
+                        }
+                        check(h != 0L) { "failed to load ${model.name}" }
+                        synchronized(handleLock) { handles[model] = h }
+                        Log.i(TAG, "loaded ${model.name} in ${SystemClock.elapsedRealtime() - t0}ms gpu=$gpu direct=${direct != 0L}")
+                    }
                 }
                 loadedWithGpu = gpu
                 config = newConfig
@@ -331,6 +384,13 @@ class ConversionEngine(private val context: Context) {
         worker.execute {
             if (latest.get() != id) return@execute
             val cfg = config
+            if (cfg.useLoopModel) {
+                runLoopRequest(
+                    id, requestedAt, key, reading, leftContext, rightContext, branches, dictionaryFirst,
+                    clauseOf, immediate, keyTypos, draftForVerifierOnly, onResult,
+                )
+                return@execute
+            }
             val maxTokens = (reading.length * 2 + 8).coerceAtMost(64)
             val topic = tags?.topic.orEmpty()
             val style = tags?.style.orEmpty()
@@ -504,9 +564,12 @@ class ConversionEngine(private val context: Context) {
         val id = latest.get()
         worker.execute {
             if (latest.get() != id) return@execute
-            val scorer = handles[config.verifier ?: return@execute] ?: return@execute
+            val isLoop = config.useLoopModel
+            val lh = loopHandle
+            val scorer = if (isLoop) 0L else (handles[config.verifier ?: return@execute] ?: return@execute)
+            if (isLoop && lh == 0L) return@execute
             val dict = dictionary
-            val extra = if (addDictionary && dict != 0L && useDictionary && hasSystemDictionary) {
+            val extra = if (addDictionary && !(isLoop && config.loopModel.standalone) && dict != 0L && useDictionary && hasSystemDictionary) {
                 NativeConverter.dictConvert(dict, reading, DICTIONARY_LISTED, null)?.filter { it !in candidates }.orEmpty()
             } else {
                 emptyList()
@@ -515,24 +578,42 @@ class ConversionEngine(private val context: Context) {
             val pool = (candidates + extra).take(RANK_MAX)
             val scores = FloatArray(pool.size)
             val t0 = SystemClock.elapsedRealtime()
-            val promptEst = minOf(left.length, 40) + minOf(right.length, 40) + reading.length + 24
-            val tokenBudget = (N_CTX - promptEst - 16).coerceAtLeast(32)
-            var start = 0
-            while (start < pool.size) {
-                if (latest.get() != id) return@execute
-                var end = start
-                var used = 0
-                while (end < pool.size && end - start < SEQ_MAX) {
-                    // UTF-8 やトークン分割の余裕を見て文字数+4で安全側に見積もる
-                    val est = pool[end].length + 4
-                    if (end > start && used + est > tokenBudget) break
-                    used += est
-                    end++
+            if (isLoop) {
+                val loopRight = if (config.loopModel.supportsRightContext) sanitizeLoopRightContext(right) else ""
+                // 登録語を渡すと、モデルは登録語を強く選び、ほかの候補をほとんど区別しなくなる。候補を選び直すときに
+                // 同じ読みの別の語が埋もれないよう、登録語を含む候補だけを登録語つきで、残りは登録語なしで採点する
+                val matched = filterLoopEntries(userWords, reading, isPrefix = false)
+                val (withEntry, plain) = pool.indices.partition { i -> matched.any { it.word in pool[i] } }
+                for ((group, entries) in listOf(withEntry to LoopEntries(matched), plain to LoopEntries(emptyList()))) {
+                    if (group.isEmpty()) continue
+                    if (latest.get() != id) return@execute
+                    val part = NativeLoopConverter.score(
+                        lh, left, loopRight, reading, "",
+                        entries.surfaces, entries.readings, entries.classes, entries.related, entries.examples, entries.slots,
+                        Array(group.size) { pool[group[it]] },
+                    ) ?: return@execute
+                    group.forEachIndexed { k, i -> if (k < part.size) scores[i] = part[k] }
                 }
-                val chunk = pool.subList(start, end)
-                val part = NativeConverter.score(scorer, "", left, right, reading, chunk.toTypedArray()) ?: return@execute
-                part.copyInto(scores, start)
-                start = end
+            } else {
+                val promptEst = minOf(left.length, 40) + minOf(right.length, 40) + reading.length + 24
+                val tokenBudget = (N_CTX - promptEst - 16).coerceAtLeast(32)
+                var start = 0
+                while (start < pool.size) {
+                    if (latest.get() != id) return@execute
+                    var end = start
+                    var used = 0
+                    while (end < pool.size && end - start < SEQ_MAX) {
+                        // UTF-8 やトークン分割の余裕を見て文字数+4で安全側に見積もる
+                        val est = pool[end].length + 4
+                        if (end > start && used + est > tokenBudget) break
+                        used += est
+                        end++
+                    }
+                    val chunk = pool.subList(start, end)
+                    val part = NativeConverter.score(scorer, "", left, right, reading, chunk.toTypedArray()) ?: return@execute
+                    part.copyInto(scores, start)
+                    start = end
+                }
             }
             val best = scores.max()
             val original = candidates.toHashSet()
@@ -567,6 +648,7 @@ class ConversionEngine(private val context: Context) {
         synchronized(handleLock) {
             for (h in handles.values) NativeConverter.cancel(h)
             for (h in chunkHandles.values) NativeConverter.cancel(h)
+            if (loopHandle != 0L) NativeLoopConverter.cancel(loopHandle)
         }
         return id
     }
@@ -576,18 +658,226 @@ class ConversionEngine(private val context: Context) {
         worker.execute {
             isReady = false
             val toFree = ArrayList<Long>()
+            var loopToFree = 0L
             synchronized(handleLock) {
                 // 子コンテキストを先にリストへ詰める（shared_ptr により順序は任意だが明示的に片付ける）
                 toFree.addAll(chunkHandles.values)
                 chunkHandles.clear()
                 toFree.addAll(handles.values)
                 handles.clear()
+                loopToFree = loopHandle
+                loopHandle = 0L
+                loadedLoopModel = null
             }
             for (h in toFree) NativeConverter.free(h)
+            if (loopToFree != 0L) NativeLoopConverter.free(loopToFree)
             if (dictionary != 0L) NativeConverter.dictFree(dictionary)
             dictionary = 0
         }
         worker.shutdown()
+    }
+
+    /**
+     * Looped Transformer MatQuant（v2.1 / v3 辞書協調対応）による変換：
+     * 1. 打鍵直後：軽量ビットスケジュール [2,2,2] + <prefix>（<hyp> 省略で <lctx>+<in> KV 再利用を最大化）
+     * 2. 指が止まったら（または immediate）：高精度 [4,4,4] + <final> + <hyp>（辞書 1-best）＋
+     *    共有 KV による辞書 N-best 一括採点・再ランク（v3 辞書協調）
+     * 登録語（userWords）は読み一致のものだけに絞り <ent> スロットとして、2D タッチ近傍候補（keyTypos）は
+     * soft keystroke 分布として渡す。
+     */
+    private fun runLoopRequest(
+        id: Long,
+        requestedAt: Long,
+        key: RequestKey,
+        reading: String,
+        leftContext: String,
+        rightContext: String,
+        branches: Int,
+        dictionaryFirst: Boolean,
+        clauseOf: String?,
+        immediate: Boolean,
+        keyTypos: KeyTypos?,
+        draftForVerifierOnly: Boolean,
+        onResult: (Result) -> Unit,
+    ) {
+        val lh = loopHandle
+        if (lh == 0L || latest.get() != id) return
+        val loopModel = config.loopModel
+        val isStandalone = loopModel.standalone
+        val maxTokens = (reading.length * 2 + 8).coerceAtMost(64)
+        val dict = dictionary
+        val systemDict = !isStandalone && useDictionary && hasSystemDictionary
+        val dictScores = FloatArray(DICTIONARY_LISTED)
+        val allFromDict = if (!isStandalone && dict != 0L && (systemDict || userWords.isNotEmpty())) {
+            NativeConverter.dictConvert(dict, reading, DICTIONARY_LISTED, dictScores)?.toList().orEmpty()
+        } else {
+            emptyList()
+        }
+        val listedDict = if (allFromDict.isNotEmpty()) dictListed(allFromDict, dictScores) else emptyList()
+
+        // 登録語のうち、今回の読みに一致するものだけを <ent> スロットに詰める（v3 reading_filter_ent 相当）
+        val prefixEntries = filterLoopEntries(userWords, reading, isPrefix = true)
+        val finalEntries = filterLoopEntries(userWords, reading, isPrefix = false)
+        val packedPrefix = LoopEntries(prefixEntries)
+        val packedFinal = LoopEntries(finalEntries)
+
+        // 2D タッチ近傍キー（KeyTypos）を soft keystroke 分布（位置ごと最大3候補）へ変換
+        var softPositions: IntArray? = null
+        var softChars: Array<String>? = null
+        var softWeights: FloatArray? = null
+        if (typoCorrection && keyTypos != null && keyTypos.positions.isNotEmpty()) {
+            val byPos = LinkedHashMap<Int, ArrayList<Pair<Char, Float>>>()
+            for (i in keyTypos.positions.indices) {
+                val pos = keyTypos.positions[i]
+                val cost = keyTypos.costs[i]
+                if (pos !in reading.indices || cost > KeyTypos.MAX_KEY_COST) continue
+                val altCh = keyTypos.chars[i].toChar()
+                if (altCh == reading[pos]) continue
+                byPos.getOrPut(pos) { ArrayList(3) }.add(altCh to cost)
+            }
+            if (byPos.isNotEmpty()) {
+                val nSoft = byPos.size
+                val posArr = IntArray(nSoft)
+                val chArr = Array(nSoft * 3) { "" }
+                val wArr = FloatArray(nSoft * 3)
+                var si = 0
+                for ((pos, alts) in byPos) {
+                    alts.sortBy { it.second }
+                    posArr[si] = pos
+                    chArr[si * 3] = reading[pos].toString()
+                    wArr[si * 3] = 1.0f
+                    var j = 1
+                    for ((ch, cost) in alts) {
+                        if (j >= 3) break
+                        chArr[si * 3 + j] = ch.toString()
+                        wArr[si * 3 + j] = kotlin.math.exp(-cost * 0.5f)
+                        j++
+                    }
+                    si++
+                }
+                softPositions = posArr
+                softChars = chArr
+                softWeights = wArr
+            }
+        }
+
+        val loopRight = if (loopModel.supportsRightContext) sanitizeLoopRightContext(rightContext) else ""
+        // 直前打鍵の変換結果（同じ文脈で読みが伸びているときは投機的ドラフトとして 0ms で使える）
+        val prevDraft = if (lastLoopLeft == leftContext && lastLoopRight == loopRight && lastLoopTop.isNotEmpty() &&
+            lastLoopReading.isNotEmpty() && reading.startsWith(lastLoopReading)
+        ) {
+            lastLoopTop
+        } else {
+            null
+        }
+        val dictHyp = if (isStandalone) "" else allFromDict.firstOrNull().orEmpty()
+
+        // 1. 下書き（高速 [2,2,2] prefix、専用 prefix_session で <hyp> なし KV キャッシュ維持）。
+        //    immediate / ライブ変換の下書き非表示時は省く（v5 standalone は辞書下書きを使わずモデル単体）
+        var stage1Top: String? = null
+        if (!immediate && !draftForVerifierOnly) {
+            val t0 = SystemClock.elapsedRealtime()
+            val draftScores = FloatArray(MAX_CANDIDATES)
+            val initDrafts = if (isStandalone) {
+                listOfNotNull(prevDraft)
+            } else {
+                listOfNotNull(prevDraft).ifEmpty { allFromDict.take(1) }
+            }
+            val raw = NativeLoopConverter.refine(
+                lh, leftContext, "", reading, "",
+                packedPrefix.surfaces, packedPrefix.readings, packedPrefix.classes,
+                packedPrefix.related, packedPrefix.examples, packedPrefix.slots,
+                softPositions, softChars, softWeights,
+                drafts = if (initDrafts.isEmpty()) null else initDrafts.toTypedArray(),
+                isPrefix = true, nAlternatives = 0, maxTokens = maxTokens, scoresOut = draftScores,
+            ) ?: return
+            if (latest.get() != id) return
+            val best = if (raw.isEmpty()) 0f else draftScores.take(raw.size).max()
+            val kept = raw.filterIndexed { i, _ -> draftScores[i] >= best - DROP_MARGIN }
+            stage1Top = kept.firstOrNull()
+            if (stage1Top != null) {
+                lastLoopLeft = leftContext
+                lastLoopRight = loopRight
+                lastLoopReading = reading
+                lastLoopTop = stage1Top
+            }
+            val draftCands = when {
+                isStandalone -> kept.ifEmpty { listOf(reading) }
+                dictionaryFirst && listedDict.isNotEmpty() -> (listedDict.take(DICTIONARY_FIRST_CANDIDATES) + kept).distinct()
+                kept.isNotEmpty() -> kept
+                else -> listedDict.ifEmpty { listOf(reading) }
+            }
+            Log.d(TAG, "loop draft [2,2,2] standalone=$isStandalone ${SystemClock.elapsedRealtime() - t0}ms len=${reading.length} ctx=${leftContext.length} rctx=${loopRight.length} soft=${softPositions?.size ?: 0} ent=${prefixEntries.size} n=${draftCands.size}")
+            deliver(id, Result(reading, draftCands, reranked = false), onResult)
+        }
+
+        // 2. 確定変換（v5 standalone は <hyp> なし・辞書リランキングなしのモデル単体デコード @ [4,4,4]、
+        //    v3.2 は辞書 1-best を <hyp> へ注入し辞書 N-best＋ニューラル候補を共有 KV 上で一括検証・再ランク）
+        val wait = if (immediate) 0L else (rerankDelayMs - (SystemClock.elapsedRealtime() - requestedAt)).coerceAtLeast(0L)
+        val future = worker.schedule({
+            if (latest.get() != id) return@schedule
+            val curLh = loopHandle
+            if (curLh == 0L) return@schedule
+            val t1 = SystemClock.elapsedRealtime()
+            val nAlts = if (branches > BRANCHES) 6 else ALTERNATIVES
+            val refineDrafts = if (isStandalone) {
+                listOfNotNull(stage1Top, prevDraft).distinct()
+            } else {
+                buildLoopDictRerankDrafts(reading, allFromDict, stage1Top, prevDraft)
+            }
+            val finalScores = FloatArray(MAX_CANDIDATES)
+            val raw = NativeLoopConverter.refine(
+                curLh, leftContext, loopRight, reading, dictHyp,
+                packedFinal.surfaces, packedFinal.readings, packedFinal.classes,
+                packedFinal.related, packedFinal.examples, packedFinal.slots,
+                softPositions, softChars, softWeights,
+                drafts = if (refineDrafts.isEmpty()) null else refineDrafts.toTypedArray(),
+                isPrefix = false, nAlternatives = nAlts, maxTokens = maxTokens, scoresOut = finalScores,
+            ) ?: return@schedule
+            if (latest.get() != id) return@schedule
+            val best = if (raw.isEmpty()) 0f else finalScores.take(raw.size).max()
+            val keptPairs = raw.indices
+                .filter { finalScores[it] >= best - DROP_MARGIN }
+                .map { raw[it] to finalScores[it] }
+            val softUncertainty = if (softPositions != null && softPositions.isNotEmpty()) 1f else 0f
+            val kept = if (isStandalone) {
+                keptPairs.map { it.first }
+            } else {
+                applyLoopFaithfulnessGuardrail(
+                    candidates = keptPairs.map { it.first },
+                    scores = keptPairs.map { it.second },
+                    reading = reading,
+                    dictCandidates = if (systemDict) allFromDict else emptyList(),
+                    dictScores = if (systemDict) dictScores else FloatArray(0),
+                    hasActiveUserEntry = finalEntries.isNotEmpty(),
+                    softUncertainty = softUncertainty,
+                )
+            }
+            if (kept.isNotEmpty()) {
+                lastLoopLeft = leftContext
+                lastLoopRight = loopRight
+                lastLoopReading = reading
+                lastLoopTop = kept[0]
+            }
+            val candidates = if (isStandalone) {
+                kept.ifEmpty { listOf(reading) }.distinct()
+            } else if (dictionaryFirst && listedDict.isNotEmpty()) {
+                (listedDict.take(DICTIONARY_FIRST_CANDIDATES) + kept).distinct()
+            } else {
+                (kept + if (systemDict) listedDict else emptyList()).ifEmpty { listOf(reading) }.distinct()
+            }
+            Log.d(TAG, "loop refine [4,4,4] standalone=$isStandalone hyp=${dictHyp.length} rctx=${loopRight.length} alts=$nAlts drafts=${refineDrafts.size} ent=${finalEntries.size} ${SystemClock.elapsedRealtime() - t1}ms len=${reading.length} ctx=${leftContext.length} n=${candidates.size}")
+            val refinedClause = liveClause(dict, clauseOf, reading, kept.ifEmpty { candidates })
+            deliver(id, Result(reading, candidates, reranked = true, clause = refinedClause), onResult, key)
+        }, wait, TimeUnit.MILLISECONDS)
+        synchronized(timerLock) {
+            if (latest.get() == id) {
+                pendingRerank?.cancel(false)
+                pendingRerank = future
+            } else {
+                future.cancel(false)
+            }
+        }
     }
 
     /**
@@ -806,10 +1096,10 @@ class ConversionEngine(private val context: Context) {
         return NativeConverter.dictWordEnd(dict, reading, 0, IntArray(0), FloatArray(0))
     }
 
-    private fun applyUserWords(words: List<Pair<String, String>>) {
+    private fun applyUserWords(words: List<UserWord>) {
         val dict = dictionary
         if (dict == 0L) return
-        val n = NativeConverter.dictSetUserWords(dict, words.map { it.first }.toTypedArray(), words.map { it.second }.toTypedArray())
+        val n = NativeConverter.dictSetUserWords(dict, words.map { it.reading }.toTypedArray(), words.map { it.word }.toTypedArray())
         Log.i(TAG, "user words: $n")
     }
 
@@ -927,5 +1217,219 @@ class ConversionEngine(private val context: Context) {
         private const val RANK_ADD_MARGIN = 6f
         /** [rankCandidates] で採点する候補の数の上限（推論3回ぶん） */
         private const val RANK_MAX = 3 * SEQ_MAX
+        /** Looped MatQuant の入力途中（prefix）と確定変換（final）のビットスケジュール */
+        private val LOOP_PREFIX_BITS = intArrayOf(2, 2, 2)
+        private val LOOP_FINAL_BITS = intArrayOf(4, 4, 4)
+        /** Looped v3 の <ent> スロット上限（読み一致のみ注入するため通常 0〜3 件） */
+        internal const val LOOP_MAX_ENTRIES = 8
+        /** <ent> 全体の文字数の目安。文脈（左40・右32）、読み、辞書の候補、出力と合わせて [N_CTX] に収まるように決めた */
+        internal const val LOOP_ENTRY_BUDGET = 128
+        internal const val LOOP_MAX_RELATED = 5
+        internal const val LOOP_MAX_EXAMPLE_CHARS = 40
+        /** Looped v3 の共有 KV 一括再ランクへ渡す候補上限（上位の多様な辞書 N-best 3〜4 件をバッチ採点） */
+        internal const val LOOP_DICT_RERANK_CANDS = 4
+        /**
+         * 読み忠実性ガードレール（v3.1）：
+         * 明確な入力（soft keystroke 不確実性なし・登録語なし・辞書コスト正常）で、
+         * 辞書候補にもひらがな／カタカナにも含まれない別読み候補がわずかな対数確率差で 1 位を奪う
+         * 過剰訂正を防ぐための必要マージン。本物の誤打訂正（+5〜+10）は余裕で通過する。
+         */
+        internal const val LOOP_FAITHFULNESS_MARGIN = 2.5f
+        /** 辞書 1 位の Viterbi 点数がこれ未満なら「崩れた／未知語まみれ」とみなしガードレールを外す */
+        private const val LOOP_DICT_NORMAL_COST_PER_CHAR = -8.5f
+        private const val LOOP_DICT_NORMAL_COST_BASE = -10.0f
+
+        /** Looped v4 `<rctx>` 右文脈の最大文字数（`getTextAfterCursor(32, 0)` 相当・C++ 側 48 tok 上限以内） */
+        internal const val LOOP_MAX_RIGHT_CONTEXT_CHARS = 32
+
+        /**
+         * Looped v4 `<rctx>` 用に右文脈を整形する。
+         * 改行以降（別段落）は切り捨て、最大 [maxChars] 文字までに収める。空または改行のみなら `""`。
+         */
+        internal fun sanitizeLoopRightContext(right: String, maxChars: Int = LOOP_MAX_RIGHT_CONTEXT_CHARS): String {
+            if (right.isEmpty() || maxChars <= 0) return ""
+            val nl = right.indexOfAny(charArrayOf('\n', '\r'))
+            val line = if (nl >= 0) right.substring(0, nl) else right
+            if (line.isEmpty()) return ""
+            return if (line.length > maxChars) line.substring(0, maxChars) else line
+        }
+
+        internal fun normalizeKanaToHiragana(s: String): String {
+            val sb = StringBuilder(s.length)
+            for (ch in s) {
+                sb.append(if (ch in '\u30A1'..'\u30F6') (ch.code - 0x60).toChar() else ch)
+            }
+            return sb.toString()
+        }
+
+        internal fun hiraganaToKatakana(s: String): String {
+            val sb = StringBuilder(s.length)
+            for (ch in s) {
+                sb.append(if (ch in '\u3041'..'\u3096') (ch.code + 0x60).toChar() else ch)
+            }
+            return sb.toString()
+        }
+
+        /**
+         * v3 `reading_filter_ent=True` 相当のユーザー辞書フィルタ。
+         * - 読みが `<in>` の部分文字列として一致する語を最優先（priority 0）
+         * - 入力途中（`isPrefix=true`）では、`<in>` 末尾 2 文字以上が登録語の読みの前方一致になる語も候補に含める（priority 1）
+         */
+        internal fun filterLoopEntries(
+            userWords: List<UserWord>,
+            reading: String,
+            isPrefix: Boolean,
+            limit: Int = LOOP_MAX_ENTRIES,
+        ): List<UserWord> {
+            if (userWords.isEmpty() || reading.isEmpty() || limit <= 0) return emptyList()
+            val normReading = normalizeKanaToHiragana(reading)
+            val matched = ArrayList<Triple<Int, Int, UserWord>>()
+            for (pair in userWords) {
+                val yomi = pair.reading
+                val surf = pair.word
+                if (yomi.isEmpty() || surf.isEmpty()) continue
+                val normYomi = normalizeKanaToHiragana(yomi)
+                if (normReading.contains(normYomi)) {
+                    matched.add(Triple(0, -normYomi.length, pair))
+                } else if (isPrefix && normYomi.length >= 2 && normReading.length >= 2) {
+                    val maxLen = minOf(normReading.length, normYomi.length)
+                    var hit = false
+                    for (len in maxLen downTo 2) {
+                        if (normReading.regionMatches(normReading.length - len, normYomi, 0, len)) {
+                            hit = true
+                            break
+                        }
+                    }
+                    if (hit) matched.add(Triple(1, -normYomi.length, pair))
+                }
+            }
+            if (matched.isEmpty()) return emptyList()
+            matched.sortWith(compareBy<Triple<Int, Int, UserWord>> { it.first }.thenBy { it.second })
+            return fitLoopEntries(matched.take(limit).map { it.third })
+        }
+
+        /**
+         * 登録語が長くなりすぎて文脈長（[N_CTX]）からあふれないようにする。1語ごとに関連語と例文を切り詰め、
+         * 全体で [budget] 文字を超える語は、例文、関連語の順に省く。読みと語も入らなければ、その語から後ろは渡さない
+         */
+        internal fun fitLoopEntries(entries: List<UserWord>, budget: Int = LOOP_ENTRY_BUDGET): List<UserWord> {
+            var left = budget
+            val out = ArrayList<UserWord>(entries.size)
+            for (e in entries) {
+                val base = e.word.length + e.reading.length + 4
+                if (base > left) break
+                left -= base
+                val related = e.related.take(LOOP_MAX_RELATED)
+                val relatedCost = related.sumOf { it.length + 1 }
+                val keepRelated = related.isNotEmpty() && relatedCost <= left
+                if (keepRelated) left -= relatedCost
+                // 途中で切れた例文は手がかりとして崩れるので、長すぎるものは使わない
+                val keepExample = e.example.isNotEmpty() && e.example.length <= LOOP_MAX_EXAMPLE_CHARS && e.example.length + 1 <= left
+                if (keepExample) left -= e.example.length + 1
+                out += e.copy(related = if (keepRelated) related else emptyList(), example = if (keepExample) e.example else "")
+            }
+            return out
+        }
+
+        /**
+         * 確定変換の共有 KV 再ランク（`NativeLoopConverter.refine`）へ渡す候補リストを組み立てる。
+         * 先頭候補（[stage1Top] または辞書 1-best）を投機的検証ドラフトとし、上位の多様な辞書 N-best、
+         * 直前結果、純ひらがな／カタカナフォールバックを重複排除して [maxDrafts] 件まで収める。
+         */
+        internal fun buildLoopDictRerankDrafts(
+            reading: String,
+            dictCandidates: List<String>,
+            stage1Top: String?,
+            prevDraft: String?,
+            maxDrafts: Int = LOOP_DICT_RERANK_CANDS,
+        ): List<String> {
+            if (maxDrafts <= 0) return emptyList()
+            val out = LinkedHashSet<String>(maxDrafts + 2)
+            fun tryAdd(s: String?) {
+                if (!s.isNullOrEmpty() && out.size < maxDrafts) out.add(s)
+            }
+            tryAdd(stage1Top)
+            // 辞書 N-best 上位（多様な同音異義語・複合語を確実に共有 KV バッチ採点へ載せる）
+            val dictCap = minOf(dictCandidates.size, maxOf(3, maxDrafts - 1))
+            for (i in 0 until dictCap) {
+                tryAdd(dictCandidates[i])
+            }
+            tryAdd(prevDraft)
+            if (reading.isNotEmpty() && out.size < maxDrafts) {
+                tryAdd(reading)
+                if (reading.length <= 6 && out.size < maxDrafts) {
+                    val kata = hiraganaToKatakana(reading)
+                    if (kata != reading) tryAdd(kata)
+                }
+            }
+            return out.toList()
+        }
+
+        /**
+         * v3.1 読み忠実性ガードレール。
+         * - 登録語（`<ent>`）が有効なとき、辞書候補が空／異常コストのとき、または soft keystroke の不確実性があるときは
+         *   マージンを自動的に下げる（`softUncertainty >= 1f` で `0f`）。
+         * - それ以外の通常入力では、読み忠実な候補（正常な辞書候補、純ひらがな／カタカナ）に含まれないニューラル候補へ
+         *   `-effectiveMargin` を課して再順位付けする（候補自体は削除せず 2 位等に残す）。
+         */
+        internal fun applyLoopFaithfulnessGuardrail(
+            candidates: List<String>,
+            scores: List<Float>,
+            reading: String,
+            dictCandidates: List<String>,
+            dictScores: FloatArray,
+            hasActiveUserEntry: Boolean,
+            softUncertainty: Float = 0f,
+            margin: Float = LOOP_FAITHFULNESS_MARGIN,
+        ): List<String> {
+            if (candidates.size <= 1 || scores.size < candidates.size) return candidates
+            if (hasActiveUserEntry || reading.isEmpty() || dictCandidates.isEmpty() || margin <= 0f) return candidates
+
+            val effectiveMargin = margin * (1f - softUncertainty.coerceIn(0f, 1f))
+            if (effectiveMargin <= 1e-4f) return candidates
+
+            // 辞書の 1 位コストが未知語ペナルティ等で異常に低い場合は誤打入力とみなしガードレールを外す
+            if (dictScores.isNotEmpty()) {
+                val minNormalCost = LOOP_DICT_NORMAL_COST_PER_CHAR * reading.length + LOOP_DICT_NORMAL_COST_BASE
+                if (dictScores[0] < minNormalCost) return candidates
+            }
+
+            // 読みに忠実な候補集合（辞書上位＋純ひらがな／カタカナ）
+            val faithful = HashSet<String>(dictCandidates.size + 4)
+            if (dictScores.size >= dictCandidates.size && dictScores.isNotEmpty()) {
+                val topDictScore = dictScores[0]
+                for (i in dictCandidates.indices) {
+                    if (dictScores[i] >= topDictScore - DICTIONARY_LISTED_MARGIN) {
+                        faithful.add(dictCandidates[i])
+                    }
+                }
+            } else {
+                faithful.addAll(dictCandidates)
+            }
+            faithful.add(reading)
+            faithful.add(normalizeKanaToHiragana(reading))
+            faithful.add(hiraganaToKatakana(reading))
+
+            // 読み忠実な候補が 1 件もニューラル候補に無い場合は並べ替えても変わらない
+            if (candidates.none { it in faithful }) return candidates
+
+            return candidates.indices
+                .sortedByDescending { idx ->
+                    val c = candidates[idx]
+                    if (c in faithful) scores[idx] else scores[idx] - effectiveMargin
+                }
+                .map { candidates[it] }
+        }
     }
+}
+
+/** 登録語を NativeLoopConverter に渡す形（語がなければすべて null） */
+internal class LoopEntries(entries: List<UserWord>) {
+    private val list = entries.takeIf { it.isNotEmpty() }
+    val surfaces: Array<String>? = list?.map { it.word }?.toTypedArray()
+    val readings: Array<String>? = list?.map { it.reading }?.toTypedArray()
+    val classes: Array<String>? = list?.map { it.cls.ifEmpty { "その他" } }?.toTypedArray()
+    val related: Array<String>? = list?.map { it.related.joinToString("\n") }?.toTypedArray()
+    val examples: Array<String>? = list?.map { it.example }?.toTypedArray()
+    val slots: IntArray? = list?.let { IntArray(it.size) { i -> i } }
 }

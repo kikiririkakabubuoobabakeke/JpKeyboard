@@ -56,7 +56,7 @@
                 app:title="変換の構成"
                 app:entries="@array/engine_config_labels"
                 app:entryValues="@array/engine_config_values"
-                app:defaultValue="XSMALL_SMALL"
+                app:defaultValue="LOOP_MATQUANT"
                 app:useSimpleSummaryProvider="true" />
         </PreferenceCategory>
         <PreferenceCategory app:title="単語と文脈">

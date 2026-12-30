@@ -627,11 +627,12 @@ namespace {
 jpconv_loop_engine *loop_handle(jlong h) { return reinterpret_cast<jpconv_loop_engine *>(h); }
 
 void fill_loop_params(JNIEnv *env, jpconv_loop_params &p, jint threads, jint maxCtx, jboolean fp16Kv,
-                      jintArray prefixBits, jintArray finalBits) {
+                      jintArray prefixBits, jintArray finalBits, jboolean omitEmptyLctx) {
     p = jpconv_loop_default_params();
     p.n_threads = threads > 0 ? threads : 4;
     p.max_ctx = maxCtx > 0 ? maxCtx : 512;
     p.fp16_kv = fp16Kv ? 1 : 0;
+    p.omit_empty_lctx = omitEmptyLctx ? 1 : 0;
     if (prefixBits) {
         const jsize n = std::min<jsize>(8, env->GetArrayLength(prefixBits));
         if (n > 0) {
@@ -655,15 +656,130 @@ void fill_loop_params(JNIEnv *env, jpconv_loop_params &p, jint threads, jint max
         }
     }
 }
+struct LoopJniInputs {
+    std::vector<std::string> e_surf, e_read, e_cls, e_ex;
+    std::vector<std::vector<std::string>> e_sub;
+    std::vector<std::vector<const char *>> e_sub_ptrs;
+    std::vector<jint> e_slot;
+    std::vector<kkc_loop_entry> entries;
+    std::vector<std::string> s_strs;
+    std::vector<kkc_loop_soft_char> soft_vec;
+};
+
+bool parse_loop_inputs(JNIEnv *env,
+                       jobjectArray entrySurfaces, jobjectArray entryReadings,
+                       jobjectArray entryClasses, jobjectArray entryRelated,
+                       jobjectArray entryExamples, jintArray entrySlots,
+                       jintArray softPositions, jobjectArray softChars,
+                       jfloatArray softWeights,
+                       LoopJniInputs &out) {
+    if (entrySurfaces && entryReadings && entrySlots) {
+        const jsize ne = std::min({env->GetArrayLength(entrySurfaces), env->GetArrayLength(entryReadings),
+                                   env->GetArrayLength(entrySlots), static_cast<jsize>(16)});
+        if (ne > 0) {
+            out.e_surf.resize(static_cast<size_t>(ne));
+            out.e_read.resize(static_cast<size_t>(ne));
+            out.e_cls.resize(static_cast<size_t>(ne));
+            out.e_slot.resize(static_cast<size_t>(ne));
+            out.e_ex.resize(static_cast<size_t>(ne));
+            out.e_sub.resize(static_cast<size_t>(ne));
+            out.e_sub_ptrs.resize(static_cast<size_t>(ne));
+            const auto string_at = [env](jobjectArray arr, jsize i) -> std::string {
+                if (!arr || i >= env->GetArrayLength(arr)) return {};
+                auto js = static_cast<jstring>(env->GetObjectArrayElement(arr, i));
+                std::string v = to_utf8(env, js);
+                if (js) env->DeleteLocalRef(js);
+                return v;
+            };
+            env->GetIntArrayRegion(entrySlots, 0, ne, out.e_slot.data());
+            if (env->ExceptionCheck()) return false;
+            const jsize nc = entryClasses ? env->GetArrayLength(entryClasses) : 0;
+            for (jsize i = 0; i < ne; ++i) {
+                auto js = static_cast<jstring>(env->GetObjectArrayElement(entrySurfaces, i));
+                auto jr = static_cast<jstring>(env->GetObjectArrayElement(entryReadings, i));
+                if (env->ExceptionCheck()) return false;
+                out.e_surf[static_cast<size_t>(i)] = to_utf8(env, js);
+                out.e_read[static_cast<size_t>(i)] = to_utf8(env, jr);
+                if (js) env->DeleteLocalRef(js);
+                if (jr) env->DeleteLocalRef(jr);
+                if (entryClasses && i < nc) {
+                    auto jc = static_cast<jstring>(env->GetObjectArrayElement(entryClasses, i));
+                    if (env->ExceptionCheck()) return false;
+                    out.e_cls[static_cast<size_t>(i)] = to_utf8(env, jc);
+                    if (jc) env->DeleteLocalRef(jc);
+                }
+                kkc_loop_entry ce{};
+                ce.surface = out.e_surf[static_cast<size_t>(i)].c_str();
+                ce.reading = out.e_read[static_cast<size_t>(i)].c_str();
+                ce.cls = out.e_cls[static_cast<size_t>(i)].empty() ? nullptr : out.e_cls[static_cast<size_t>(i)].c_str();
+                ce.slot = out.e_slot[static_cast<size_t>(i)];
+                // 関連語は改行でつないで渡される
+                const std::string related = string_at(entryRelated, i);
+                out.e_ex[static_cast<size_t>(i)] = string_at(entryExamples, i);
+                if (env->ExceptionCheck()) return false;
+                auto &subs = out.e_sub[static_cast<size_t>(i)];
+                for (size_t from = 0; from < related.size();) {
+                    const size_t to = std::min(related.find('\n', from), related.size());
+                    if (to > from) subs.push_back(related.substr(from, to - from));
+                    from = to + 1;
+                }
+                auto &sub_ptrs = out.e_sub_ptrs[static_cast<size_t>(i)];
+                for (const auto &sub : subs) sub_ptrs.push_back(sub.c_str());
+                ce.subs = sub_ptrs.empty() ? nullptr : sub_ptrs.data();
+                ce.n_subs = static_cast<int>(sub_ptrs.size());
+                ce.example = out.e_ex[static_cast<size_t>(i)].empty() ? nullptr : out.e_ex[static_cast<size_t>(i)].c_str();
+                out.entries.push_back(ce);
+            }
+        }
+    }
+    if (softPositions && softChars && softWeights) {
+        const jsize n_pos = env->GetArrayLength(softPositions);
+        const jsize n_ch = env->GetArrayLength(softChars);
+        const jsize n_w = env->GetArrayLength(softWeights);
+        const jsize ns = std::min({n_pos, n_ch / 3, n_w / 3});
+        if (ns > 0) {
+            std::vector<jint> pos_buf(static_cast<size_t>(ns));
+            std::vector<jfloat> w_buf(static_cast<size_t>(ns) * 3);
+            env->GetIntArrayRegion(softPositions, 0, ns, pos_buf.data());
+            env->GetFloatArrayRegion(softWeights, 0, ns * 3, w_buf.data());
+            if (env->ExceptionCheck()) return false;
+            out.s_strs.resize(static_cast<size_t>(ns) * 3);
+            out.soft_vec.reserve(static_cast<size_t>(ns));
+            for (jsize i = 0; i < ns; ++i) {
+                kkc_loop_soft_char sc{};
+                sc.char_pos = pos_buf[static_cast<size_t>(i)];
+                int nc = 0;
+                for (int j = 0; j < 3; ++j) {
+                    const size_t idx = static_cast<size_t>(i) * 3 + static_cast<size_t>(j);
+                    auto jc = static_cast<jstring>(env->GetObjectArrayElement(softChars, static_cast<jsize>(idx)));
+                    if (env->ExceptionCheck()) return false;
+                    out.s_strs[idx] = to_utf8(env, jc);
+                    if (jc) env->DeleteLocalRef(jc);
+                    if (!out.s_strs[idx].empty() && w_buf[idx] > 0.0f) {
+                        sc.chars[nc] = out.s_strs[idx].c_str();
+                        sc.weights[nc] = w_buf[idx];
+                        ++nc;
+                    }
+                }
+                if (nc > 0) {
+                    sc.n_cands = nc;
+                    out.soft_vec.push_back(sc);
+                }
+            }
+        }
+    }
+    return true;
+}
 }  // namespace
 
 JNIEXPORT jlong JNICALL
 Java_dev_jpkeyboard_engine_NativeLoopConverter_load(JNIEnv *env, jobject, jstring path, jint threads, jint maxCtx,
-                                                  jboolean fp16Kv, jintArray prefixBits, jintArray finalBits) {
+                                                  jboolean fp16Kv, jintArray prefixBits, jintArray finalBits,
+                                                  jboolean omitEmptyLctx) {
     if (!path) return 0;
     const std::string p_str = to_utf8(env, path);
     jpconv_loop_params params{};
-    fill_loop_params(env, params, threads, maxCtx, fp16Kv, prefixBits, finalBits);
+    fill_loop_params(env, params, threads, maxCtx, fp16Kv, prefixBits, finalBits, omitEmptyLctx);
     if (env->ExceptionCheck()) return 0;
     return reinterpret_cast<jlong>(jpconv_loop_load(p_str.c_str(), &params));
 }
@@ -671,10 +787,11 @@ Java_dev_jpkeyboard_engine_NativeLoopConverter_load(JNIEnv *env, jobject, jstrin
 JNIEXPORT jlong JNICALL
 Java_dev_jpkeyboard_engine_NativeLoopConverter_loadFd(JNIEnv *env, jobject, jint fd, jlong offset, jlong length,
                                                     jint threads, jint maxCtx, jboolean fp16Kv,
-                                                    jintArray prefixBits, jintArray finalBits) {
+                                                    jintArray prefixBits, jintArray finalBits,
+                                                    jboolean omitEmptyLctx) {
     if (fd < 0 || offset < 0) return 0;
     jpconv_loop_params params{};
-    fill_loop_params(env, params, threads, maxCtx, fp16Kv, prefixBits, finalBits);
+    fill_loop_params(env, params, threads, maxCtx, fp16Kv, prefixBits, finalBits, omitEmptyLctx);
     if (env->ExceptionCheck()) return 0;
     return reinterpret_cast<jlong>(jpconv_loop_load_fd(fd, static_cast<int64_t>(offset),
                                                        static_cast<int64_t>(length), &params));
@@ -697,56 +814,29 @@ Java_dev_jpkeyboard_engine_NativeLoopConverter_resetContext(JNIEnv *, jobject, j
 
 JNIEXPORT jobjectArray JNICALL
 Java_dev_jpkeyboard_engine_NativeLoopConverter_generate(JNIEnv *env, jobject, jlong h,
-                                                      jstring left, jstring reading,
+                                                      jstring left, jstring right, jstring reading, jstring hyp,
                                                       jobjectArray entrySurfaces, jobjectArray entryReadings,
-                                                      jobjectArray entryClasses, jintArray entrySlots,
+                                                      jobjectArray entryClasses, jobjectArray entryRelated,
+                                                      jobjectArray entryExamples, jintArray entrySlots,
+                                                      jintArray softPositions, jobjectArray softChars,
+                                                      jfloatArray softWeights,
                                                       jboolean isPrefix, jint beamSize, jint maxTokens,
                                                       jfloatArray scoresOut) {
     if (!h || !reading || !scoresOut) return nullptr;
     const std::string l = to_utf8(env, left);
+    const std::string r = to_utf8(env, right);
     const std::string rd = to_utf8(env, reading);
+    const std::string hp = to_utf8(env, hyp);
 
-    // Optional user dictionary entries
-    std::vector<std::string> e_surf, e_read, e_cls;
-    std::vector<jint> e_slot;
-    std::vector<kkc_loop_entry> entries;
-    if (entrySurfaces && entryReadings && entrySlots) {
-        const jsize ne = std::min({env->GetArrayLength(entrySurfaces), env->GetArrayLength(entryReadings),
-                                   env->GetArrayLength(entrySlots), static_cast<jsize>(16)});
-        if (ne > 0) {
-            e_surf.resize(static_cast<size_t>(ne));
-            e_read.resize(static_cast<size_t>(ne));
-            e_cls.resize(static_cast<size_t>(ne));
-            e_slot.resize(static_cast<size_t>(ne));
-            env->GetIntArrayRegion(entrySlots, 0, ne, e_slot.data());
-            if (env->ExceptionCheck()) return nullptr;
-            const jsize nc = entryClasses ? env->GetArrayLength(entryClasses) : 0;
-            for (jsize i = 0; i < ne; ++i) {
-                auto js = static_cast<jstring>(env->GetObjectArrayElement(entrySurfaces, i));
-                auto jr = static_cast<jstring>(env->GetObjectArrayElement(entryReadings, i));
-                if (env->ExceptionCheck()) return nullptr;
-                e_surf[static_cast<size_t>(i)] = to_utf8(env, js);
-                e_read[static_cast<size_t>(i)] = to_utf8(env, jr);
-                if (js) env->DeleteLocalRef(js);
-                if (jr) env->DeleteLocalRef(jr);
-                if (entryClasses && i < nc) {
-                    auto jc = static_cast<jstring>(env->GetObjectArrayElement(entryClasses, i));
-                    if (env->ExceptionCheck()) return nullptr;
-                    e_cls[static_cast<size_t>(i)] = to_utf8(env, jc);
-                    if (jc) env->DeleteLocalRef(jc);
-                }
-                kkc_loop_entry ce{};
-                ce.surface = e_surf[static_cast<size_t>(i)].c_str();
-                ce.reading = e_read[static_cast<size_t>(i)].c_str();
-                ce.cls = e_cls[static_cast<size_t>(i)].empty() ? nullptr : e_cls[static_cast<size_t>(i)].c_str();
-                ce.slot = e_slot[static_cast<size_t>(i)];
-                entries.push_back(ce);
-            }
-        }
+    LoopJniInputs in;
+    if (!parse_loop_inputs(env, entrySurfaces, entryReadings, entryClasses, entryRelated, entryExamples, entrySlots,
+                           softPositions, softChars, softWeights, in)) {
+        return nullptr;
     }
 
     jpconv_conditions cond{};
     cond.left_context = l.c_str();
+    cond.right_context = r.empty() ? nullptr : r.c_str();
     const int max_cands = env->GetArrayLength(scoresOut);
     if (max_cands <= 0) return nullptr;
     auto &buf = tls_out_buf();
@@ -754,10 +844,76 @@ Java_dev_jpkeyboard_engine_NativeLoopConverter_generate(JNIEnv *env, jobject, jl
 
     const int n = call_with_growing_buf(buf, [&](char *out_buf, int out_size) {
         const int rc = jpconv_loop_generate(
-            loop_handle(h), &cond, rd.c_str(),
-            entries.empty() ? nullptr : entries.data(), static_cast<int>(entries.size()),
-            nullptr, 0,
+            loop_handle(h), &cond, rd.c_str(), hp.empty() ? nullptr : hp.c_str(),
+            in.entries.empty() ? nullptr : in.entries.data(), static_cast<int>(in.entries.size()),
+            in.soft_vec.empty() ? nullptr : in.soft_vec.data(), static_cast<int>(in.soft_vec.size()),
             isPrefix ? 1 : 0, beamSize, maxTokens,
+            out_buf, out_size, scores.data(), max_cands, nullptr);
+        return rc == KKC_LOOP_ERR_BUFFER ? JPCONV_ERR_BUFFER : rc;
+    });
+    if (n < 0) return nullptr;
+    if (n > 0) {
+        env->SetFloatArrayRegion(scoresOut, 0, n, scores.data());
+        if (env->ExceptionCheck()) return nullptr;
+    }
+    return pack_string_array(env, buf.data(), buf.size(), n);
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_dev_jpkeyboard_engine_NativeLoopConverter_refine(JNIEnv *env, jobject, jlong h,
+                                                    jstring left, jstring right, jstring reading, jstring hyp,
+                                                    jobjectArray entrySurfaces, jobjectArray entryReadings,
+                                                    jobjectArray entryClasses, jobjectArray entryRelated,
+                                                    jobjectArray entryExamples, jintArray entrySlots,
+                                                    jintArray softPositions, jobjectArray softChars,
+                                                    jfloatArray softWeights,
+                                                    jobjectArray drafts,
+                                                    jboolean isPrefix, jint nAlternatives, jint maxTokens,
+                                                    jfloatArray scoresOut) {
+    if (!h || !reading || !scoresOut) return nullptr;
+    const std::string l = to_utf8(env, left);
+    const std::string r = to_utf8(env, right);
+    const std::string rd = to_utf8(env, reading);
+    const std::string hp = to_utf8(env, hyp);
+
+    LoopJniInputs in;
+    if (!parse_loop_inputs(env, entrySurfaces, entryReadings, entryClasses, entryRelated, entryExamples, entrySlots,
+                           softPositions, softChars, softWeights, in)) {
+        return nullptr;
+    }
+
+    std::vector<std::string> d_strs;
+    std::vector<const char *> d_ptrs;
+    if (drafts) {
+        const jsize nd = env->GetArrayLength(drafts);
+        d_strs.resize(static_cast<size_t>(nd));
+        d_ptrs.reserve(static_cast<size_t>(nd));
+        for (jsize i = 0; i < nd; ++i) {
+            auto jd = static_cast<jstring>(env->GetObjectArrayElement(drafts, i));
+            if (env->ExceptionCheck()) return nullptr;
+            d_strs[static_cast<size_t>(i)] = to_utf8(env, jd);
+            if (jd) env->DeleteLocalRef(jd);
+            if (!d_strs[static_cast<size_t>(i)].empty()) {
+                d_ptrs.push_back(d_strs[static_cast<size_t>(i)].c_str());
+            }
+        }
+    }
+
+    jpconv_conditions cond{};
+    cond.left_context = l.c_str();
+    cond.right_context = r.empty() ? nullptr : r.c_str();
+    const int max_cands = env->GetArrayLength(scoresOut);
+    if (max_cands <= 0) return nullptr;
+    auto &buf = tls_out_buf();
+    std::vector<float> scores(static_cast<size_t>(max_cands));
+
+    const int n = call_with_growing_buf(buf, [&](char *out_buf, int out_size) {
+        const int rc = jpconv_loop_refine(
+            loop_handle(h), &cond, rd.c_str(), hp.empty() ? nullptr : hp.c_str(),
+            in.entries.empty() ? nullptr : in.entries.data(), static_cast<int>(in.entries.size()),
+            in.soft_vec.empty() ? nullptr : in.soft_vec.data(), static_cast<int>(in.soft_vec.size()),
+            d_ptrs.empty() ? nullptr : d_ptrs.data(), static_cast<int>(d_ptrs.size()),
+            isPrefix ? 1 : 0, nAlternatives, maxTokens,
             out_buf, out_size, scores.data(), max_cands, nullptr);
         return rc == KKC_LOOP_ERR_BUFFER ? JPCONV_ERR_BUFFER : rc;
     });
@@ -771,13 +927,23 @@ Java_dev_jpkeyboard_engine_NativeLoopConverter_generate(JNIEnv *env, jobject, jl
 
 JNIEXPORT jfloatArray JNICALL
 Java_dev_jpkeyboard_engine_NativeLoopConverter_score(JNIEnv *env, jobject, jlong h,
-                                                   jstring left, jstring reading,
+                                                   jstring left, jstring right, jstring reading, jstring hyp,
+                                                   jobjectArray entrySurfaces, jobjectArray entryReadings,
+                                                   jobjectArray entryClasses, jobjectArray entryRelated,
+                                                   jobjectArray entryExamples, jintArray entrySlots,
                                                    jobjectArray candidates) {
     if (!h || !reading || !candidates) return nullptr;
     const std::string l = to_utf8(env, left);
+    const std::string r = to_utf8(env, right);
     const std::string rd = to_utf8(env, reading);
+    const std::string hp = to_utf8(env, hyp);
     const int n = env->GetArrayLength(candidates);
     if (n <= 0) return nullptr;
+    LoopJniInputs in;
+    if (!parse_loop_inputs(env, entrySurfaces, entryReadings, entryClasses, entryRelated, entryExamples, entrySlots,
+                           nullptr, nullptr, nullptr, in)) {
+        return nullptr;
+    }
     std::vector<std::string> cands(static_cast<size_t>(n));
     std::vector<const char *> ptrs(static_cast<size_t>(n));
     for (int i = 0; i < n; ++i) {
@@ -789,8 +955,11 @@ Java_dev_jpkeyboard_engine_NativeLoopConverter_score(JNIEnv *env, jobject, jlong
     }
     jpconv_conditions cond{};
     cond.left_context = l.c_str();
+    cond.right_context = r.empty() ? nullptr : r.c_str();
     std::vector<float> scores(static_cast<size_t>(n));
-    if (jpconv_loop_score(loop_handle(h), &cond, rd.c_str(), nullptr, 0, ptrs.data(), n, scores.data()) != KKC_LOOP_OK) {
+    if (jpconv_loop_score(loop_handle(h), &cond, rd.c_str(), hp.empty() ? nullptr : hp.c_str(),
+                          in.entries.empty() ? nullptr : in.entries.data(), static_cast<int>(in.entries.size()),
+                          ptrs.data(), n, scores.data()) != KKC_LOOP_OK) {
         return nullptr;
     }
     jfloatArray out = env->NewFloatArray(n);

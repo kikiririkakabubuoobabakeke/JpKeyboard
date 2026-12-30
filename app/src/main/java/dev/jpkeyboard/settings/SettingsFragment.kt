@@ -682,6 +682,12 @@ class SettingsFragment : Fragment() {
     private fun buildAdvancedPage(ctx: Context): View = SettingsUi.pageScroll(ctx) {
         addView(
             SettingsUi.card(ctx) {
+                addView(
+                    SettingsUi.actionRow(ctx, title = "打鍵の記録", showChevron = true) {
+                        openFragment(TypingRecordFragment(), "打鍵の記録")
+                    }.root,
+                )
+                addView(SettingsUi.divider(ctx))
                 addView(SettingsUi.actionRow(ctx, title = "設定を初期化") { confirmResetSettings() }.root)
                 addView(SettingsUi.divider(ctx))
                 addView(SettingsUi.actionRow(ctx, title = "バージョン", summary = BuildConfig.VERSION_NAME).root)

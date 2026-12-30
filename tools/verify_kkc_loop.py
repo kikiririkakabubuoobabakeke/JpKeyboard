@@ -109,6 +109,22 @@ def make_test_cases(tok: Tokenizer) -> list[tuple[str, Record]]:
         Record(type="N4", entries=[], lctx=["今日", "は"],
                reading="キョウハイシャニ", out=[], prefix=True),
     ))
+    # 6. Right context (<reserved_4> <rctx>)
+    cases.append((
+        "v4_rctx_igai_outside",
+        Record(type="N4", entries=[], lctx=[], rctx=["の", "選択", "肢"],
+               reading="イガイ", out=[], prefix=False),
+    ))
+    cases.append((
+        "v4_rctx_igai_surprising",
+        Record(type="N4", entries=[], lctx=[], rctx=["な", "結果"],
+               reading="イガイ", out=[], prefix=False),
+    ))
+    cases.append((
+        "v4_rctx_tabe_ru",
+        Record(type="N4", entries=[], lctx=[], rctx=["る"],
+               reading="タベ", out=[], prefix=False),
+    ))
     return cases
 
 
@@ -154,7 +170,7 @@ def verify_model(
                 torch.from_numpy(sg0[None]).long(),
                 cache,
             )
-            lg0 = model.logits(h[0, -1:]).squeeze(0).float().numpy()  # [V]
+            lg0 = model.logits(h[0, -1:]).squeeze(0).float().numpy()[:len(tok.tokens)]  # [V]
 
             steps_for_cpp = [(ai0, aw0, sg0, 0)]
             pt_logits_list = [lg0]
@@ -174,7 +190,7 @@ def verify_model(
                     torch.from_numpy(sg_s[None]).long(),
                     cache,
                 )
-                cur_lg = model.logits(h[0, -1:]).squeeze(0).float().numpy()
+                cur_lg = model.logits(h[0, -1:]).squeeze(0).float().numpy()[:len(tok.tokens)]
                 steps_for_cpp.append((ai_s, aw_s, sg_s, 0))
                 pt_logits_list.append(cur_lg)
 
@@ -255,7 +271,8 @@ def verify_model(
 
         print(f"  Summary {sched}: max_abs_diff={max(max_diffs):.3e}, mean_abs_diff={np.mean(mean_diffs):.3e}, "
               f"min_cos={min(cos_sims):.7f}, top1={top1_matches}/{top1_total}, exact_decode={exact_str_matches}/{len(cases)}")
-        if min(cos_sims) < 0.9999:
+        cos_thresh = 0.995 if use_matquant else 0.9999
+        if min(cos_sims) < cos_thresh or top1_matches != top1_total:
             all_ok = False
     return all_ok
 

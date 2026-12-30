@@ -548,8 +548,8 @@ class KeyboardView(
         return FlickMap.resolveSymbol(raw, kanaSymbols)
     }
 
-    /** 記号をかな入力の形（全角・日本語の記号）にするか。Shift を押しているあいだは英字入力と同じにする */
-    private val kanaSymbols: Boolean get() = mode == Mode.KANA && !symbolShift && !halfWidthRun
+    /** 記号をかな入力の形（全角・日本語の記号）にするか。Shift・CapsLock・英字続きのあいだは半角にする */
+    private val kanaSymbols: Boolean get() = mode == Mode.KANA && !symbolShift && !capsLock && !halfWidthRun
 
     /** 文字キーを押している間だけ、キーの上に吹き出しを出す */
     private fun updatePreview() {
@@ -612,7 +612,7 @@ class KeyboardView(
         KeyAction.Space -> when {
             inserting -> "挿入終了"
             converting -> "変換"
-            mode == Mode.KANA -> "空白"
+            mode == Mode.KANA && !shifted && !capsLock && !halfWidthRun -> "空白"
             else -> "space"
         }
         KeyAction.Enter -> enterLabel

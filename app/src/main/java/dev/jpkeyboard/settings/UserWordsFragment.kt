@@ -3,6 +3,7 @@ package dev.jpkeyboard.settings
 import android.content.Context
 import android.net.Uri
 import android.os.Bundle
+import android.text.InputFilter
 import android.text.InputType
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -10,10 +11,13 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.fragment.app.Fragment
+import dev.jpkeyboard.engine.ConversionEngine
+import dev.jpkeyboard.input.UserWord
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -76,9 +80,9 @@ class UserWordsFragment : Fragment() {
             })
             return
         }
-        words.forEachIndexed { i, (reading, word) ->
+        words.forEachIndexed { i, w ->
             if (i > 0) box.addView(SettingsUi.divider(ctx))
-            box.addView(SettingsUi.actionRow(ctx, title = word, summary = reading) { showWordDialog(ctx, i) }.root)
+            box.addView(SettingsUi.actionRow(ctx, title = w.word, summary = listOf(w.reading, w.cls).filter { it.isNotEmpty() }.joinToString("・")) { showWordDialog(ctx, i) }.root)
         }
     }
 
@@ -86,18 +90,45 @@ class UserWordsFragment : Fragment() {
     private fun showWordDialog(ctx: Context, index: Int?) {
         val words = prefs.userWords
         val current = index?.let { words.getOrNull(it) }
-        val reading = field(ctx, "よみ・ひらがなで", current?.first.orEmpty())
-        val word = field(ctx, "単語", current?.second.orEmpty())
+        val reading = field(ctx, "よみ・ひらがなで", current?.reading.orEmpty())
+        val word = field(ctx, "単語", current?.word.orEmpty())
+        // ここから下は省ける。変換モデルに、どんな語かを伝える手がかりになる
+        var cls = current?.cls.orEmpty()
+        val clsField = field(ctx, "分類", cls).apply {
+            // 決まった分類から選ぶので、文字は打たせない
+            inputType = InputType.TYPE_NULL
+            isFocusable = false
+            isCursorVisible = false
+        }
+        clsField.setOnClickListener {
+            val labels = listOf("なし") + UserWord.CLASSES
+            AppDialogBuilder(ctx)
+                .setTitle("分類")
+                .setSingleChoiceItems(labels.toTypedArray(), if (cls.isEmpty()) 0 else labels.indexOf(cls)) { d, which ->
+                    cls = if (which == 0) "" else labels[which]
+                    clsField.setText(cls)
+                    d.dismiss()
+                }
+                .setNegativeButton("キャンセル", null)
+                .show()
+        }
+        val related = field(ctx, "関連語・、で区切る", current?.related?.joinToString("、").orEmpty())
+        val example = field(ctx, "例文・40文字まで", current?.example.orEmpty()).apply {
+            filters = arrayOf(InputFilter.LengthFilter(maxOf(ConversionEngine.LOOP_MAX_EXAMPLE_CHARS, current?.example?.length ?: 0)))
+        }
         val box = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             val pad = SettingsUi.dp(ctx, 20f)
             setPadding(pad, SettingsUi.dp(ctx, 8f), pad, 0)
             addView(reading)
             addView(word)
+            addView(clsField)
+            addView(related)
+            addView(example)
         }
         val builder = AppDialogBuilder(ctx)
             .setTitle(if (current == null) "単語を登録" else "単語を直す")
-            .setView(box)
+            .setView(ScrollView(ctx).apply { addView(box) })
             .setNegativeButton("キャンセル", null)
         if (current != null) {
             builder.setNeutralButton("消す") { _, _ ->
@@ -114,7 +145,8 @@ class UserWordsFragment : Fragment() {
                 Toast.makeText(ctx, "よみと単語を入れてください", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            prefs.userWords = if (index == null) words + (r to w) else words.mapIndexed { i, p -> if (i == index) r to w else p }
+            val entry = UserWord(r, w, cls, UserWord.splitRelated(related.text.toString()), example.text.toString().trim())
+            prefs.userWords = if (index == null) words + entry else words.mapIndexed { i, p -> if (i == index) entry else p }
             refresh()
             dialog.dismiss()
         }
@@ -135,7 +167,7 @@ class UserWordsFragment : Fragment() {
             .setView(padded(ctx, editor))
             .setPositiveButton("登録") { _, _ ->
                 val added = Prefs.parseUserWords(editor.text.toString())
-                prefs.userWords = merge(prefs.userWords, added)
+                prefs.userWords = UserWord.merge(prefs.userWords, added)
                 refresh()
             }
             .setNegativeButton("キャンセル", null)
@@ -171,15 +203,10 @@ class UserWordsFragment : Fragment() {
         addView(view)
     }
 
-    /** 足す語のうち、まだないもの（読みと語の組が同じものはない）だけを後ろに足す */
-    private fun merge(now: List<Pair<String, String>>, added: List<Pair<String, String>>): List<Pair<String, String>> {
-        val seen = now.toMutableSet()
-        return now + added.filter { seen.add(it) }
-    }
-
     /**
      * JSON のファイルから読み込み、いまの一覧に足す。形は {"words": [{"reading": "よみ", "word": "単語"}, …]}。
-     * 配列だけのもの（[{"reading", "word"}, …] や [["よみ", "単語"], …]）も読む
+     * 配列だけのもの（[{"reading", "word"}, …] や [["よみ", "単語"], …]）も読む。
+     * 分類（"class"）・関連語（"related"、配列か「、」区切り）・例文（"example"）は省ける
      */
     private fun importFrom(uri: Uri) {
         val ctx = context ?: return
@@ -191,29 +218,42 @@ class UserWordsFragment : Fragment() {
             return
         }
         val before = prefs.userWords
-        val merged = merge(before, added)
+        val merged = UserWord.merge(before, added)
         prefs.userWords = merged
         refresh()
         Toast.makeText(ctx, "${merged.size - before.size} 語を足しました", Toast.LENGTH_SHORT).show()
     }
 
-    private fun parseJson(text: String): List<Pair<String, String>> {
+    private fun parseJson(text: String): List<UserWord> {
         val trimmed = text.trim()
         val array = if (trimmed.startsWith("[")) JSONArray(trimmed) else JSONObject(trimmed).getJSONArray("words")
         return List(array.length()) { i ->
             when (val e = array.get(i)) {
-                is JSONObject -> e.optString("reading").trim() to e.optString("word").trim()
-                is JSONArray -> e.optString(0).trim() to e.optString(1).trim()
-                else -> "" to ""
+                is JSONObject -> UserWord(
+                    e.optString("reading").trim(), e.optString("word").trim(),
+                    cls = e.optString("class").trim().takeIf { it in UserWord.CLASSES }.orEmpty(),
+                    related = e.optJSONArray("related")
+                        ?.let { a -> UserWord.splitRelated(List(a.length()) { a.optString(it) }.joinToString("、")) }
+                        ?: UserWord.splitRelated(e.optString("related")),
+                    example = e.optString("example").trim(),
+                )
+                is JSONArray -> UserWord(e.optString(0).trim(), e.optString(1).trim())
+                else -> UserWord("", "")
             }
-        }.filter { (r, w) -> r.isNotEmpty() && w.isNotEmpty() && r.none { it.isWhitespace() } }
+        }.filter { w -> w.reading.isNotEmpty() && w.word.isNotEmpty() && w.reading.none { it.isWhitespace() } }
     }
 
     /** JSON のファイルに書き出す（読み込みと同じ形） */
     private fun exportTo(uri: Uri) {
         val ctx = context ?: return
         val words = JSONArray()
-        for ((r, w) in prefs.userWords) words.put(JSONObject().put("reading", r).put("word", w))
+        for (w in prefs.userWords) {
+            val o = JSONObject().put("reading", w.reading).put("word", w.word)
+            if (w.cls.isNotEmpty()) o.put("class", w.cls)
+            if (w.related.isNotEmpty()) o.put("related", JSONArray(w.related))
+            if (w.example.isNotEmpty()) o.put("example", w.example)
+            words.put(o)
+        }
         val json = JSONObject().put("version", 1).put("words", words).toString(2)
         runCatching {
             ctx.contentResolver.openOutputStream(uri, "wt")!!.bufferedWriter().use { it.write(json) }

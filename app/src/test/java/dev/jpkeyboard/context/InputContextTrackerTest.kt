@@ -112,6 +112,23 @@ class InputContextTrackerTest {
         assertEquals("", InputContextTracker.leftFromField("か", composing = "か", typed = "か", fallback = ""))
     }
 
+    @Test fun leftContextIsEmptyAtTheStartOfExistingText() {
+        // 文頭に書き足すとき：打った文字はカーソルの後ろにあるので、前の文として渡さない
+        assertEquals(
+            "",
+            InputContextTracker.leftFromField(
+                "はし", composing = "はし", typed = "はし", fallback = "を渡って向こう岸へ行く", after = "を渡って向こう岸へ行く",
+            ),
+        )
+        // 文の途中なら、後ろに文字があっても前の文字を使う
+        assertEquals(
+            "今日は",
+            InputContextTracker.leftFromField("今日はか", composing = "か", typed = "か", fallback = "打った文", after = "を切る"),
+        )
+        // 入力欄から読めないときは、これまでどおり打った文字を使う
+        assertEquals("打った文", InputContextTracker.leftFromField(null, composing = "か", typed = "か", fallback = "打った文", after = "後"))
+    }
+
     @Test fun leftContextIsLimitedToTheLastChars() {
         val long = "あ".repeat(100)
         assertEquals(
